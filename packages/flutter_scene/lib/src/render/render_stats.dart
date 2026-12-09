@@ -4,12 +4,28 @@
 ///
 /// Always on. Counting is an integer increment at the draw funnel and each
 /// frame allocates a handful of small records, so the cost is negligible next
-/// to the rendering it describes. GPU times stay null until the engine
-/// exposes timestamp queries.
-///
-/// TODO(gpu-timing): fill [RenderPassStats.gpuMicros] from pass-level
-/// timestamp queries once flutter/flutter#190404 lands.
+/// to the rendering it describes. GPU times stay null unless the app
+/// installs a [GpuPassTimer] ([RenderStats.gpuTimer]): Flutter GPU has no
+/// timestamp queries (flutter/flutter#190404), but a platform hook can time
+/// the command buffers a pass submitted.
 library;
+
+/// Times the GPU work submitted on the rendering thread, between marks:
+/// the platform's command buffers carry their own GPU start and end times
+/// (Metal's `GPUStartTime` / `GPUEndTime`), which a native hook on their
+/// commit records in submission order.
+/// {@category Debugging and profiling}
+abstract class GpuPassTimer {
+  /// A position in this thread's stream of submitted command buffers.
+  int mark();
+
+  /// Calls [done] with the GPU time of the command buffers submitted
+  /// between marks [from] and [to] once the GPU has run them; not at all
+  /// when they cannot be timed. (How overlapping buffers are counted is
+  /// the timer's: Spatium's charges each the time past the work before
+  /// it, so passes add up to the GPU's busy time.)
+  void measure(int from, int to, void Function(int micros) done);
+}
 
 /// Integer counters accumulated over a frame, a view, or a pass.
 /// {@category Debugging and profiling}
@@ -127,7 +143,9 @@ class RenderPassStats {
   /// CPU time spent encoding the pass.
   int cpuMicros = 0;
 
-  /// GPU time, or null while the engine has no timestamp queries.
+  /// GPU time of the command buffers the pass submitted, filled a few
+  /// frames later when a [GpuPassTimer] is installed; null until then,
+  /// or without one.
   int? gpuMicros;
 
   final RenderCounters counters = RenderCounters();
@@ -190,6 +208,11 @@ class RenderFrameStats {
   /// CPU time from the start of `renderViews` to its end.
   int cpuMicros = 0;
 
+  /// GPU time of the command buffers the frame submitted, filled a few
+  /// frames later (once the GPU has run them) when a [GpuPassTimer] is
+  /// installed; null until then, or without one.
+  int? gpuMicros;
+
   /// Pipelines held in the cache at the end of the frame.
   int pipelineCacheSize = 0;
 
@@ -237,6 +260,11 @@ class RenderStats {
   /// Frames completed so far.
   int get frameCount => _frameCount;
 
+  /// The app's GPU timer, if any (one for every scene: it times a thread's
+  /// command buffers, not a scene's).
+  static GpuPassTimer? gpuTimer;
+  int? _gpuMark;
+
   RenderFrameStats? _active;
   final RenderCounters _frameStart = RenderCounters();
   final Stopwatch _frameWatch = Stopwatch();
@@ -251,6 +279,7 @@ class RenderStats {
       timestampMicros: DateTime.now().microsecondsSinceEpoch,
     );
     _active = frame;
+    _gpuMark = gpuTimer?.mark();
     _frameStart.copyFrom(activeRenderCounters);
     _frameWatch
       ..reset()
@@ -266,6 +295,11 @@ class RenderStats {
     frame.cpuMicros = _frameWatch.elapsedMicroseconds;
     frame.pipelineCacheSize = pipelineCacheSize;
     frame.counters.setDelta(_frameStart, activeRenderCounters);
+    final timer = gpuTimer, from = _gpuMark;
+    if (timer != null && from != null) {
+      timer.measure(from, timer.mark(), (us) => frame.gpuMicros = us);
+    }
+    _gpuMark = null;
     _active = null;
     _latest = frame;
     _frameCount++;

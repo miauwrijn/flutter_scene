@@ -218,6 +218,14 @@ abstract class CustomRenderPass {
 
   /// Records this pass's work for one frame using [context].
   void execute(RenderPassContext context);
+
+  /// Called once a frame with the primary view's [camera], before the
+  /// scene's render items take their nodes' transforms and visibility for
+  /// the frame — so a pass that places nodes by the camera (a screen-aligned
+  /// quad) places them for this frame. Set in [execute], a node's transform
+  /// lands a frame late: the items were refreshed before the passes ran.
+  /// Nothing by default.
+  void prepareFrame(Camera camera) {}
 }
 
 /// Render-graph blackboard key of the screen-space sun visibility a
@@ -248,6 +256,13 @@ class RenderPassContext {
     this.primaryView = false,
     this.shadowCascades = const [],
   });
+
+  /// The subpixel jitter (NDC) temporal anti-aliasing offsets this frame's
+  /// raster by — zero without it: what a pass that rasters geometry its own
+  /// way (a compute visibility buffer) offsets its projection by, so its
+  /// edges are resolved by the same history as the scene's. Set by the scene
+  /// as each view is drawn; read within that view's passes.
+  static Vector2 frameJitterNdc = Vector2.zero();
 
   /// The frame's directional shadow cascades (what the shadow pass renders
   /// after a [RenderStage.beforeScene] pass), in order; empty when the sun

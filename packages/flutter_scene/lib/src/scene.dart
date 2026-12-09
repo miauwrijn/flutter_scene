@@ -2567,6 +2567,11 @@ base class Scene implements SceneGraph {
     // that waits for the GPU backlog, which pacing exists to avoid.
     final holdFrame = pacingFrame && _canPresentHeldFrame(views, drawArea, dpr);
 
+    // Before the tick refreshes the render items: what a pass places by the
+    // camera is placed for this frame (CustomRenderPass.prepareFrame).
+    for (final pass in _renderPasses) {
+      if (pass.enabled) pass.prepareFrame(views.first.camera);
+    }
     _tickFrame();
 
     // A material waiting on the physical shaders would draw with the wrong
@@ -3066,6 +3071,9 @@ base class Scene implements SceneGraph {
     _applyEnvironmentVolumes(views.first.camera);
     final environmentMap = _resolveFrameEnvironment();
     final transientsBuffer = _beginFrameTransients();
+    for (final pass in _renderPasses) {
+      if (pass.enabled) pass.prepareFrame(views.first.camera);
+    }
     _tickFrame();
 
     if (_awaitingPhysicalResources || _awaitingStageInterfaces) {
@@ -4438,6 +4446,9 @@ base class Scene implements SceneGraph {
       taaState.previousJitterNdc = currentJitterNdc;
       taaState.previousJitterUv = currentJitterUv;
     }
+    // The frame's jitter, for a custom pass that rasters on its own
+    // (RenderPassContext.frameJitterNdc).
+    RenderPassContext.frameJitterNdc = currentJitterNdc;
 
     // The jittered raster view-projection the depth prepass, scene pass, and
     // velocity pass all draw with, so their depths match exactly.

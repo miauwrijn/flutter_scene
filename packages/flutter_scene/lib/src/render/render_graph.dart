@@ -544,6 +544,8 @@ class RenderGraph {
         activeDrawRecorder = recorder;
       }
       if (timeline) developer.Timeline.startSync(pass.name);
+      final gpuTimer = passStats == null ? null : RenderStats.gpuTimer;
+      final gpuFrom = gpuTimer?.mark();
       stopwatch
         ..reset()
         ..start();
@@ -560,6 +562,13 @@ class RenderGraph {
       if (passStats != null) {
         passStats.cpuMicros = elapsed;
         passStats.counters.setDelta(_passStart, activeRenderCounters);
+        if (gpuTimer != null && gpuFrom != null) {
+          gpuTimer.measure(
+            gpuFrom,
+            gpuTimer.mark(),
+            (us) => passStats.gpuMicros = us,
+          );
+        }
       }
       observer?.onPassEnd(pass, elapsed);
       if (profileRendering) {
