@@ -4,15 +4,26 @@
 // instead of touching the raw varyings.
 
 #ifdef FLUTTER_SCENE_WRITABLE_VARYINGS
-// A `writable_varyings` material: the varyings under other names (same
-// order, so the same locations), and globals Surface() may overwrite
-// (InitMaterialInputs copies them in).
-in highp vec3 v_position_in;
-in vec3 v_normal_in;
-in highp vec3 v_viewvector_in;
-highp vec3 v_position;
-vec3 v_normal;
-highp vec3 v_viewvector;
+// A `writable_varyings` material: the varyings keep their names — GLSL ES
+// (WebGL) links a stage's inputs to the vertex outputs BY NAME, so renamed
+// inputs (v_position_in) fail to link there and every draw is dropped —
+// and are copied into globals Surface() may overwrite; the macros below
+// send every later use of the varying's name to its global
+// (InitMaterialInputs calls FlutterSceneCopyVaryings first).
+in highp vec3 v_position;
+in vec3 v_normal;
+in highp vec3 v_viewvector;
+highp vec3 fs_rw_position;
+vec3 fs_rw_normal;
+highp vec3 fs_rw_viewvector;
+void FlutterSceneCopyVaryings() {
+  fs_rw_position = v_position;
+  fs_rw_normal = v_normal;
+  fs_rw_viewvector = v_viewvector;
+}
+#define v_position fs_rw_position
+#define v_normal fs_rw_normal
+#define v_viewvector fs_rw_viewvector
 #else
 in highp vec3 v_position; // world-space position
 in vec3 v_normal; // world-space normal, unit per vertex, renormalize
