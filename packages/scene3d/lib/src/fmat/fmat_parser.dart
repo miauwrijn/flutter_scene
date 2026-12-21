@@ -1168,8 +1168,10 @@ FmatDocument _build(
 
   // Fragment samplers (engine + user) must stay within the 15-unit budget
   // (leaving 1 unit for skinned joints_texture against the 16-unit Metal/GLES
-  // limit), and combined vertex + fragment samplers within 16 while Flutter
-  // 3.47 (pre-flutter/flutter#189332) is supported.
+  // limit), vertex samplers within the 16 a stage may reference, and the two
+  // together within 32, the combined units GLES 3.0 and WebGL2 guarantee.
+  // Flutter before 3.49 (flutter/flutter#189332) rejects a GLES draw past 16
+  // combined, so a material over that needs a newer Flutter there.
   final fragmentSamplers = parameters
       .where((p) => p.isSampler && !p.vertexStage)
       .length;
@@ -1191,12 +1193,19 @@ FmatDocument _build(
       fileName: fileName,
     );
   }
+  if (vertexSamplers.length > 16) {
+    throw FmatException(
+      'Material uses ${vertexSamplers.length} vertex samplers, exceeding the '
+      '16-sampler vertex budget.',
+      fileName: fileName,
+    );
+  }
   final totalCombinedSamplers = totalFragmentSamplers + vertexSamplers.length;
-  if (totalCombinedSamplers > 16) {
+  if (totalCombinedSamplers > 32) {
     throw FmatException(
       'Material uses $totalCombinedSamplers combined vertex and fragment '
       'samplers (${vertexSamplers.length} vertex + $totalFragmentSamplers '
-      'fragment), exceeding the 16-sampler combined budget.',
+      'fragment), exceeding the 32-sampler combined budget.',
       fileName: fileName,
     );
   }

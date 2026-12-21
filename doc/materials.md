@@ -349,6 +349,8 @@ an unset parameter still renders sensibly.
 `stage: vertex` to declare it in the vertex stage instead, for a texture
 `Vertex()` reads (see [Sampling textures in `Vertex()`](#sampling-textures-in-vertex)).
 Only samplers take a `stage`; uniform parameters are readable in both stages.
+A material may use 15 fragment samplers (the engine's included) and 16 vertex
+ones. Past 16 in total, a draw on GLES needs Flutter 3.49 or newer.
 
 ## The `fragment` block
 
