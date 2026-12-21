@@ -5699,18 +5699,23 @@ base class Scene implements SceneGraph {
         screenSpaceReflections.enabled;
     // A custom pass may request depth/normals/velocity; normals and velocity
     // imply depth.
-    final surfaceColors = customInputs.contains(RenderInput.surfaces)
-        ? prepassSurfaceColors
-        : null;
+    final wantSurfaces =
+        prepassSurfaceColors != null &&
+        customInputs.contains(RenderInput.surfaces);
     final wantCustomNormals =
-        customInputs.contains(RenderInput.normals) || surfaceColors != null;
+        customInputs.contains(RenderInput.normals) || wantSurfaces;
     final wantCustomVelocity = customInputs.contains(RenderInput.velocity);
     final wantCustomDepth =
         wantCustomNormals ||
         wantCustomVelocity ||
         customInputs.contains(RenderInput.depth);
-    // The denoiser fills two targets in one pass.
-    final canDenoise = gpu.gpuHost.capabilities.multipleColorAttachments;
+    // The denoiser fills two targets in one pass, the prepass with surfaces
+    // three; attaching them where only one is supported aborts the app.
+    final multipleTargets = gpu.gpuHost.capabilities.multipleColorAttachments;
+    final surfaceColors = wantSurfaces && multipleTargets
+        ? prepassSurfaceColors
+        : null;
+    final canDenoise = multipleTargets;
     final wantAoSvgf =
         canDenoise &&
         !captureLinearColor &&

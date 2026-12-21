@@ -639,7 +639,9 @@ enum RenderInput {
   /// written by the prepass itself — no redraw. On
   /// [RenderPassContext.sceneSurfaceAlbedo] / [sceneSurfaceNormal], with
   /// the per-item colors of `Scene.prepassSurfaceColors` (none set: not
-  /// produced).
+  /// produced). Not produced either where the backend draws to one color
+  /// target at a time (native OpenGL ES), which still produces the [normals]; fall
+  /// back to [drawObjects] there.
   surfaces,
 
   /// The directional light's cascaded shadow map, on
