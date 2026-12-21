@@ -6,7 +6,7 @@
 @TestOn('vm')
 library;
 
-import 'package:flutter_scene/src/importer/build_cache.dart';
+import 'package:scene3d/src/importer/build_cache.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -23,7 +23,7 @@ void main() {
       for (final uri in materialCompilerSources()) uri.pathSegments.last,
     ];
     expect(names, containsAll(['fmat_emitter.dart', 'fmat_parser.dart']));
-    // Both import Flutter, so they are runtime-only.
+    // Both import the GPU layer, so they are runtime-only.
     expect(names, isNot(contains('material_registry.dart')));
     expect(names, isNot(contains('fmat_bytes_library.dart')));
   });

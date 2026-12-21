@@ -4,10 +4,11 @@
 
 import 'dart:typed_data';
 
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
-import 'package:flutter_scene/src/render/frame_transients.dart';
-import 'package:flutter_scene/src/render/render_graph.dart';
-import 'package:flutter_scene/src/render/render_stats.dart';
+import 'package:flutter/foundation.dart' show kReleaseMode;
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
+import 'package:scene3d/src/render/frame_transients.dart';
+import 'package:scene3d/src/render/render_graph.dart';
+import 'package:scene3d/src/render/render_stats.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _ThrowingWriter implements TransientWriter {
@@ -177,5 +178,28 @@ void main() {
     final passes = (json['views'] as List).first['passes'] as List;
     expect(passes.first['name'], 'p');
     expect((json['counters'] as Map)['draws'], 0);
+  });
+
+  test('timelineEvents defaults to !kReleaseMode and can be toggled', () {
+    final initial = RenderStats.timelineEvents;
+    addTearDown(() => RenderStats.timelineEvents = initial);
+    expect(initial, equals(!kReleaseMode));
+
+    var executed = 0;
+    final graph = RenderGraph()..addPass(_FakePass('p', () => executed++));
+
+    RenderStats.timelineEvents = false;
+    graph.execute(
+      transientsBuffer: _ThrowingWriter(),
+      texturePool: TransientTexturePool(),
+    );
+    expect(executed, 1);
+
+    RenderStats.timelineEvents = true;
+    graph.execute(
+      transientsBuffer: _ThrowingWriter(),
+      texturePool: TransientTexturePool(),
+    );
+    expect(executed, 2);
   });
 }

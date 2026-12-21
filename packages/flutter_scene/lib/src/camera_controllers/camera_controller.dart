@@ -1,10 +1,10 @@
-import 'dart:math' as math;
 import 'dart:ui' show Offset, Size;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show KeyEvent;
 
-import 'package:flutter_scene/src/components/component.dart';
+import 'package:scene3d/src/components/component.dart';
+import 'package:scene3d/src/math_extensions.dart';
 
 /// Drives a camera node's transform from continuous input.
 ///
@@ -51,7 +51,7 @@ abstract class CameraController extends Component {
   @protected
   double settleResponse(double smoothingSeconds, double deltaSeconds) {
     if (smoothingSeconds <= 0.0) return 1.0;
-    return 1.0 - math.exp(-_kLog100 * deltaSeconds / smoothingSeconds);
+    return smoothingWeight(deltaSeconds, rate: _kLog100 / smoothingSeconds);
   }
 
   /// Clamps a frame delta so a stall or a paused view does not teleport the

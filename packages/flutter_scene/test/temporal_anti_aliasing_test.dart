@@ -3,8 +3,8 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter_scene/scene.dart';
-import 'package:flutter_scene/src/render/taa_pass.dart';
-import 'package:flutter_scene/src/render/temporal_anti_aliasing.dart';
+import 'package:scene3d/src/render/taa_pass.dart';
+import 'package:scene3d/src/render/temporal_anti_aliasing.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -92,9 +92,12 @@ void main() {
         up: Vector3(0, 1, 0),
       );
       final dimensions = const ui.Size(1920, 1080);
-      final unjittered = camera.getViewTransform(dimensions);
+      final unjittered = camera.getViewTransform(dimensions.toSize2D());
       final jitter = Vector2(0.005, -0.003);
-      final jittered = camera.getViewTransform(dimensions, jitter: jitter);
+      final jittered = camera.getViewTransform(
+        dimensions.toSize2D(),
+        jitter: jitter,
+      );
 
       expect(jittered, isNot(equals(unjittered)));
 

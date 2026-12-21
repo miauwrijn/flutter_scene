@@ -2,12 +2,13 @@
 // that can shadow a receiver its cascade tile serves, and should reject
 // casters that cannot.
 
+import 'package:flutter_scene/src/flutter/geometry_conversions.dart';
 import 'dart:math';
 import 'dart:ui' as ui;
 
-import 'package:flutter_scene/src/camera.dart';
-import 'package:flutter_scene/src/light.dart';
-import 'package:flutter_scene/src/render/shadow_receiver_culling.dart';
+import 'package:scene3d/src/camera.dart';
+import 'package:scene3d/src/light.dart';
+import 'package:scene3d/src/render/shadow_receiver_culling.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -80,13 +81,16 @@ void main() {
       );
       final aspect = _size.width / _size.height;
       final cascades = light.computeCascades(camera, aspect, lightDirection);
-      final viewProjection = camera.getViewTransform(_size);
+      final viewProjection = camera.getViewTransform(_size.toSize2D());
       final frustum = Frustum.matrix(viewProjection);
-      final receiverFrustum = shadowReceiverFrustum(viewProjection, _size);
+      final receiverFrustum = shadowReceiverFrustum(
+        viewProjection,
+        _size.toSize2D(),
+      );
 
       final cameraForward = camera.forward;
-      final right = camera.up.cross(cameraForward).normalized();
-      final up = cameraForward.cross(right).normalized();
+      final right = cameraForward.cross(camera.up).normalized();
+      final up = right.cross(cameraForward).normalized();
       final tanV = tan(camera.fovRadiansY / 2);
       final tanH = tanV * aspect;
 
@@ -155,8 +159,11 @@ void main() {
       _size.width / _size.height,
       sun,
     );
-    final viewProjection = camera.getViewTransform(_size);
-    final receiverFrustum = shadowReceiverFrustum(viewProjection, _size);
+    final viewProjection = camera.getViewTransform(_size.toSize2D());
+    final receiverFrustum = shadowReceiverFrustum(
+      viewProjection,
+      _size.toSize2D(),
+    );
     List<Plane> planesFor(int cascade) => shadowReceiverCullingPlanes(
       receiverFrustum: receiverFrustum,
       lightSpaceMatrix: cascades[cascade].lightSpaceMatrix,
@@ -197,8 +204,8 @@ void main() {
     final light = DirectionalLight(castsShadow: true);
     final cascade = light.computeCascades(camera, 16 / 9).first;
     final receiverFrustum = shadowReceiverFrustum(
-      camera.getViewTransform(_size),
-      _size,
+      camera.getViewTransform(_size.toSize2D()),
+      _size.toSize2D(),
     );
     final tight = shadowReceiverCullingPlanes(
       receiverFrustum: receiverFrustum,
@@ -226,11 +233,65 @@ void main() {
     const box = 20.0;
     final texel = box / 1024;
     final base = shadowReceiverMargin(light, box, 0.1);
-    expect(base, closeTo(0.02 + 0.8 + 0.1 + 2 * texel, 1e-9));
+    expect(base, closeTo(0.02 + 0.1 + 2 * texel, 1e-9));
     light.shadowFilter = DirectionalShadowFilter.pcss;
     expect(
       shadowReceiverMargin(light, box, 0.1) - base,
       closeTo(tan(0.01) * 7 * box + texel, 1e-9),
     );
   });
+
+  test(
+    'consecutive calls return independent plane lists despite scratch reuse',
+    () {
+      final camA = PerspectiveCamera(
+        position: Vector3(0, 2, 0),
+        target: Vector3(0, 2, -1),
+      );
+      final camB = PerspectiveCamera(
+        position: Vector3(20, 10, 5),
+        target: Vector3(15, 0, -10),
+      );
+      final lightA = DirectionalLight(castsShadow: true);
+      final lightB = DirectionalLight(
+        castsShadow: true,
+        direction: Vector3(1, -1, 0.5).normalized(),
+      );
+      final planesA = shadowReceiverCullingPlanes(
+        receiverFrustum: shadowReceiverFrustum(
+          camA.getViewTransform(_size.toSize2D()),
+          _size.toSize2D(),
+        ),
+        lightSpaceMatrix: lightA
+            .computeCascades(camA, 16 / 9)
+            .first
+            .lightSpaceMatrix,
+        margin: 0.1,
+      )!;
+      final snapshotA = [
+        for (final p in planesA)
+          (p.normal.x, p.normal.y, p.normal.z, p.constant),
+      ];
+
+      final planesB = shadowReceiverCullingPlanes(
+        receiverFrustum: shadowReceiverFrustum(
+          camB.getViewTransform(_size.toSize2D()),
+          _size.toSize2D(),
+        ),
+        lightSpaceMatrix: lightB
+            .computeCascades(camB, 16 / 9)
+            .first
+            .lightSpaceMatrix,
+        margin: 0.5,
+      )!;
+      expect(planesB, isNotEmpty);
+
+      for (var i = 0; i < planesA.length; i++) {
+        expect(planesA[i].normal.x, snapshotA[i].$1);
+        expect(planesA[i].normal.y, snapshotA[i].$2);
+        expect(planesA[i].normal.z, snapshotA[i].$3);
+        expect(planesA[i].constant, snapshotA[i].$4);
+      }
+    },
+  );
 }

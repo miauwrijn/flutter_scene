@@ -2,7 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter_scene/kit.dart';
 import 'package:flutter_scene/scene.dart';
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
@@ -91,7 +91,7 @@ void main() {
 
       expect(pos.x, closeTo(11.0, 0.001));
       expect(pos.y, closeTo(2.0, 0.001));
-      expect(pos.z, closeTo(5.0, 0.001));
+      expect(pos.z, closeTo(15.0, 0.001));
     });
 
     test('drives camera node under parent transform without drift', () {
@@ -165,10 +165,32 @@ void main() {
       arm.update(0.1);
 
       final socketPos = (arm.socketTransform * vm.Vector4(0, 0, 0, 1)).xyz;
-      // Socket should be offset by -Z (behind character along world forward), not +X
+      // Socket should be offset by +Z (behind character along world -Z forward), not +X
       expect(socketPos.x, closeTo(5.0, 0.01));
       expect(socketPos.y, closeTo(1.5, 0.01));
-      expect(socketPos.z, closeTo(1.0, 0.01));
+      expect(socketPos.z, closeTo(9.0, 0.01));
+    });
+
+    test('an inherited pitch looks where the owner looks', () {
+      final characterNode = Node()
+        ..rotation = vm.Quaternion.axisAngle(vm.Vector3(1, 0, 0), 0.4);
+      final arm = SpringArmComponent(
+        targetLength: 4.0,
+        targetOffset: vm.Vector3.zero(),
+        inheritYaw: false,
+      );
+      characterNode.addComponent(arm);
+      arm.update(0.1);
+
+      final ownerForward = characterNode.globalTransform.transformed3(
+        vm.Vector3(0, 0, -1),
+      )..normalize();
+      final eye = (arm.socketTransform * vm.Vector4(0, 0, 0, 1)).xyz;
+      final cameraForward =
+          (characterNode.globalTransform.getTranslation() - eye)..normalize();
+      expect(ownerForward.y, closeTo(math.sin(0.4), 1e-4));
+      expect(cameraForward.y, closeTo(ownerForward.y, 1e-4));
+      expect(cameraForward.z, closeTo(ownerForward.z, 1e-4));
     });
 
     test('empirical simulation of movement and camera dragging', () {

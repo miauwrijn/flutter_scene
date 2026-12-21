@@ -5,14 +5,15 @@ library;
 
 import 'dart:io';
 
-import 'package:flutter_scene/src/material/shader_interface.dart';
-import 'package:flutter_scene/src/shader_reflection/shader_reflection.dart';
+import 'package:scene3d/src/material/shader_interface.dart';
+import 'package:scene3d/src/shader_reflection/shader_reflection.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test('standardVaryings matches material_varyings.glsl', () {
     final source = File('shaders/material_varyings.glsl').readAsStringSync();
-    final declared = [
+    // The writable-varyings branch declares some of them again, identically.
+    final declared = {
       for (final match in RegExp(
         r'^in\s+(?:(?:highp|mediump|lowp)\s+)?(vec[234]|float)\s+(\w+)\s*;',
         multiLine: true,
@@ -21,8 +22,8 @@ void main() {
           match.group(1) == 'float' ? 'float' : 'float${match.group(1)![3]}',
           match.group(2)!,
         ),
-    ];
-    expect(declared, [
+    };
+    expect(declared.toList(), [
       for (final varying in standardVaryings) (varying.type, varying.name),
     ]);
     expect(
@@ -33,7 +34,9 @@ void main() {
 
   // The compiled bundle is built by the package's hook and gitignored, so
   // this runs where a build has produced it and skips elsewhere.
-  final generated = Directory('flutter_scene_generated/metal_desktop');
+  final generated = Directory(
+    '../flutter_scene/flutter_scene_generated/metal_desktop',
+  );
   final bundles = (generated.existsSync() ? generated.listSync() : const [])
       .whereType<File>()
       .where(

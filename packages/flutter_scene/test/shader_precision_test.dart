@@ -8,7 +8,7 @@ library;
 
 import 'dart:io';
 
-import 'package:flutter_scene/src/fmat/fmat.dart';
+import 'package:scene3d/src/fmat/fmat.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 String _shader(String name) => File('shaders/$name').readAsStringSync();
@@ -138,6 +138,7 @@ fragment {
       'uniform highp sampler2D shadow_map;',
       'uniform highp sampler2D punctual_lights;',
       'uniform highp sampler2D punctual_index;',
+      'uniform highp sampler2D ssao_texture;',
       'uniform highp sampler2D irradiance_field;',
     ]) {
       expect(engine, contains(decl));

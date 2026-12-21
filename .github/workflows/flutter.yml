@@ -5,6 +5,8 @@ on:
     branches: [ "master" ]
   pull_request:
     branches: [ "master" ]
+    # A PR that only touches docs runs nothing here.
+    paths-ignore: [ "**.md", "doc/**" ]
   # Manual runs can pick a Flutter channel. Dispatching on the stable branch
   # defaults to the stable channel, so it runs the whole suite against the
   # latest Flutter stable without needing any input.
@@ -15,6 +17,13 @@ on:
         required: false
         default: ""
 
+# A new commit on a pull request supersedes its still-running run, which would
+# otherwise hold the limited macOS runners. Other events get a group of their
+# own, since a shared group would also drop a queued master run.
+concurrency:
+  group: flutter-ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 env:
   FLUTTER_DART_DATA_ASSETS: "true"
   FLUTTER_CHANNEL: ${{ inputs.channel || (github.ref_name == 'stable' && 'stable' || 'master') }}
@@ -22,33 +31,28 @@ env:
 jobs:
   lint:
     name: Lint
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # The SDK cache turns over daily, so runs stay on a recent master.
+      - name: Pick the Flutter cache day
+        run: echo "FLUTTER_CACHE_DAY=$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
+          cache: true
+          cache-key: flutter-:os:-:channel:-:version:-:arch:-${{ env.FLUTTER_CACHE_DAY }}
+          pub-cache: true
+          pub-cache-key: flutter-pub-:os:-:arch:-${{ hashFiles('**/pubspec.yaml') }}
       - run: dart --version
       - run: flutter --version
       - name: Resolve workspace dependencies
         run: flutter pub get
       - name: Enable asset building
         run: flutter config --enable-native-assets --enable-dart-data-assets
-      # The editor UI is written in the 3.47 stable windowing names. Master
-      # renamed that API and re-exports ScrollCacheExtent, so a master run
-      # patches the three affected files first and reverses it afterwards.
-      # Both channels analyze the whole workspace either way.
-      - name: Rename windowing API for master
-        if: env.FLUTTER_CHANNEL == 'master'
-        run: git apply apps/flutter_scene_editor_app/tool/patches/window_names_master.patch
-
       - name: Lint analysis
         run: dart analyze packages examples apps
-
-      - name: Restore windowing API names
-        if: always() && env.FLUTTER_CHANNEL == 'master'
-        run: git apply -R apps/flutter_scene_editor_app/tool/patches/window_names_master.patch
 
       - name: Dart format
         run: dart format --output none --set-exit-if-changed $(find . -name '**.dart' -not -path '*/build/*')
@@ -60,73 +64,289 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+      # The SDK cache turns over daily, so runs stay on a recent master.
+      - name: Pick the Flutter cache day
+        run: echo "FLUTTER_CACHE_DAY=$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
+          cache: true
+          cache-key: flutter-:os:-:channel:-:version:-:arch:-${{ env.FLUTTER_CACHE_DAY }}
+          pub-cache: true
+          pub-cache-key: flutter-pub-:os:-:arch:-${{ hashFiles('**/pubspec.yaml') }}
       - name: Resolve workspace dependencies
         run: flutter pub get
       - name: Enable asset building
         run: flutter config --enable-native-assets --enable-dart-data-assets
-      - name: Rename windowing API for master
-        if: env.FLUTTER_CHANNEL == 'master'
-        run: git apply apps/flutter_scene_editor_app/tool/patches/window_names_master.patch
+      # flutter_scene's own hook compiles the engine shaders before any test
+      # loads. The hook runner and the generated tree both check their inputs
+      # by content, and a stale restore only rebuilds.
+      - name: Cache flutter_scene's hook outputs
+        uses: actions/cache@v6
+        with:
+          path: |
+            .dart_tool/hooks_runner/flutter_scene
+            .dart_tool/hooks_runner/shared/flutter_scene
+            packages/flutter_scene/flutter_scene_generated
+          key: flutter-scene-hook-${{ github.job }}-${{ runner.os }}-${{ env.FLUTTER_CACHE_DAY }}-${{ hashFiles('packages/flutter_scene/hook/**', 'packages/scene3d/hook/**', 'packages/scene3d/lib/**', 'packages/scene_core/lib/**', 'packages/scene3d/shaders/**', 'packages/scene3d/assets/**') }}
+          restore-keys: flutter-scene-hook-${{ github.job }}-${{ runner.os }}-${{ env.FLUTTER_CACHE_DAY }}-
       - name: Build
         working-directory: apps/flutter_scene_editor_app
         run: flutter build macos --debug
 
+  # macOS runners are scarce (five at a time), so only the packages whose tests
+  # build native code run there. The rest run on Linux, and flutter_scene has
+  # its own sharded job below.
   test:
     name: Test ${{ matrix.package }}
-    runs-on: macos-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        package:
-          - packages/scene
-          - packages/flutter_scene
-          - packages/flutter_scene_net
-          - packages/flutter_scene_input
-          - packages/flutter_scene_rapier
-          - packages/flutter_scene_box3d
+        include:
+          - { package: packages/scene, os: ubuntu-latest }
+          - { package: packages/flutter_scene_net, os: ubuntu-latest }
+          - { package: packages/flutter_scene_input, os: ubuntu-latest }
+          - { package: packages/flutter_scene_rapier, os: macos-latest }
+          - { package: packages/flutter_scene_box3d, os: macos-latest }
+          # Its device tests are skipped here, CI has no audio output (see
+          # its dart_test.yaml).
+          - { package: packages/flutter_scene_soloud, os: ubuntu-latest }
+          - { package: packages/flutter_scene_xr, os: ubuntu-latest }
+          - { package: packages/flutter_scene_svg, os: ubuntu-latest }
+          - { package: packages/scene_text, os: ubuntu-latest }
     steps:
       - uses: actions/checkout@v7
+      # The SDK cache turns over daily, so runs stay on a recent master.
+      - name: Pick the Flutter cache day
+        run: echo "FLUTTER_CACHE_DAY=$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
+          cache: true
+          cache-key: flutter-:os:-:channel:-:version:-:arch:-${{ env.FLUTTER_CACHE_DAY }}
+          pub-cache: true
+          pub-cache-key: flutter-pub-:os:-:arch:-${{ hashFiles('**/pubspec.yaml') }}
       - name: Resolve workspace dependencies
         run: flutter pub get
       - name: Enable asset building
         run: flutter config --enable-native-assets --enable-dart-data-assets
+      # flutter_scene's own hook compiles the engine shaders before any test
+      # loads. The hook runner and the generated tree both check their inputs
+      # by content, and a stale restore only rebuilds.
+      - name: Cache flutter_scene's hook outputs
+        # packages/scene and packages/scene_text do not depend on
+        # flutter_scene, and would save an unbuilt entry before the others.
+        if: matrix.package != 'packages/scene' && matrix.package != 'packages/scene_text'
+        uses: actions/cache@v6
+        with:
+          path: |
+            .dart_tool/hooks_runner/flutter_scene
+            .dart_tool/hooks_runner/shared/flutter_scene
+            packages/flutter_scene/flutter_scene_generated
+          key: flutter-scene-hook-${{ github.job }}-${{ runner.os }}-${{ env.FLUTTER_CACHE_DAY }}-${{ hashFiles('packages/flutter_scene/hook/**', 'packages/scene3d/hook/**', 'packages/scene3d/lib/**', 'packages/scene_core/lib/**', 'packages/scene3d/shaders/**', 'packages/scene3d/assets/**') }}
+          restore-keys: flutter-scene-hook-${{ github.job }}-${{ runner.os }}-${{ env.FLUTTER_CACHE_DAY }}-
       - name: Run tests
         working-directory: ${{ matrix.package }}
         run: flutter test --enable-impeller
+
+  # flutter_scene's VM tests, split across Linux runners. The shader corpus and
+  # the hook build tests compile the most and get a shard each; the other files
+  # alternate between two shards. Every shader bundle compiles all backends
+  # whatever the host, so the Metal entries are still built and linted.
+  flutter_scene_test:
+    name: Test packages/flutter_scene (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [fmat corpus, hook builds, rest 1 of 2, rest 2 of 2]
+    steps:
+      - uses: actions/checkout@v7
+      # The SDK cache turns over daily, so runs stay on a recent master.
+      - name: Pick the Flutter cache day
+        run: echo "FLUTTER_CACHE_DAY=$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: ${{ env.FLUTTER_CHANNEL }}
+          cache: true
+          cache-key: flutter-:os:-:channel:-:version:-:arch:-${{ env.FLUTTER_CACHE_DAY }}
+          pub-cache: true
+          pub-cache-key: flutter-pub-:os:-:arch:-${{ hashFiles('**/pubspec.yaml') }}
+      - name: Resolve workspace dependencies
+        run: flutter pub get
+      - name: Enable asset building
+        run: flutter config --enable-native-assets --enable-dart-data-assets
+      # flutter_scene's own hook compiles the engine shaders before any test
+      # loads. The hook runner and the generated tree both check their inputs
+      # by content, and a stale restore only rebuilds.
+      - name: Cache flutter_scene's hook outputs
+        uses: actions/cache@v6
+        with:
+          path: |
+            .dart_tool/hooks_runner/flutter_scene
+            .dart_tool/hooks_runner/shared/flutter_scene
+            packages/flutter_scene/flutter_scene_generated
+          key: flutter-scene-hook-${{ github.job }}-${{ runner.os }}-${{ env.FLUTTER_CACHE_DAY }}-${{ hashFiles('packages/flutter_scene/hook/**', 'packages/scene3d/hook/**', 'packages/scene3d/lib/**', 'packages/scene_core/lib/**', 'packages/scene3d/shaders/**', 'packages/scene3d/assets/**') }}
+          restore-keys: flutter-scene-hook-${{ github.job }}-${{ runner.os }}-${{ env.FLUTTER_CACHE_DAY }}-
+      - name: Run tests
+        working-directory: packages/flutter_scene
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          case "$SHARD" in
+            "fmat corpus") files=test/fmat_corpus_test.dart ;;
+            "hook builds") files=test/hook_intermediates_test.dart ;;
+            *)
+              index=$([ "$SHARD" = "rest 1 of 2" ] && echo 0 || echo 1)
+              files=$(find test -name '*_test.dart' | sort | grep -vxF -e test/fmat_corpus_test.dart -e test/hook_intermediates_test.dart | awk -v i="$index" 'NR % 2 == i')
+              ;;
+          esac
+          flutter test --enable-impeller $files
 
   # flutter_scene's Dart code ships to the web too, where an int is a double
   # (exact only to 53 bits) and bitwise results are unsigned. Test files that
   # need the VM (dart:io, FFI, build hooks) say so with @TestOn('vm'), and are
   # left out of the run, since the web runner compiles every file it is given
   # into one program.
+  #
+  # Without --wasm, flutter test compiles with DDC, which reloads every module
+  # for each test file, so that run is split across three runners.
   web_test:
-    name: Test flutter_scene on web (${{ matrix.compiler }})
+    name: Test flutter_scene on web (${{ matrix.compiler }}, ${{ matrix.shard }} of ${{ matrix.shards }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        compiler: [dart2js, dart2wasm]
+        include:
+          - { compiler: ddc, shard: 1, shards: 3 }
+          - { compiler: ddc, shard: 2, shards: 3 }
+          - { compiler: ddc, shard: 3, shards: 3 }
+          - { compiler: dart2wasm, shard: 1, shards: 1 }
     steps:
       - uses: actions/checkout@v7
+      # The SDK cache turns over daily, so runs stay on a recent master.
+      - name: Pick the Flutter cache day
+        run: echo "FLUTTER_CACHE_DAY=$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
+          cache: true
+          cache-key: flutter-:os:-:channel:-:version:-:arch:-${{ env.FLUTTER_CACHE_DAY }}
+          pub-cache: true
+          pub-cache-key: flutter-pub-:os:-:arch:-${{ hashFiles('**/pubspec.yaml') }}
       - name: Resolve workspace dependencies
         run: flutter pub get
       - name: Run tests in Chrome
         working-directory: packages/flutter_scene
         run: |
+          files=$(grep -rL --include='*_test.dart' "@TestOn('vm')" test | sort | awk -v n=${{ matrix.shards }} -v i=${{ matrix.shard }} 'NR % n == i % n')
+          flutter test --platform chrome ${{ matrix.compiler == 'dart2wasm' && '--wasm' || '' }} $files
+
+  # The WebXR runtime's browser tests, against an emulated headset.
+  xr_web_test:
+    name: Test flutter_scene_xr on web (${{ matrix.compiler }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [ddc, dart2wasm]
+    steps:
+      - uses: actions/checkout@v7
+      # The SDK cache turns over daily, so runs stay on a recent master.
+      - name: Pick the Flutter cache day
+        run: echo "FLUTTER_CACHE_DAY=$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: ${{ env.FLUTTER_CHANNEL }}
+          cache: true
+          cache-key: flutter-:os:-:channel:-:version:-:arch:-${{ env.FLUTTER_CACHE_DAY }}
+          pub-cache: true
+          pub-cache-key: flutter-pub-:os:-:arch:-${{ hashFiles('**/pubspec.yaml') }}
+      - name: Resolve workspace dependencies
+        run: flutter pub get
+      - name: Run tests in Chrome
+        working-directory: packages/flutter_scene_xr
+        run: |
           files=$(grep -rL --include='*_test.dart' "@TestOn('vm')" test | sort)
           flutter test --platform chrome ${{ matrix.compiler == 'dart2wasm' && '--wasm' || '' }} $files
+
+  # The engine on a web page with no Flutter in it. Builds the shaders with the
+  # standalone command, compiles the page with dart2js, and checks what each
+  # backend draws in headless Chrome.
+  # TODO(flutter-free-graph): the Flutter SDK is here only for its impellerc
+  # and because flutter_gpu_shaders still depends on it. Once that dependency
+  # is gone, set up plain Dart, turn on the pinned impellerc download, and
+  # fail when the resolved package graph names a Flutter package.
+  standalone_web:
+    name: Render a plain web page (${{ matrix.backend }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: webgl2
+            define: ""
+            build: ""
+            path: /
+            chrome: --flag=--use-angle=swiftshader --flag=--enable-unsafe-swiftshader
+          # WebGPU gets the flags Flutter's headless Chrome launch adds on
+          # Linux as well, so it runs under what the other WebGPU lanes do.
+          - backend: webgpu
+            define: -Dflutter_scene.webgpu=true
+            build: --webgpu
+            path: /?backend=webgpu
+            chrome: >-
+              --flag=--enable-unsafe-webgpu --flag=--enable-features=Vulkan
+              --flag=--use-vulkan=swiftshader --flag=--no-sandbox
+              --flag=--disable-gpu-sandbox --flag=--use-gl=angle
+              --flag=--use-angle=swiftshader --flag=--enable-unsafe-swiftshader
+    steps:
+      - uses: actions/checkout@v7
+      # The SDK cache turns over daily, so runs stay on a recent master.
+      - name: Pick the Flutter cache day
+        run: echo "FLUTTER_CACHE_DAY=$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: ${{ env.FLUTTER_CHANNEL }}
+          cache: true
+          cache-key: flutter-:os:-:channel:-:version:-:arch:-${{ env.FLUTTER_CACHE_DAY }}
+          pub-cache: true
+          pub-cache-key: flutter-pub-:os:-:arch:-${{ hashFiles('**/pubspec.yaml') }}
+      # The steps below only run dart, which never fetches the engine's host
+      # artifacts, so a fresh SDK cache has no impellerc without this.
+      - name: Fetch impellerc
+        run: flutter precache --no-android --no-ios
+      - name: Resolve the page's dependencies
+        working-directory: examples/web_standalone
+        run: dart pub get
+      - name: Analyze
+        working-directory: examples/web_standalone
+        run: dart analyze --fatal-infos .
+      - name: Build the engine assets
+        working-directory: examples/web_standalone
+        run: dart run scene3d:build --output web --scene assets_src/dash.glb ${{ matrix.build }}
+      - name: Compile the page
+        working-directory: examples/web_standalone
+        run: dart compile js -O2 ${{ matrix.define }} -o web/${{ matrix.backend == 'webgpu' && 'main_webgpu' || 'main' }}.dart.js web/main.dart
+      - name: Render in Chrome
+        run: >-
+          node tools/standalone_web/probe.mjs
+          --root examples/web_standalone/web --path '${{ matrix.path }}'
+          --min-colors 200 --screenshot standalone_${{ matrix.backend }}.png
+          ${{ matrix.chrome }}
+      - name: Upload the frame
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: standalone-web-${{ matrix.backend }}
+          path: standalone_${{ matrix.backend }}.png
 
   # The WebGPU backend's browser tests, on a GPU-less runner through
   # SwiftShader. Without the Vulkan flags Chrome renders WebGPU but every read
@@ -137,13 +357,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        compiler: [dart2js, dart2wasm]
+        compiler: [ddc, dart2wasm]
     steps:
       - uses: actions/checkout@v7
+      # The SDK cache turns over daily, so runs stay on a recent master.
+      - name: Pick the Flutter cache day
+        run: echo "FLUTTER_CACHE_DAY=$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
+          cache: true
+          cache-key: flutter-:os:-:channel:-:version:-:arch:-${{ env.FLUTTER_CACHE_DAY }}
+          pub-cache: true
+          pub-cache-key: flutter-pub-:os:-:arch:-${{ hashFiles('**/pubspec.yaml') }}
       - name: Resolve workspace dependencies
         run: flutter pub get
       - name: Run WebGPU tests in Chrome
@@ -155,3 +382,28 @@ jobs:
           flutter test --platform chrome
           ${{ matrix.compiler == 'dart2wasm' && '--wasm' || '' }}
           --dart-define=flutter_scene.webgpu=true test/gpu/webgpu/
+
+  shader_variants:
+    name: Shader variants built for an app match the generic ones
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # The SDK cache turns over daily, so runs stay on a recent master.
+      - name: Pick the Flutter cache day
+        run: echo "FLUTTER_CACHE_DAY=$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: ${{ env.FLUTTER_CHANNEL }}
+          cache: true
+          cache-key: flutter-:os:-:channel:-:version:-:arch:-${{ env.FLUTTER_CACHE_DAY }}
+          pub-cache: true
+          pub-cache-key: flutter-pub-:os:-:arch:-${{ hashFiles('**/pubspec.yaml') }}
+      - name: Resolve workspace dependencies
+        run: flutter pub get
+      - name: Opt in to shader variants for the smoke app
+        run: tools/shader_variants/opt_in.sh
+      - name: Build the fixture and run it in Chrome
+        env:
+          CHROME_EXTRA_FLAGS: --use-angle=swiftshader --enable-unsafe-swiftshader --no-sandbox
+        run: tools/shader_variants/run_web.sh

@@ -484,9 +484,11 @@ class RapierWorld extends PhysicsSimulation {
             shape.depth, // nrows = Z dimension
             shape.width, // ncols = X dimension
             shape.heights,
-            shape.scale.x,
-            shape.scale.y,
-            shape.scale.z,
+            // Rapier's scale is the footprint on X and Z and the height
+            // multiplier on Y.
+            shape.size.x,
+            shape.heightScale,
+            shape.size.y,
             material,
             isTrigger,
             t.x,
@@ -536,6 +538,9 @@ class RapierWorld extends PhysicsSimulation {
   int createJoint(JointDesc desc) {
     switch (desc) {
       case FixedJointDesc():
+        // TODO(rapier-compliance): wire FixedJointDesc linearHertz,
+        // angularHertz, linearDampingRatio, and angularDampingRatio once the
+        // rapier native crate exposes compliant weld springs.
         return _bindings.jointFixed(
           desc.bodyA,
           desc.bodyB,
@@ -587,6 +592,12 @@ class RapierWorld extends PhysicsSimulation {
           desc.localBasisB,
           desc.axes,
           desc.collisionsEnabled,
+        );
+      case DistanceJointDesc():
+        // TODO(rapier-distance-joint): bind a distance/spring joint in the
+        // rapier native crate.
+        throw UnsupportedError(
+          'rapier3d does not support DistanceJointDesc yet.',
         );
     }
   }
@@ -641,6 +652,10 @@ class RapierWorld extends PhysicsSimulation {
           desc.localBasisB,
           desc.axes,
           desc.collisionsEnabled,
+        );
+      case DistanceJointDesc():
+        throw UnsupportedError(
+          'rapier3d does not support DistanceJointDesc yet.',
         );
     }
   }

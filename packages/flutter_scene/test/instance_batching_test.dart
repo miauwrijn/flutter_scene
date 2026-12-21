@@ -1,17 +1,20 @@
 import 'dart:typed_data';
 
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
-import 'package:flutter_scene/src/render/instance_batching.dart';
-import 'package:flutter_scene/src/render/instance_packing.dart';
-import 'package:flutter_scene/src/render/render_scene.dart';
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
+import 'package:scene3d/src/render/instance_batching.dart';
+import 'package:scene3d/src/render/instance_packing.dart';
+import 'package:scene3d/src/render/render_scene.dart';
 import 'package:flutter_scene/scene.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
 
 class _StubGeometry extends Geometry {
-  _StubGeometry({bool instanced = true}) {
+  _StubGeometry({bool instanced = true, bool bindsModelTransform = true}) {
     if (instanced) {
-      setVertexLayout(const VertexLayoutDescriptor(buffers: []));
+      setVertexLayout(
+        const VertexLayoutDescriptor(buffers: []),
+        bindsModelTransform: bindsModelTransform,
+      );
     }
   }
 
@@ -49,6 +52,7 @@ class _OpaqueCandidate implements OpaqueBatchRecord {
     this.lightListOffset = 0,
     this.lightListCount = 0,
     this.lightChannelMask = 0xFF,
+    this.receivesShadows = true,
     this.jointsTexture,
     this.morphWeights,
   });
@@ -67,6 +71,8 @@ class _OpaqueCandidate implements OpaqueBatchRecord {
   final int lightListCount;
   @override
   final int lightChannelMask;
+  @override
+  final bool receivesShadows;
   @override
   final Object? jointsTexture;
   @override
@@ -110,7 +116,69 @@ void main() {
         ], 0),
         1,
       );
+
+      final uniformTransformGeometry = _StubGeometry(instanced: false)
+        ..setVertexLayout(
+          const VertexLayoutDescriptor(buffers: []),
+          bindsModelTransform: false,
+        );
+      expect(
+        depthBatchEnd([
+          _item(uniformTransformGeometry, material),
+          _item(uniformTransformGeometry, material),
+        ], 0),
+        1,
+      );
+      final uniformCandidates = [
+        _OpaqueCandidate(
+          geometry: uniformTransformGeometry,
+          material: material,
+          pipeline: Object(),
+        ),
+        _OpaqueCandidate(
+          geometry: uniformTransformGeometry,
+          material: material,
+          pipeline: Object(),
+        ),
+      ];
+      expect(opaqueBatchEnd(uniformCandidates, 0), 1);
+      expect(
+        opaqueBatchBreakReason(uniformCandidates[0], uniformCandidates[1]),
+        BatchBreakReason.unbatchableGeometry,
+      );
     });
+
+    test(
+      'skips cross-node batching when bindsModelTransformInstance is false',
+      () {
+        final geometry = _StubGeometry(bindsModelTransform: false);
+        final material = _StubMaterial();
+        final pipeline = Object();
+
+        expect(
+          opaqueBatchEnd([
+            _OpaqueCandidate(
+              geometry: geometry,
+              material: material,
+              pipeline: pipeline,
+            ),
+            _OpaqueCandidate(
+              geometry: geometry,
+              material: material,
+              pipeline: pipeline,
+            ),
+          ], 0),
+          1,
+        );
+        expect(
+          depthBatchEnd([
+            _item(geometry, material),
+            _item(geometry, material),
+          ], 0),
+          1,
+        );
+      },
+    );
 
     test('opaque run splits on lighting, fade, joints, and morphs', () {
       final geometry = _StubGeometry();
@@ -121,6 +189,7 @@ void main() {
         int lightListOffset = 0,
         int lightListCount = 0,
         int lightChannelMask = 0xFF,
+        bool receivesShadows = true,
         Object? jointsTexture,
         Object? morphWeights,
       }) => _OpaqueCandidate(
@@ -131,6 +200,7 @@ void main() {
         lightListOffset: lightListOffset,
         lightListCount: lightListCount,
         lightChannelMask: lightChannelMask,
+        receivesShadows: receivesShadows,
         jointsTexture: jointsTexture,
         morphWeights: morphWeights,
       );
@@ -165,6 +235,16 @@ void main() {
       expect(
         opaqueBatchEnd([candidate(), candidate(lightChannelMask: 0x01)], 0),
         1,
+      );
+      // So do shadow receiving's per-draw gates, for a material without a
+      // no-shadow variant to split the pipeline.
+      expect(
+        opaqueBatchEnd([candidate(), candidate(receivesShadows: false)], 0),
+        1,
+      );
+      expect(
+        opaqueBatchBreakReason(candidate(), candidate(receivesShadows: false)),
+        BatchBreakReason.differentShadowReceiving,
       );
       expect(
         opaqueBatchEnd([candidate(), candidate(jointsTexture: Object())], 0),

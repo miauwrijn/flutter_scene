@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Opts the workspace into WGSL sidecars for flutter_scene and the smoke app,
+# Opts the workspace into WGSL sidecars for the engine and the smoke app,
 # merged into the workspace pubspec's hooks: user_defines: section (added when
 # missing). The hook downloads the released flutter_scene_tint; pass TINT to
 # use a local build instead. CI only: it edits the workspace pubspec in place.

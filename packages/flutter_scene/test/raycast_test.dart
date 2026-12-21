@@ -1,7 +1,7 @@
 // Covers scene raycasting: hit math (distance, point, normal, barycentrics,
 // interpolated UV), filtering (visibility, layers, raycastable, predicate,
 // maxDistance), occlusion ordering, and transforms (including non-uniform
-// scale and the importer's scene-root handedness flip). GPU-gated: geometry
+// scale and a mirroring root). GPU-gated: geometry
 // upload needs a device, so the whole suite skips without one (the hit math
 // itself is deterministic CPU code).
 
@@ -12,12 +12,12 @@ import 'package:flutter/widgets.dart' show Offset, Size;
 import 'package:flutter_scene/scene.dart' hide Material;
 // The packed-triangle intersector is test-only surface; reach it directly.
 // ignore: implementation_imports
-import 'package:flutter_scene/src/raycast.dart'
+import 'package:scene3d/src/raycast.dart'
     show PackedTriangleHit, intersectPackedTriangles, intersectSoATriangles;
 // ignore: implementation_imports
-import 'package:flutter_scene/src/importer/constants.dart';
+import 'package:scene3d/src/importer/constants.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_scene/src/gpu/gpu.dart'
+import 'package:scene_core/src/gpu/gpu.dart'
     as gpu
     show IndexType, RenderPass, Shader;
 import 'package:vector_math/vector_math.dart';
@@ -280,8 +280,8 @@ void main() {
         target: Vector3(1, 2, -7),
       );
       final ray = camera.screenPointToRay(
-        const Offset(200, 150),
-        const Size(400, 300),
+        Vector2(200, 150),
+        const Size2D(400, 300),
       );
       final direction = ray.direction.normalized();
       expect(direction.dot(Vector3(0, 0, -1)), closeTo(1.0, 1e-4));
@@ -299,7 +299,7 @@ void main() {
 
       // Project the point to screen space the way the renderer does.
       final clip =
-          camera.getViewTransform(viewSize) *
+          camera.getViewTransform(viewSize.toSize2D()) *
                   Vector4(world.x, world.y, world.z, 1)
               as Vector4;
       final screen = Offset(
@@ -308,7 +308,10 @@ void main() {
       );
 
       // The unprojected ray must pass through the original point.
-      final ray = camera.screenPointToRay(screen, viewSize);
+      final ray = camera.screenPointToRay(
+        screen.toVector2(),
+        viewSize.toSize2D(),
+      );
       final direction = ray.direction.normalized();
       final toPoint = world - ray.origin;
       final along = toPoint.dot(direction);
@@ -423,7 +426,7 @@ void main() {
       expect(hit.uv!.x, closeTo(1.2 / 3.0 + 0.5, 1e-4));
     });
 
-    test('a mirroring root transform (handedness flip) still hits', () {
+    test('a mirroring root transform still hits', () {
       final root = Node(localTransform: Matrix4.diagonal3(Vector3(1, 1, -1)))
         ..add(_quadNode());
       final hit = raycastNode(

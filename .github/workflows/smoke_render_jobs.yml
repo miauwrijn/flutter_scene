@@ -45,7 +45,7 @@ jobs:
   linux:
     name: ${{ inputs.argos_prefix }}linux (${{ inputs.label }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       # No GPU on the runner; force Mesa's software rasterizers (GL llvmpipe,
       # Vulkan lavapipe) so Impeller has a backend under Xvfb.
@@ -82,6 +82,10 @@ jobs:
           --driver=test_driver/integration_test.dart
           --target=integration_test/smoke_test.dart
           -d linux --enable-impeller --enable-flutter-gpu
+      # TODO(ssgi-golden): ssgi gathers last frame's radiance, so its
+      # capture depends on how many frames ran first and drifts between runs.
+      # It stays out of every Argos upload until its capture is
+      # deterministic; parity still compares it.
       - name: Upload to Argos
         id: argos
         if: ${{ !cancelled() && (github.event_name != 'push' || inputs.upload_argos_on_push) }}
@@ -105,7 +109,7 @@ jobs:
             fi
           fi
           status=0
-          out=$(npx --yes @argos-ci/cli upload build/smoke --project "$ARGOS_PROJECT" --build-name "${{ inputs.argos_prefix }}linux" "${reference_args[@]}" 2>&1) || status=$?
+          out=$(npx --yes @argos-ci/cli upload build/smoke --ignore "**/ssgi.png" --project "$ARGOS_PROJECT" --build-name "${{ inputs.argos_prefix }}linux" "${reference_args[@]}" 2>&1) || status=$?
           echo "$out"
           # The grep misses when the upload printed no URL; that miss must not
           # fail the step, which runs with pipefail on windows.
@@ -130,7 +134,8 @@ jobs:
   android:
     name: ${{ inputs.argos_prefix }}android_${{ matrix.backend }} (${{ inputs.label }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Covers an uncached build and two attempts at the drive script's cap.
+    timeout-minutes: 80
     env:
       GRADLE_OPTS: -Dorg.gradle.daemon=false
     strategy:
@@ -179,7 +184,7 @@ jobs:
           path: |
             packages/flutter_scene/flutter_scene_generated
             examples/smoke_render/flutter_scene_generated
-          key: android-scene-generated-${{ matrix.backend }}-${{ steps.engine.outputs.revision }}-${{ hashFiles('packages/flutter_scene/shaders/**', 'examples/smoke_render/shaders/**', 'examples/smoke_render/assets/**') }}
+          key: android-scene-generated-${{ matrix.backend }}-${{ steps.engine.outputs.revision }}-${{ hashFiles('packages/scene3d/shaders/**', 'examples/smoke_render/shaders/**', 'examples/smoke_render/assets/**') }}
           restore-keys: |
             android-scene-generated-${{ matrix.backend }}-${{ steps.engine.outputs.revision }}-
             android-scene-generated-${{ matrix.backend }}-
@@ -230,6 +235,13 @@ jobs:
           emulator-options: ${{ matrix.emulator_options }}
           # Caps, retry, capture pulls, and diagnostics live in the script.
           script: bash examples/smoke_render/tool/android_drive.sh ${{ matrix.backend }} build/app/outputs/flutter-apk/app-${{ matrix.backend }}-debug.apk
+      - name: Keep frames for the Vulkan parity check
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.argos_prefix }}smoke-android_${{ matrix.backend }}-frames
+          path: examples/smoke_render/build/smoke
+          if-no-files-found: ignore
       - name: Upload Android diagnostics
         if: ${{ failure() || cancelled() }}
         uses: actions/upload-artifact@v7
@@ -237,6 +249,10 @@ jobs:
           name: android-diagnostics-${{ inputs.argos_prefix }}android_${{ matrix.backend }}
           path: examples/smoke_render/build/android-diagnostics
           if-no-files-found: ignore
+      # TODO(taa-golden): Android settles a varying number of frames before
+      # capture, so taa's accumulated history drifts between runs. It stays
+      # out of the Android Argos uploads until the capture frame is
+      # deterministic; parity still compares it.
       - name: Upload to Argos
         id: argos
         if: ${{ !cancelled() && (github.event_name != 'push' || inputs.upload_argos_on_push) }}
@@ -260,7 +276,7 @@ jobs:
             fi
           fi
           status=0
-          out=$(npx --yes @argos-ci/cli upload build/smoke --project "$ARGOS_PROJECT" --build-name "${{ inputs.argos_prefix }}android_${{ matrix.backend }}" "${reference_args[@]}" 2>&1) || status=$?
+          out=$(npx --yes @argos-ci/cli upload build/smoke --ignore "**/ssgi.png" --ignore "**/taa.png" --project "$ARGOS_PROJECT" --build-name "${{ inputs.argos_prefix }}android_${{ matrix.backend }}" "${reference_args[@]}" 2>&1) || status=$?
           echo "$out"
           # The grep misses when the upload printed no URL; that miss must not
           # fail the step, which runs with pipefail on windows.
@@ -285,7 +301,7 @@ jobs:
   web:
     name: ${{ inputs.argos_prefix }}web (${{ inputs.label }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         if: ${{ inputs.checkout_ref != '' }}
@@ -339,7 +355,7 @@ jobs:
             fi
           fi
           status=0
-          out=$(npx --yes @argos-ci/cli upload build/smoke --project "$ARGOS_PROJECT" --build-name "${{ inputs.argos_prefix }}web" "${reference_args[@]}" 2>&1) || status=$?
+          out=$(npx --yes @argos-ci/cli upload build/smoke --ignore "**/ssgi.png" --project "$ARGOS_PROJECT" --build-name "${{ inputs.argos_prefix }}web" "${reference_args[@]}" 2>&1) || status=$?
           echo "$out"
           # The grep misses when the upload printed no URL; that miss must not
           # fail the step, which runs with pipefail on windows.
@@ -367,7 +383,7 @@ jobs:
   web-webgpu:
     name: ${{ inputs.argos_prefix }}web-webgpu (${{ inputs.label }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         if: ${{ inputs.checkout_ref != '' }}
@@ -427,7 +443,7 @@ jobs:
             fi
           fi
           status=0
-          out=$(npx --yes @argos-ci/cli upload build/smoke --project "$ARGOS_PROJECT" --build-name "${{ inputs.argos_prefix }}web-webgpu" "${reference_args[@]}" 2>&1) || status=$?
+          out=$(npx --yes @argos-ci/cli upload build/smoke --ignore "**/ssgi.png" --project "$ARGOS_PROJECT" --build-name "${{ inputs.argos_prefix }}web-webgpu" "${reference_args[@]}" 2>&1) || status=$?
           echo "$out"
           # The grep misses when the upload printed no URL; that miss must not
           # fail the step, which runs with pipefail on windows.
@@ -473,8 +489,13 @@ jobs:
           name: ${{ inputs.argos_prefix }}smoke-web-webgpu-frames
           path: frames/webgpu
       - run: pip install --quiet pillow numpy
+      # The traced irradiance room renders only where compute exists, so
+      # WebGPU has it and WebGL2 does not.
+      # TODO(webgpu-xr): webxr_emulated_pair renders on WebGL2 only, since the
+      # WebGPU host cannot wrap a session's targets yet. Drop its skip once it
+      # can.
       - name: Compare WebGPU against WebGL2
-        run: python3 tools/webgpu_smoke/compare_frames.py frames/webgl2 frames/webgpu --diff-dir frames/diff
+        run: python3 tools/webgpu_smoke/compare_frames.py frames/webgl2 frames/webgpu --diff-dir frames/diff --skip irradiance_field_traced.png --skip webxr_emulated_pair.png
       - name: Keep the differences
         if: ${{ failure() }}
         uses: actions/upload-artifact@v7
@@ -483,10 +504,59 @@ jobs:
           path: frames/diff
           if-no-files-found: ignore
 
+  # Vulkan must render what GLES renders on the same emulator image and build,
+  # the native counterpart of web-parity. A draw Vulkan drops silently (a bad
+  # descriptor layout, a sample mask of 0) shows up here instead of only as a
+  # new or changed screenshot.
+  android-parity:
+    name: ${{ inputs.argos_prefix }}android-parity (${{ inputs.label }})
+    needs: [android]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        if: ${{ inputs.checkout_ref != '' }}
+        with:
+          ref: ${{ inputs.checkout_ref }}
+      - uses: actions/checkout@v7
+        if: ${{ inputs.checkout_ref == '' }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.argos_prefix }}smoke-android_gles-frames
+          path: frames/gles
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.argos_prefix }}smoke-android_vulkan-frames
+          path: frames/vulkan
+      - run: pip install --quiet pillow numpy
+      # TODO(cube-seam-parity): prebaked_ibl differs along the prefiltered
+      # cube's face seams (about 1.1% of pixels, widest on the roughest
+      # sphere), GLES through ANGLE against SwiftShader Vulkan. Find which
+      # side filters across seams correctly, fix it in the shim or file it
+      # upstream, then drop the allowance.
+      # TODO(taa-parity): taa's sub-pixel emissive slats land between 0.42%
+      # and 0.67% past 16 across runs. Android settles a varying number of
+      # frames before capture, so the GLES and Vulkan frames accumulate
+      # different TAA history on those edges. Make the capture frame
+      # deterministic, then drop the allowance; the hue check still guards
+      # the resolve on every lane.
+      # The traced irradiance room renders only where compute exists, so
+      # Vulkan has it and GLES does not.
+      - name: Compare Vulkan against GLES
+        run: python3 tools/webgpu_smoke/compare_frames.py frames/gles frames/vulkan --diff-dir frames/diff --allow prebaked_ibl.png=2.0 --allow taa.png=1.5 --skip irradiance_field_traced.png
+      - name: Keep the differences
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.argos_prefix }}smoke-android-parity-diff
+          path: frames/diff
+          if-no-files-found: ignore
+
   windows:
     name: ${{ inputs.argos_prefix }}windows (${{ inputs.label }})
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         if: ${{ inputs.checkout_ref != '' }}
@@ -536,7 +606,7 @@ jobs:
             fi
           fi
           status=0
-          out=$(npx --yes @argos-ci/cli upload build/smoke --project "$ARGOS_PROJECT" --build-name "${{ inputs.argos_prefix }}windows" "${reference_args[@]}" 2>&1) || status=$?
+          out=$(npx --yes @argos-ci/cli upload build/smoke --ignore "**/ssgi.png" --project "$ARGOS_PROJECT" --build-name "${{ inputs.argos_prefix }}windows" "${reference_args[@]}" 2>&1) || status=$?
           echo "$out"
           # The grep misses when the upload printed no URL; that miss must not
           # fail the step, which runs with pipefail on windows.

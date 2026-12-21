@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0
+
+- BREAKING: `DistanceJointDesc` adds a distance/spring/motor joint subclass to sealed `JointDesc` (exhaustive `switch` implementers must handle it).
+- `FixedJointDesc` adds optional compliant weld frequency and damping parameters (`linearHertz`, `angularHertz`, `linearDampingRatio`, `angularDampingRatio`).
+- `.fscene` format version 6 stores right-handed coordinates (`-Z` forward). Versions 2 through 5 migrate on read: node transforms, bounds, light, joint, particle, physics, and character-controller vectors, prefab overrides of those properties, and the editor camera azimuth reflect across Z.
+- `GeometryResource`, `SkinSpec`, `AnimationSpec`, convex-hull, triangle-mesh, and heightfield collider shapes, and splat components carry `legacyLeftHanded` after migration so the realizer reflects their payloads. Revolute joint axes reflect as axial vectors, and generic joint limits and motors on `linearZ`, `angularX`, and `angularY` flip with their basis.
+- `splitTriangleMeshByGrid(legacyLeftHanded:)` bins and bounds vertices stored reflected across Z.
+- BREAKING: `HeightFieldShape` takes `size` (its footprint on X and Z, centered on the origin) and `heightScale` in place of `scale`, whose X and Z read as sample spacing in bounds but as the footprint in the physics backend. Format 5 documents migrate with the same values.
+- `EnvironmentResource.environmentMirrorZ` mirrors the environment across the XY plane before `environmentRotationY`. Migrated documents set it so image and procedural skies keep their place relative to the reflected content.
+- `currentFsceneVersion` is 6; older readers refuse format 6 documents.
+- `AnimationChannelSpec.interpolation` and `AnimationPathChannelSpec.interpolation` (`AnimationInterpolation`, one of `step`, `linear`, or `cubicSpline`) carry how a channel moves between keyframes, delta-serialized, and a change to one sets `SceneDiff.animationsChanged`. A cubic spline keeps its tangents in separate `inTangents` and `outTangents` payloads, so `keyframes` always holds values and an older reader plays the channel as linear.
+- `AnimationPathChannelSpec.step` is deprecated in favor of `interpolation`. Documents that wrote `step` still read as stepped.
+- `NodeSpec.renderOrder` carries a node's render order, delta-serialized, reported by `diffScene` (`NodeChange.renderOrder`), and overridable on prefab instances through the `renderOrder` path. An instance at the default order takes its prefab root's.
+- Prefab expansion keeps member nodes' `shadowCastingMode`.
+- `NodeSpec.receivesShadows` carries whether a node's meshes receive shadows, delta-serialized and overridable on prefab instances through the `receivesShadows` path. An instance that receives takes its prefab root's.
+- `SunLightSpec.copy` creates an independent copy of a sun light spec.
+- Prefab expansion keeps a sky sun light's `contactShadows`, `contactShadowDistance`, and `angularRadius`.
+
 ## 0.4.2
 
 - `AnimationSpec.pathChannels` (`AnimationPathChannelSpec`) animates node properties beyond the transform by path, such as visibility, light color and intensity, material factors, and texture transforms.

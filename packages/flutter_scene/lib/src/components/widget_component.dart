@@ -1,14 +1,14 @@
 import 'package:flutter/widgets.dart' show Size, Widget;
-import 'package:flutter_scene/src/components/component.dart';
-import 'package:flutter_scene/src/components/mesh_component.dart';
-import 'package:flutter_scene/src/geometry/geometry.dart';
-import 'package:flutter_scene/src/geometry/mesh_geometry.dart';
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
-import 'package:flutter_scene/src/texture/texture2d.dart';
-import 'package:flutter_scene/src/material/material.dart';
-import 'package:flutter_scene/src/material/physically_based_material.dart';
-import 'package:flutter_scene/src/material/unlit_material.dart';
-import 'package:flutter_scene/src/mesh.dart';
+import 'package:scene3d/src/components/component.dart';
+import 'package:scene3d/src/components/mesh_component.dart';
+import 'package:scene3d/src/geometry/geometry.dart';
+import 'package:scene3d/src/geometry/mesh_geometry.dart';
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
+import 'package:scene3d/src/texture/texture2d.dart';
+import 'package:scene3d/src/material/material.dart';
+import 'package:scene3d/src/material/physically_based_material.dart';
+import 'package:scene3d/src/material/unlit_material.dart';
+import 'package:scene3d/src/mesh.dart';
 import 'package:flutter_scene/src/widget_texture.dart';
 import 'dart:typed_data';
 
@@ -234,8 +234,7 @@ class WidgetComponent extends Component {
 
   /// An aspect-correct quad facing +Z, [_worldHeight] world units tall,
   /// with v = 0 at the top (the glTF convention). Vertex order, winding,
-  /// and UVs mirror the +Z face of the cuboid primitive, so the quad front
-  /// faces the engine's front-face convention.
+  /// and UVs match the +Z face of the cuboid primitive.
   Geometry _quadGeometry() {
     final height = _worldHeight;
     final width = height * (_size.width / _size.height);
@@ -256,8 +255,8 @@ class WidgetComponent extends Component {
         hh,
         0,
       ]),
-      texCoords: Float32List.fromList([0, 1, 1, 1, 1, 0, 0, 0]),
-      indices: [0, 1, 3, 3, 1, 2],
+      texCoords: Float32List.fromList([1, 1, 0, 1, 0, 0, 1, 0]),
+      indices: [0, 3, 1, 3, 2, 1],
     );
   }
 }

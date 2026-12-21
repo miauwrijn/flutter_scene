@@ -10,13 +10,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_scene/scene.dart';
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
-import 'package:flutter_scene/src/render/frame_transients.dart';
-import 'package:flutter_scene/src/render/render_graph.dart';
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
+import 'package:scene3d/src/render/frame_transients.dart';
+import 'package:scene3d/src/render/render_graph.dart';
+import 'package:scene3d/src/scene.dart' show defaultMaxGpuFramesInFlight;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:smoke_render/smoke_scenes.dart';
 import 'package:vector_math/vector_math.dart' as vm;
+
+import 'layout_size.dart';
 
 /// The byte accounting and the release path, over real GPU textures. The unit
 /// tests in `packages/flutter_scene/test` cover the wiring but cannot allocate,
@@ -151,6 +154,7 @@ void main() {
   testWidgets('a scene keeps drawing with the pool shed every frame', (
     tester,
   ) async {
+    await ensureLayoutSize(tester);
     final smoke = kSmokeScenes.firstWhere(
       (scene) => scene.id == 'soft_shadows',
       orElse: () => kSmokeScenes.first,
@@ -215,6 +219,7 @@ void main() {
   testWidgets('cached static shadows keep drawing with the pool shed', (
     tester,
   ) async {
+    await ensureLayoutSize(tester);
     final setup = kSmokeScenes
         .firstWhere((scene) => scene.id == 'soft_shadows')
         .setup();
@@ -284,6 +289,7 @@ void main() {
   testWidgets('warmed-up smoke scenes render without allocating', (
     tester,
   ) async {
+    await ensureLayoutSize(tester);
     int allocations() =>
         TransientArena.buffersCreated +
         ImmediatePoolTransients.buffersCreated +
@@ -312,6 +318,19 @@ void main() {
               as RenderRepaintBoundary;
       Future<void> frames(int count) async {
         for (var i = 0; i < count; i++) {
+          // Holds the frame while the GPU is a full window behind, as pacing
+          // does for a screen view. A render-to-texture view is not paced, so
+          // a slow GPU would let it fall further behind on each window and
+          // grow the pools for every new depth.
+          for (
+            var wait = 0;
+            wait < 250 &&
+                rendererSubmissions.framesInFlight >=
+                    defaultMaxGpuFramesInFlight;
+            wait++
+          ) {
+            await Future<void>.delayed(const Duration(milliseconds: 1));
+          }
           boundary.markNeedsPaint();
           await tester.pump(const Duration(milliseconds: 16));
           // Lets GPU completions arrive, as they would between real frames.

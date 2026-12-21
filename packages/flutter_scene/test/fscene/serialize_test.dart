@@ -6,8 +6,8 @@
 import 'dart:typed_data';
 
 import 'package:scene/scene.dart';
-import 'package:flutter_scene/src/fscene/realize/realize.dart';
-import 'package:flutter_scene/src/fscene/stream/stream.dart';
+import 'package:scene3d/src/fscene/realize/realize.dart';
+import 'package:scene3d/src/fscene/stream/stream.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -124,6 +124,81 @@ void main() {
     expect(joint.isJoint, isTrue);
     expect(again.getChildByName('skinned')!.skin!.joints.single, same(joint));
     expect(again.findAnimationByName('move'), isNotNull);
+  });
+
+  test('stepped and cubic channels round-trip through the live graph', () {
+    const node = LocalId(5, 1);
+    const times = LocalId(5, 2);
+    const translations = LocalId(5, 3);
+    const visibility = LocalId(5, 4);
+    const inTangents = LocalId(5, 6);
+    const outTangents = LocalId(5, 7);
+    final doc = SceneDocument();
+    doc.addNode(NodeSpec(id: node, name: 'cube'), root: true);
+    for (final (id, floats) in [
+      (times, const <double>[0, 2]),
+      (translations, const <double>[0, 0, 0, 0, 2, 0]),
+      (inTangents, const <double>[0, 0, 0, 0, 0, 0]),
+      (outTangents, const <double>[0, 1, 0, 0, 0, 0]),
+      (visibility, const <double>[1, 0]),
+    ]) {
+      doc.addPayload(
+        PayloadSpec(
+          id,
+          encoding: PayloadEncoding.floats,
+          bytes: _floatBytes(floats),
+        ),
+      );
+    }
+    doc.addAnimation(
+      AnimationSpec(
+        const LocalId(5, 5),
+        name: 'hop',
+        channels: [
+          AnimationChannelSpec(
+            target: node,
+            targetName: 'cube',
+            property: AnimationProperty.translation,
+            timeline: times,
+            keyframes: translations,
+            interpolation: AnimationInterpolation.cubicSpline,
+            inTangents: inTangents,
+            outTangents: outTangents,
+          ),
+        ],
+        pathChannels: [
+          AnimationPathChannelSpec(
+            target: node,
+            targetName: 'cube',
+            path: 'visible',
+            timeline: times,
+            keyframes: visibility,
+            interpolation: AnimationInterpolation.step,
+          ),
+        ],
+      ),
+    );
+
+    final restored = serializeScene(realizeScene(doc));
+    final animation = restored.animations.values.single;
+    final channel = animation.channels.single;
+    expect(channel.interpolation, AnimationInterpolation.cubicSpline);
+    expect(
+      restored.payload(channel.keyframes)!.bytes,
+      _floatBytes([0, 0, 0, 0, 2, 0]),
+    );
+    expect(
+      restored.payload(channel.inTangents!)!.bytes,
+      _floatBytes([0, 0, 0, 0, 0, 0]),
+    );
+    expect(
+      restored.payload(channel.outTangents!)!.bytes,
+      _floatBytes([0, 1, 0, 0, 0, 0]),
+    );
+    final path = animation.pathChannels.single;
+    expect(path.interpolation, AnimationInterpolation.step);
+    expect(path.inTangents, isNull);
+    expect(restored.payload(path.keyframes)!.bytes, _floatBytes([1, 0]));
   });
 
   test('a lazy placeholder serializes as its instance reference', () {

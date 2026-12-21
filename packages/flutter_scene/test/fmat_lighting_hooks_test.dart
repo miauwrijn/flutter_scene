@@ -6,11 +6,11 @@ import 'dart:io';
 
 import 'package:flutter_gpu_shaders/environment.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fmat/build_materials.dart';
+import 'package:scene3d/src/fmat/build_materials.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fmat/fmat.dart';
+import 'package:scene3d/src/fmat/fmat.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fmat/fmat_emitter.dart';
+import 'package:scene3d/src/fmat/fmat_emitter.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _hooked = '''
@@ -55,6 +55,8 @@ const _backends = ['--opengl-es', '--metal-desktop', '--vulkan'];
 
 // A lit material that supplies its own ambient: the engine IBL samplers are
 // compiled out, leaving room for many material textures.
+// Eleven textures of its own: with the four samplers a lit material without the
+// engine's ambient keeps (sun_visibility among them), the whole budget.
 final _customAmbient =
     '''
 material {
@@ -62,7 +64,7 @@ material {
   shading_model: lit,
   environment_lighting: false,
   parameters: [
-${[for (var i = 0; i < 12; i++) '    { type: sampler2D, name: tex$i },'].join('\n')}
+${[for (var i = 0; i < 11; i++) '    { type: sampler2D, name: tex$i },'].join('\n')}
   ],
 }
 
@@ -71,8 +73,8 @@ fragment {
 
   void Surface(inout MaterialInputs material) {
     vec4 sum = vec4(0.0);
-${[for (var i = 0; i < 12; i++) '    sum += texture(tex$i, GetUV0());'].join('\n')}
-    material.base_color = vec4(sum.rgb / 12.0, 1.0);
+${[for (var i = 0; i < 11; i++) '    sum += texture(tex$i, GetUV0());'].join('\n')}
+    material.base_color = vec4(sum.rgb / 11.0, 1.0);
     g_ambient = sum.rgb * 0.1;
   }
 
@@ -129,10 +131,14 @@ void main() {
       compiled,
       generateShadowVariant: true,
     );
-    for (final source in variants.values) {
-      expect(source, contains('#define FLUTTER_SCENE_HOOK_LIGHT'));
-      expect(source, contains('#define FLUTTER_SCENE_HOOK_AMBIENT'));
-      expect(source, contains('#define FLUTTER_SCENE_HOOK_COMPOSITE'));
+    final litVariants = variants.entries.where(
+      (e) => !e.key.endsWith('DepthNormalSurface'),
+    );
+    expect(litVariants, isNotEmpty);
+    for (final entry in litVariants) {
+      expect(entry.value, contains('#define FLUTTER_SCENE_HOOK_LIGHT'));
+      expect(entry.value, contains('#define FLUTTER_SCENE_HOOK_AMBIENT'));
+      expect(entry.value, contains('#define FLUTTER_SCENE_HOOK_COMPOSITE'));
     }
   });
 
@@ -211,6 +217,7 @@ void main() {
         generateShadowVariant: true,
       );
       for (final variant in variants.entries) {
+        if (variant.key.endsWith('DepthNormalSurface')) continue;
         expect(
           variant.value,
           contains('#define FLUTTER_SCENE_NO_DIRECTIONAL_LIGHT'),

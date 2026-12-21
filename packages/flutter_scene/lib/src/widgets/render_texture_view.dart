@@ -2,9 +2,9 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 
-import 'package:flutter_scene/src/render_texture.dart';
+import 'package:scene3d/src/render_texture.dart';
 
 /// Displays a live [RenderTexture] in the widget tree.
 ///
@@ -73,7 +73,7 @@ class _RenderTextureViewState extends State<RenderTextureView> {
     cached?.dispose();
     _imageStale = false;
     _imageTexture = texture;
-    return _image = gpu.gpuHost.textureToImage(texture);
+    return _image = gpu.gpuHost.textureToImage(texture) as ui.Image;
   }
 
   @override

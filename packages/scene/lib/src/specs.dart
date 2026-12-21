@@ -273,6 +273,8 @@ class NodeSpec {
     this.instance,
     this.visible = true,
     this.shadowCastingMode = 'on',
+    this.receivesShadows = true,
+    this.renderOrder = 0.0,
     this.unknown = const {},
   }) : transform = transform ?? TrsTransform(),
        children = children ?? [],
@@ -315,6 +317,14 @@ class NodeSpec {
   /// `doubleSided`, or `shadowsOnly`. Names match the renderer's
   /// `ShadowCastingMode`; an unknown name realizes as `on`.
   String shadowCastingMode;
+
+  /// Whether this node's meshes receive shadows (the renderer's
+  /// `Node.receivesShadows`). Defaults to true.
+  bool receivesShadows;
+
+  /// Where this node's meshes draw within their pass, lowest first (the
+  /// renderer's `Node.renderOrder`). Defaults to 0.
+  double renderOrder;
 }
 
 /// An axis-aligned bounding box in a resource's local space.
@@ -483,6 +493,7 @@ class GeometryResource extends ResourceSpec {
     this.topology = 'triangle',
     this.morphTargets,
     this.legacyWinding = false,
+    this.legacyLeftHanded = false,
     super.unknown,
   }) : assert(
          (vertices == null) != (procedural == null),
@@ -517,6 +528,10 @@ class GeometryResource extends ResourceSpec {
   /// Whether this geometry was migrated from an older document version (< 5)
   /// that stored indices with clockwise winding.
   final bool legacyWinding;
+
+  /// Whether this geometry was migrated from an older document version (< 6)
+  /// that stored vertex payloads in left-handed space (+Z forward).
+  final bool legacyLeftHanded;
 }
 
 /// Morph target data on a [GeometryResource]: the delta payload plus target
@@ -693,6 +708,7 @@ class EnvironmentResource extends ResourceSpec {
     this.agxWhite = 16.29,
     this.agxContrast = 1.25,
     this.environmentRotationY = 0.0,
+    this.environmentMirrorZ = false,
     this.radianceCubeSize,
     this.skybox,
     this.skyEnvironment,
@@ -724,6 +740,13 @@ class EnvironmentResource extends ResourceSpec {
 
   /// Rotation around the world Y axis applied when sampling the environment.
   double environmentRotationY;
+
+  /// Whether the environment is mirrored across the XY plane before
+  /// [environmentRotationY] applies, so a world direction `(x, y, z)` samples
+  /// it at `(x, y, -z)`. Reverses an equirect's longitude. Documents written
+  /// before format version 6 migrate with this set, since their content is
+  /// reflected across Z and the environment image is not.
+  bool environmentMirrorZ;
 
   /// The reflection/ambient cubemap size, or null for the engine default.
   int? radianceCubeSize;
@@ -1200,6 +1223,7 @@ class SkinSpec {
     List<LocalId>? joints,
     required this.inverseBindMatrices,
     this.skeleton,
+    this.legacyLeftHanded = false,
     this.unknown = const {},
   }) : joints = joints ?? [];
 
@@ -1219,6 +1243,10 @@ class SkinSpec {
 
   /// The skeleton root joint node, when known.
   final LocalId? skeleton;
+
+  /// Whether this skin was migrated from an older document version (< 6)
+  /// that stored inverse-bind matrices in left-handed space (+Z forward).
+  final bool legacyLeftHanded;
 }
 
 /// The node property an animation channel drives on its target node.
@@ -1239,6 +1267,20 @@ enum AnimationProperty {
   weights,
 }
 
+/// How an animation channel moves between its keyframes.
+/// {@category Documents}
+enum AnimationInterpolation {
+  /// Holds each keyframe's value until the next keyframe.
+  step,
+
+  /// Interpolates linearly, or spherically for rotations.
+  linear,
+
+  /// Follows a cubic Hermite spline, evaluated as glTF's `CUBICSPLINE`, with
+  /// tangents (per second) in the channel's `inTangents` and `outTangents`.
+  cubicSpline,
+}
+
 /// One animation channel: a keyframe timeline driving one [property] of one
 /// target node.
 ///
@@ -1253,6 +1295,9 @@ class AnimationChannelSpec {
     required this.property,
     required this.timeline,
     required this.keyframes,
+    this.interpolation = AnimationInterpolation.linear,
+    this.inTangents,
+    this.outTangents,
     this.unknown = const {},
   });
 
@@ -1275,6 +1320,16 @@ class AnimationChannelSpec {
 
   /// The binary chunk of keyframe values.
   final LocalId keyframes;
+
+  /// How this channel moves between keyframes.
+  final AnimationInterpolation interpolation;
+
+  /// The binary chunk of cubic spline in-tangents, one value wide per
+  /// keyframe. Set only for a [AnimationInterpolation.cubicSpline] channel.
+  final LocalId? inTangents;
+
+  /// The binary chunk of cubic spline out-tangents, laid out as [inTangents].
+  final LocalId? outTangents;
 }
 
 /// One animation channel driving a property of a target node that
@@ -1302,9 +1357,12 @@ class AnimationPathChannelSpec {
     required this.path,
     required this.timeline,
     required this.keyframes,
-    this.step = false,
+    AnimationInterpolation interpolation = AnimationInterpolation.linear,
+    @Deprecated('Use interpolation instead.') bool step = false,
+    this.inTangents,
+    this.outTangents,
     this.unknown = const {},
-  });
+  }) : interpolation = step ? AnimationInterpolation.step : interpolation;
 
   /// Keys this build of the engine does not recognize, kept verbatim so a
   /// document written by a newer engine or an extension survives a load and
@@ -1327,8 +1385,21 @@ class AnimationPathChannelSpec {
   /// keyframe.
   final LocalId keyframes;
 
+  /// How this channel moves between keyframes.
+  final AnimationInterpolation interpolation;
+
+  /// The binary chunk of cubic spline in-tangents, one value wide per
+  /// keyframe. Set only for a [AnimationInterpolation.cubicSpline] channel.
+  final LocalId? inTangents;
+
+  /// The binary chunk of cubic spline out-tangents, laid out as [inTangents].
+  final LocalId? outTangents;
+
   /// Whether each keyframe holds until the next instead of interpolating.
-  final bool step;
+  ///
+  /// A two-state view of [interpolation], which also reaches cubic splines.
+  @Deprecated('Use interpolation instead.')
+  bool get step => interpolation == AnimationInterpolation.step;
 }
 
 /// A named animation: a set of channels driving target nodes.
@@ -1340,6 +1411,7 @@ class AnimationSpec {
     this.name = '',
     List<AnimationChannelSpec>? channels,
     List<AnimationPathChannelSpec>? pathChannels,
+    this.legacyLeftHanded = false,
     this.unknown = const {},
   }) : channels = channels ?? [],
        pathChannels = pathChannels ?? [];
@@ -1360,6 +1432,10 @@ class AnimationSpec {
 
   /// The channels driving other node properties by path.
   final List<AnimationPathChannelSpec> pathChannels;
+
+  /// Whether this animation was migrated from an older document version (< 6)
+  /// that stored keyframe payloads in left-handed space (+Z forward).
+  final bool legacyLeftHanded;
 }
 
 /// How a binary payload chunk's bytes are interpreted.
@@ -1673,6 +1749,29 @@ class SunLightSpec {
     this.unknown = const {},
   });
 
+  /// Creates an independent copy of [other].
+  SunLightSpec.copy(SunLightSpec other)
+    : this(
+        castsShadow: other.castsShadow,
+        intensityScale: other.intensityScale,
+        priority: other.priority,
+        cacheStaticShadows: other.cacheStaticShadows,
+        shadowSoftness: other.shadowSoftness,
+        shadowMaxDistance: other.shadowMaxDistance,
+        shadowCascadeCount: other.shadowCascadeCount,
+        shadowMapResolution: other.shadowMapResolution,
+        shadowDepthBias: other.shadowDepthBias,
+        shadowNormalBias: other.shadowNormalBias,
+        shadowFadeRange: other.shadowFadeRange,
+        shadowCascadeSplitLambda: other.shadowCascadeSplitLambda,
+        shadowAmbientStrength: other.shadowAmbientStrength,
+        shadowFilter: other.shadowFilter,
+        contactShadows: other.contactShadows,
+        contactShadowDistance: other.contactShadowDistance,
+        angularRadius: other.angularRadius,
+        shadowCasterFaces: other.shadowCasterFaces,
+      );
+
   /// Keys this build of the engine does not recognize, kept verbatim so a
   /// document written by a newer engine or an extension survives a load and
   /// save unchanged.
@@ -1878,8 +1977,8 @@ class RenderViewSpec {
 
 /// Scene-wide, non-spatial render settings.
 ///
-/// Every document uses the native left-handed coordinate system with +Y up,
-/// +Z forward, and meters as world units. Lights and cameras are per-node
+/// Every document uses the native right-handed coordinate system with +Y up,
+/// -Z forward, and meters as world units. Lights and cameras are per-node
 /// components.
 /// {@category Documents}
 class StageMetadata {

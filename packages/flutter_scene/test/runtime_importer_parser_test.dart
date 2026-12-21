@@ -5,7 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter_scene/src/importer/gltf.dart';
+import 'package:scene3d/src/importer/gltf.dart';
 import 'package:test/test.dart';
 
 /// Tests for the pure-data layer of the runtime importer (no GPU required).
@@ -188,7 +188,6 @@ void main() {
       ],
       bufferViews: views,
       bufferData: source.buffer.asUint8List(),
-      coordinatePolicy: GltfCoordinatePolicy.runtimeBoundary,
     );
 
     final vertices = Float32List.sublistView(packed.vertexBytes);

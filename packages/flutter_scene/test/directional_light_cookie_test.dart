@@ -10,13 +10,13 @@ import 'dart:ui' as ui;
 
 import 'package:flutter_scene/scene.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 // ignore: implementation_imports
-import 'package:flutter_scene/src/light.dart' show hasShadowCookieTile;
+import 'package:scene3d/src/light.dart' show hasShadowCookieTile;
 // ignore: implementation_imports
-import 'package:flutter_scene/src/render/custom_render_pass.dart'
+import 'package:scene3d/src/render/custom_render_pass.dart'
     show packPostShadowInfo;
-import 'package:flutter_scene/src/render/shadow_atlas_layout.dart';
+import 'package:scene3d/src/render/shadow_atlas_layout.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -104,11 +104,11 @@ Future<(int, int)> _floor(DirectionalLight light, {bool alongZ = false}) async {
   return screenX ? (left, right) : (right, left);
 }
 
-// The world direction that points to screen right for [camera]: `up x
-// forward` in the engine's camera convention.
+// The world direction that points to screen right for [camera]: `forward x
+// up` in the engine's right-handed world.
 Vector3 _screenRight(OrthographicCamera camera) {
   final forward = (camera.target - camera.position)..normalize();
-  return camera.up.cross(forward)..normalize();
+  return forward.cross(camera.up)..normalize();
 }
 
 DirectionalLight _sun({gpu.Texture? cookie}) => DirectionalLight(

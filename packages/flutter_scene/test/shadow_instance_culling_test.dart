@@ -3,11 +3,11 @@
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
-import 'package:flutter_scene/src/render/instance_batching.dart';
-import 'package:flutter_scene/src/render/instance_packing.dart';
-import 'package:flutter_scene/src/render/render_scene.dart';
-import 'package:flutter_scene/src/render/shadow_receiver_culling.dart';
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
+import 'package:scene3d/src/render/instance_batching.dart';
+import 'package:scene3d/src/render/instance_packing.dart';
+import 'package:scene3d/src/render/render_scene.dart';
+import 'package:scene3d/src/render/shadow_receiver_culling.dart';
 import 'package:flutter_scene/scene.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
@@ -123,10 +123,10 @@ void main() {
       shadowMaxDistance: 100,
     );
     final cascade = light.computeCascades(camera, 16 / 9, sun)[1];
-    final cameraMatrix = camera.getViewTransform(size);
+    final cameraMatrix = camera.getViewTransform(size.toSize2D());
     final lightFrustum = Frustum.matrix(cascade.lightSpaceMatrix);
     final planes = shadowReceiverCullingPlanes(
-      receiverFrustum: shadowReceiverFrustum(cameraMatrix, size),
+      receiverFrustum: shadowReceiverFrustum(cameraMatrix, size.toSize2D()),
       lightSpaceMatrix: cascade.lightSpaceMatrix,
       margin: 0,
     )!;

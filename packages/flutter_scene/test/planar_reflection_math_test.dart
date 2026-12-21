@@ -2,11 +2,12 @@
 // reflected camera's view matrix, and the oblique near-plane projection
 // (including the clip-bias sign). All headless; no GPU is involved.
 
+import 'package:flutter_scene/src/flutter/geometry_conversions.dart';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:flutter_scene/src/camera.dart';
-import 'package:flutter_scene/src/render/planar_reflection.dart';
+import 'package:scene3d/src/camera.dart';
+import 'package:scene3d/src/render/planar_reflection.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -31,7 +32,7 @@ void expectMatrix(Matrix4 actual, Matrix4 expected, {double epsilon = 1e-6}) {
 // Projects a world point through [camera] at [size], returning clip space.
 Vector4 projectPoint(Camera camera, ui.Size size, Vector3 point) {
   return camera
-      .getViewTransform(size)
+      .getViewTransform(size.toSize2D())
       .transform(Vector4(point.x, point.y, point.z, 1.0));
 }
 
@@ -122,9 +123,14 @@ void main() {
         source: source,
         plane: Plane.normalconstant(Vector3(0.2, 0.9, -0.1).normalized(), 0.4),
       ).getViewMatrix();
-      // A proper rotation-plus-translation has determinant +1; an improper
-      // (mirroring) view would flip every triangle's winding.
-      expect(view.determinant(), closeTo(1.0, 1e-6));
+      // The reflected camera uses the same look-at view convention as the
+      // source camera (determinant -1 mapping right-handed world space to
+      // +Z-forward view space), so triangle winding is preserved.
+      expect(
+        view.determinant(),
+        closeTo(source.getViewMatrix().determinant(), 1e-6),
+      );
+      expect(view.determinant(), closeTo(-1.0, 1e-6));
     });
 
     test('on-plane points project mirror-symmetrically in both cameras', () {
@@ -190,8 +196,32 @@ void main() {
         plane: floor,
         clipBias: clipBias,
       );
-      return reflected.getViewTransform(size);
+      return reflected.getViewTransform(size.toSize2D());
     }
+
+    test('overscan widens both axes and preserves the mirror plane', () {
+      final standard = PlanarReflectionCamera(source: source, plane: floor);
+      final wide = PlanarReflectionCamera(
+        source: source,
+        plane: floor,
+        overscan: 1.25,
+      );
+      final aspect = size.width / size.height;
+      final vp = wide.getViewTransform(size.toSize2D());
+      expectMatrix(
+        vp,
+        wide.projection.getProjectionMatrix(aspect) * wide.getViewMatrix(),
+      );
+      final original = standard.getViewTransform(size.toSize2D());
+      for (final point in [Vector4(1, 0, 2, 1), Vector4(-3, 0, -2, 1)]) {
+        final a = original.transform(point.clone());
+        final b = vp.transform(point.clone());
+        expect(b.x, closeTo(a.x * .8, 1e-6));
+        expect(b.y, closeTo(a.y * .8, 1e-6));
+        expect(b.w, closeTo(a.w, 1e-6));
+        expect(b.z, closeTo(0, 1e-6));
+      }
+    });
 
     test('keeps the x, y, and w rows of the base projection', () {
       final reflected = PlanarReflectionCamera(source: source, plane: floor);

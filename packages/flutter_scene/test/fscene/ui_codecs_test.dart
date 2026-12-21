@@ -9,15 +9,15 @@ import 'dart:typed_data';
 
 import 'package:flutter/semantics.dart' show SemanticsProperties;
 import 'package:flutter/widgets.dart' show Size, SizedBox, Text, TextDirection;
-import 'package:flutter_scene/src/audio/audio_bus.dart';
-import 'package:flutter_scene/src/audio/audio_clip.dart';
-import 'package:flutter_scene/src/audio/audio_engine.dart';
-import 'package:flutter_scene/src/audio/audio_voice.dart';
-import 'package:flutter_scene/src/components/component.dart';
+import 'package:scene3d/src/audio/audio_bus.dart';
+import 'package:scene3d/src/audio/audio_clip.dart';
+import 'package:scene3d/src/audio/audio_engine.dart';
+import 'package:scene3d/src/audio/audio_voice.dart';
+import 'package:scene3d/src/components/component.dart';
 import 'package:flutter_scene/src/components/semantics_component.dart';
 import 'package:flutter_scene/src/components/widget_component.dart';
-import 'package:flutter_scene/src/fscene/realize/audio_codecs.dart';
-import 'package:flutter_scene/src/fscene/realize/component_codec.dart';
+import 'package:scene3d/src/fscene/realize/audio_codecs.dart';
+import 'package:scene3d/src/fscene/realize/component_codec.dart';
 import 'package:flutter_scene/src/fscene/realize/ui_codecs.dart';
 import 'package:flutter_scene/src/widget_texture.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,7 +25,7 @@ import 'package:scene/scene.dart';
 import 'package:scene/schema.dart' show propertyValuesEqual;
 import 'package:vector_math/vector_math.dart';
 
-class _FakeBus implements AudioBus {
+class _FakeBus extends AudioBus {
   _FakeBus(this.name);
 
   @override

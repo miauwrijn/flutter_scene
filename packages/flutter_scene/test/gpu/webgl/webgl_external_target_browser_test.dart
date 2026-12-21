@@ -2,13 +2,13 @@
 @TestOn('browser')
 library;
 
+import 'dart:ui' as ui;
 import 'dart:js_interop';
 import 'dart:typed_data';
-import 'dart:ui' show Color;
 
 import 'package:flutter_scene/scene.dart';
-import 'package:flutter_scene/src/gpu/external_targets.dart';
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
+import 'package:scene_core/src/gpu/external_targets.dart';
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart' hide Colors;
 import 'package:web/web.dart' as web;
@@ -118,6 +118,44 @@ void main() {
       expect(pixels[2], 255);
       expect(pixels[3], 255);
     });
+
+    test(
+      'releasing a wrapped target preserves caller-owned GL handles',
+      () async {
+        await gpu.initializeGpuBackend();
+        final gl = nativeGraphicsContext! as web.WebGL2RenderingContext;
+        final glTarget = _glTarget(gl);
+        addTearDown(() {
+          gl.deleteFramebuffer(glTarget.fbo);
+          gl.deleteTexture(glTarget.texture);
+        });
+
+        final wrappedTex = wrapExternalColorTarget(
+          glTarget.texture,
+          width: 8,
+          height: 8,
+          kind: gpu.ExternalTargetHandleKind.texture,
+        );
+        _clearInto(wrappedTex, Vector4(0.0, 1.0, 0.0, 1.0));
+        gpu.gpuHost.releaseTexture(wrappedTex);
+        gpu.gpuHost.releaseTexture(wrappedTex);
+        expect(wrappedTex.isValid, isFalse);
+        expect(gl.isTexture(glTarget.texture), isTrue);
+
+        final wrappedFbo = wrapExternalColorTarget(
+          glTarget.fbo,
+          width: 8,
+          height: 8,
+          kind: gpu.ExternalTargetHandleKind.framebuffer,
+        );
+        _clearInto(wrappedFbo, Vector4(1.0, 0.0, 0.0, 1.0));
+        gpu.gpuHost.releaseTexture(wrappedFbo);
+        gpu.gpuHost.releaseTexture(wrappedFbo);
+        expect(wrappedFbo.isValid, isFalse);
+        expect(gl.isFramebuffer(glTarget.fbo), isTrue);
+        expect(gl.getError(), web.WebGL2RenderingContext.NO_ERROR);
+      },
+    );
   });
 
   group('web image surfaces', () {
@@ -132,10 +170,10 @@ void main() {
       expect(frame.present(commandBuffer), gpu.GpuPresentStatus.success);
       commandBuffer.submit();
       final image = surface.currentImage!;
-      expect((image.width, image.height), (8, 8));
+      expect(((image as ui.Image).width, image.height), (8, 8));
       image.dispose();
       // A second read is its own handle onto the same frame.
-      surface.currentImage!.dispose();
+      (surface.currentImage! as ui.Image).dispose();
       expect(() => frame.present(commandBuffer), throwsStateError);
       // Discarding after a present changes nothing.
       frame.discard();
@@ -250,10 +288,10 @@ void main() {
           4,
           format: gpu.PixelFormat.r8g8b8a8UNormIntSRGB,
         ),
-        backgroundColor: const Color(0xFF000000),
+        backgroundColor: const Rgba.fromArgb32(0xFF000000),
       );
       expect(srgb.encodesSrgb, isTrue);
-      expect(srgb.backgroundColor, const Color(0xFF000000));
+      expect(srgb.backgroundColor, const Rgba.fromArgb32(0xFF000000));
     });
   });
 }

@@ -123,12 +123,15 @@ void main() {
       );
       const viewSize = Size(320, 240);
       const screen = Offset(70, 180);
-      final ray = camera.screenPointToRay(screen, viewSize);
+      final ray = camera.screenPointToRay(
+        screen.toVector2(),
+        viewSize.toSize2D(),
+      );
       final world = ray.origin + ray.direction * 0.35;
-      final projected = camera.worldToScreen(world, viewSize);
+      final projected = camera.worldToScreen(world, viewSize.toSize2D());
       expect(projected, isNotNull);
-      expect(projected!.dx, closeTo(screen.dx, 1e-2));
-      expect(projected.dy, closeTo(screen.dy, 1e-2));
+      expect(projected!.x, closeTo(screen.dx, 1e-2));
+      expect(projected.y, closeTo(screen.dy, 1e-2));
     });
 
     test('returns null behind the camera', () {
@@ -137,7 +140,7 @@ void main() {
         target: Vector3.zero(),
       );
       expect(
-        camera.worldToScreen(Vector3(0, 0, -10), const Size(100, 100)),
+        camera.worldToScreen(Vector3(0, 0, -10), const Size2D(100, 100)),
         isNull,
       );
     });
@@ -151,12 +154,12 @@ void main() {
       );
       const viewport = Size(320, 240);
       final world = Vector3(0.2, -0.3, 1.5);
-      final uv = camera.projectToScreenUv(world, viewport);
-      final pixels = camera.worldToScreen(world, viewport);
+      final uv = camera.projectToScreenUv(world, viewport.toSize2D());
+      final pixels = camera.worldToScreen(world, viewport.toSize2D());
       expect(uv, isNotNull);
       expect(pixels, isNotNull);
-      expect(uv!.x, closeTo(pixels!.dx / viewport.width, 1e-6));
-      expect(uv.y, closeTo(pixels.dy / viewport.height, 1e-6));
+      expect(uv!.x, closeTo(pixels!.x / viewport.width, 1e-6));
+      expect(uv.y, closeTo(pixels.y / viewport.height, 1e-6));
     });
 
     test('the camera target projects to the center of the viewport', () {
@@ -164,7 +167,10 @@ void main() {
         position: Vector3(0, 0, -5),
         target: Vector3.zero(),
       );
-      final uv = camera.projectToScreenUv(Vector3.zero(), const Size(200, 100));
+      final uv = camera.projectToScreenUv(
+        Vector3.zero(),
+        const Size2D(200, 100),
+      );
       expect(uv, isNotNull);
       expect(uv!.x, closeTo(0.5, 1e-9));
       expect(uv.y, closeTo(0.5, 1e-9));
@@ -176,7 +182,7 @@ void main() {
         target: Vector3.zero(),
       );
       expect(
-        camera.projectToScreenUv(Vector3(0, 0, -10), const Size(100, 100)),
+        camera.projectToScreenUv(Vector3(0, 0, -10), const Size2D(100, 100)),
         isNull,
       );
     });
@@ -283,10 +289,12 @@ void main() {
       ..addComponent(
         SemanticsComponent(label: 'Front', boundsOverride: _unitBounds()),
       );
+    // The default camera sits at z = +5 looking down -Z, so z = +10 is
+    // behind it.
     final behind =
         Node(
           name: 'behind',
-          localTransform: Matrix4.translation(Vector3(0, 0, -10)),
+          localTransform: Matrix4.translation(Vector3(0, 0, 10)),
         )..addComponent(
           SemanticsComponent(label: 'Behind', boundsOverride: _unitBounds()),
         );
@@ -370,8 +378,8 @@ void main() {
       return;
     }
     final handle = tester.ensureSemantics();
-    // The default camera looks down -Z from z = -5, so a box at z = -1 is
-    // nearer than one at z = +1. Both sit on the view axis, so their
+    // The default camera looks down -Z from z = +5, so a box at z = +1 is
+    // nearer than one at z = -1. Both sit on the view axis, so their
     // projected rects overlap at screen center. The nearer part is
     // registered first, so only depth ordering (not registration order)
     // can put it last in the child list, where the reversed hit test
@@ -379,15 +387,17 @@ void main() {
     final near =
         Node(
           name: 'near',
-          localTransform: Matrix4.translation(Vector3(0, 0, -1)),
+          localTransform: Matrix4.translation(Vector3(0, 0, 1)),
         )..addComponent(
           SemanticsComponent(label: 'near', boundsOverride: _unitBounds()),
         );
     final far =
-        Node(name: 'far', localTransform: Matrix4.translation(Vector3(0, 0, 1)))
-          ..addComponent(
-            SemanticsComponent(label: 'far', boundsOverride: _unitBounds()),
-          );
+        Node(
+          name: 'far',
+          localTransform: Matrix4.translation(Vector3(0, 0, -1)),
+        )..addComponent(
+          SemanticsComponent(label: 'far', boundsOverride: _unitBounds()),
+        );
     scene.add(near);
     scene.add(far);
 

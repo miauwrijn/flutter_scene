@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter_scene/src/fmat/init_command.dart';
+import 'package:scene3d/src/fmat/init_command.dart';
 
 Future<void> main(List<String> args) async {
   if (args.contains('-h') || args.contains('--help')) {
@@ -42,6 +42,11 @@ Future<void> main(List<String> args) async {
     'images under assets/ at build time. Load them by source path with '
     'loadScene / loadFmatMaterial / loadTexture, render with SceneView, and '
     'edits hot reload in place.',
+  );
+  stdout.writeln(
+    'Release and profile builds also make lit shaders that carry only the '
+    'lighting this app can use. dart run flutter_scene:shaders shows what '
+    'the last build made.',
   );
 }
 

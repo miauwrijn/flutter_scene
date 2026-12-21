@@ -1,6 +1,6 @@
-import 'package:flutter_scene/src/fmat/fmat_ast.dart';
-import 'package:flutter_scene/src/fmat/fmat_emitter.dart';
-import 'package:flutter_scene/src/fmat/fmat_parser.dart';
+import 'package:scene3d/src/fmat/fmat_ast.dart';
+import 'package:scene3d/src/fmat/fmat_emitter.dart';
+import 'package:scene3d/src/fmat/fmat_parser.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _cutout = '''
@@ -24,7 +24,7 @@ void main() {
   test('a cutout ships a coverage fragment that keeps its discard', () {
     final m = parseFmat(_cutout, fileName: 'leaf.fmat');
     expect(materialHasCoverageSurface(m), isTrue);
-    expect(depthSurfaceKindsOf(m), contains(DepthSurfaceKind.coverage));
+    expect(materialDepthSurfaceKinds(m), contains(DepthSurfaceKind.coverage));
     final coverage = emitFragmentGlsl(
       m,
       depthSurface: DepthSurfaceKind.coverage,
@@ -42,7 +42,7 @@ void main() {
       _cutout.replaceFirst('  cutout: true,', '  shadow_cutout: true,'),
       fileName: 'leaf.fmat',
     );
-    expect(depthSurfaceKindsOf(m).toList(), [DepthSurfaceKind.shadow]);
+    expect(materialDepthSurfaceKinds(m).toList(), [DepthSurfaceKind.shadow]);
     expect(
       emitFragmentGlsl(m, depthSurface: DepthSurfaceKind.shadow),
       contains('discard;'),

@@ -9,8 +9,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter_scene/scene.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/render/render_stats.dart'
-    show activeRenderCounters;
+import 'package:scene3d/src/render/render_stats.dart' show activeRenderCounters;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
 

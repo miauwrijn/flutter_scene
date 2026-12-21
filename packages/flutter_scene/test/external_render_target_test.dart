@@ -6,7 +6,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter_scene/scene.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -158,12 +158,12 @@ void main() {
           RenderView(
             camera: left,
             externalTarget: shared,
-            viewport: const ui.Rect.fromLTWH(0, 0, 0.5, 1),
+            viewport: const Rect2D.fromLTWH(0, 0, 0.5, 1),
           ),
           RenderView(
             camera: right,
             externalTarget: shared,
-            viewport: const ui.Rect.fromLTWH(0.5, 0, 0.5, 1),
+            viewport: const Rect2D.fromLTWH(0.5, 0, 0.5, 1),
           ),
         ]),
       ]);
@@ -215,7 +215,9 @@ void main() {
           ),
         ),
       );
-    offAxisNode.localTransform = Matrix4.inverted(perspective.getViewMatrix());
+    // View space looks down +Z and a camera node down its local -Z.
+    offAxisNode.localTransform = Matrix4.inverted(perspective.getViewMatrix())
+      ..scaleByVector3(Vector3(1, 1, -1));
     scene.add(offAxisNode);
     final camera = offAxisNode.getComponent<CameraComponent>()!.toCamera();
     final actual = await _canvasPixels(scene, [RenderView(camera: camera)]);

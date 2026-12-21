@@ -1,8 +1,8 @@
 // ignore_for_file: implementation_imports
 import 'dart:ui' as ui;
 
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
-import 'package:flutter_scene/src/gpu/shared/gpu_capabilities.dart';
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
+import 'package:scene_core/src/gpu/shared/gpu_capabilities.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 GpuCapabilities _caps({
@@ -54,6 +54,7 @@ void main() {
       expect(text, contains('imageToTexture: true'));
       expect(text, contains('presentAsImage: false'));
       expect(text, contains('compute: false'));
+      expect(text, contains('liveTextureImages: false'));
     });
   });
 
@@ -72,8 +73,8 @@ void main() {
       }
     });
 
-    test('never claims compute, which no backend implements yet', () {
-      expect(gpu.gpuHost.capabilities.compute, isFalse);
+    test('claims compute exactly when the context supports it', () {
+      expect(gpu.gpuHost.capabilities.compute, gpu.supportsCompute);
     });
 
     test('exposes a host tier without touching a GPU context', () {

@@ -12,17 +12,17 @@ import 'dart:ui' as ui;
 import 'package:flutter_gpu_shaders/environment.dart';
 import 'package:flutter_scene/scene.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fmat/fmat_bytes_library.dart';
+import 'package:scene3d/src/fmat/fmat_bytes_library.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fmat/runtime_compile.dart';
+import 'package:scene3d/src/fmat/runtime_compile.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 // ignore: implementation_imports
-import 'package:flutter_scene/src/gpu/render_pass_compat.dart';
+import 'package:scene3d/src/render/render_pass_compat.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/render/frame_transients.dart';
+import 'package:scene3d/src/render/frame_transients.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/scene_encoder.dart' show resolvePipeline;
+import 'package:scene3d/src/scene_encoder.dart' show resolvePipeline;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
 

@@ -1,6 +1,9 @@
 import 'dart:math' as math;
 
+import 'package:flutter_scene/gpu.dart' as gpu;
 import 'package:flutter_scene/scene.dart';
+// ignore: implementation_imports
+import 'package:scene3d/src/render/dof_pass.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -91,6 +94,55 @@ void main() {
       expect(identical(a, dof.gatherInfoBlock(960, 540)), isTrue);
       dof.bladeCount = 6;
       expect(identical(a, dof.gatherInfoBlock(960, 540)), isFalse);
+      dof.backgroundOnly = true;
+      final bg = dof.gatherInfoBlock(960, 540);
+      expect(bg[3], 1.0);
+      expect(bg[4], 0.0);
+      expect(bg[5], 1.0);
+
+      dof.highlightBoost = 2.5;
+      dof.highlightThreshold = 0.8;
+      final boosted = dof.gatherInfoBlock(960, 540);
+      expect(identical(bg, boosted), isFalse);
+      expect(boosted[4], 2.5);
+      expect(boosted[5], closeTo(0.8, 1e-6));
+
+      // Negative values clamp to zero.
+      dof.highlightBoost = -1.0;
+      dof.highlightThreshold = -0.5;
+      final clamped = dof.gatherInfoBlock(960, 540);
+      expect(clamped[4], 0.0);
+      expect(clamped[5], 0.0);
+    });
+
+    test(
+      'resolveFocusRange computes symmetric and explicit focus plateaus',
+      () {
+        final dof = DepthOfField()..focusDistance = 10.0;
+        expect(dof.resolveFocusRange(), (10.0, 10.0));
+
+        dof.focusRange = 4.0;
+        expect(dof.resolveFocusRange(), (8.0, 12.0));
+
+        dof.focusNear = 5.0;
+        dof.focusFar = 15.0;
+        expect(dof.resolveFocusRange(), (5.0, 15.0));
+
+        // Inverted explicit bounds clamp far >= near.
+        dof.focusNear = 12.0;
+        dof.focusFar = 9.0;
+        expect(dof.resolveFocusRange(), (12.0, 12.0));
+      },
+    );
+  });
+
+  group('DofPass', () {
+    test('uses a nearest clamp-to-edge sampler for linear depth', () {
+      final sampler = DofPass.depthSampler;
+      expect(sampler.minFilter, gpu.MinMagFilter.nearest);
+      expect(sampler.magFilter, gpu.MinMagFilter.nearest);
+      expect(sampler.widthAddressMode, gpu.SamplerAddressMode.clampToEdge);
+      expect(sampler.heightAddressMode, gpu.SamplerAddressMode.clampToEdge);
     });
   });
 }

@@ -2,12 +2,12 @@
 // that one write spans a heterogeneous set, so a member that does not declare
 // the name, or declares it with another type, is skipped rather than throwing
 // partway through the group and leaving earlier members written. Constructing
-// a PreprocessedMaterial needs a compiled shader, so the gate is exercised on
+// a FmatMaterial needs a compiled shader, so the gate is exercised on
 // the parameter block it reads.
 
-import 'package:flutter_scene/src/fmat/fmat_ast.dart';
+import 'package:scene3d/src/fmat/fmat_ast.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/material/material_parameters.dart';
+import 'package:scene3d/src/material/material_parameters.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
 

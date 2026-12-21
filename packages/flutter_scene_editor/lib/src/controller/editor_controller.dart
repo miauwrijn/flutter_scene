@@ -28,17 +28,16 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show CachingAssetBundle;
 import 'package:flutter_scene/scene.dart';
 import 'package:scene/scene.dart' hide NodeChange;
-import 'package:flutter_scene/src/fmat/material_registry.dart'
-    show fmatSourcePathOf;
-import 'package:flutter_scene/src/fscene/realize/component_codec.dart';
-import 'package:flutter_scene/src/fscene/realize/component_schema.dart';
-import 'package:flutter_scene/src/fscene/realize/placeholder_codec.dart';
-import 'package:flutter_scene/src/fscene/realize/node_identity.dart';
-import 'package:flutter_scene/src/fscene/realize/realize.dart';
-import 'package:flutter_scene/src/fscene/realize/resource_origin.dart';
-import 'package:flutter_scene/src/fscene/realize/resource_realizer.dart';
-import 'package:flutter_scene/src/fscene/realize/stage.dart';
-import 'package:flutter_scene/src/importer/in_memory_import.dart';
+import 'package:scene3d/src/fmat/material_registry.dart' show fmatSourcePathOf;
+import 'package:scene3d/src/fscene/realize/component_codec.dart';
+import 'package:scene3d/src/fscene/realize/component_schema.dart';
+import 'package:scene3d/src/fscene/realize/placeholder_codec.dart';
+import 'package:scene3d/src/fscene/realize/node_identity.dart';
+import 'package:scene3d/src/fscene/realize/realize.dart';
+import 'package:scene3d/src/fscene/realize/resource_origin.dart';
+import 'package:scene3d/src/fscene/realize/resource_realizer.dart';
+import 'package:scene3d/src/fscene/realize/stage.dart';
+import 'package:scene3d/src/importer/in_memory_import.dart';
 import 'package:flutter_scene_editor_core/flutter_scene_editor_core.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -934,6 +933,29 @@ class EditorController extends ChangeNotifier {
     return run('setNodeShadowCasting', {'nodeId': id.toToken(), 'mode': mode});
   }
 
+  /// Sets whether node [id]'s meshes receive shadows (an override when [id]
+  /// is prefab content).
+  Future<void> setNodeReceivesShadowsRouted(LocalId id, bool receives) {
+    if (!isEditableNode(id)) return Future.value();
+    if (isPrefabMember(id)) {
+      return _override(memberOrigin(id)!, 'receivesShadows', receives);
+    }
+    return run('setNodeReceivesShadows', {
+      'nodeId': id.toToken(),
+      'receivesShadows': receives,
+    });
+  }
+
+  /// Sets where node [id]'s meshes draw within their pass (an override when
+  /// [id] is prefab content).
+  Future<void> setNodeRenderOrderRouted(LocalId id, double order) {
+    if (!isEditableNode(id)) return Future.value();
+    if (isPrefabMember(id)) {
+      return _override(memberOrigin(id)!, 'renderOrder', order);
+    }
+    return run('setNodeRenderOrder', {'nodeId': id.toToken(), 'order': order});
+  }
+
   /// Sets node [id]'s transform (overrides per supplied component when [id] is
   /// prefab content).
   Future<void> setNodeTransformRouted(
@@ -1226,7 +1248,7 @@ class EditorController extends ChangeNotifier {
       final material = primitive.material;
       // An fmat material previews through its typed parameters, keyed by the
       // sidecar-declared parameter name.
-      if (material is PreprocessedMaterial) {
+      if (material is FmatMaterial) {
         _previewFmatParameter(material, key, raw, color);
         continue;
       }
@@ -1475,7 +1497,7 @@ class EditorController extends ChangeNotifier {
   }
 
   static void _previewFmatParameter(
-    PreprocessedMaterial material,
+    FmatMaterial material,
     String key,
     Object raw,
     Vector4? color,
@@ -1489,7 +1511,7 @@ class EditorController extends ChangeNotifier {
             red: color.r,
             green: color.g,
             blue: color.b,
-          ),
+          ).toRgba(),
         );
       } else if (raw is num) {
         material.parameters[key] = raw;
@@ -1517,6 +1539,8 @@ class EditorController extends ChangeNotifier {
     ChangeSlot.visible,
     ChangeSlot.layers,
     ChangeSlot.shadowCastingMode,
+    ChangeSlot.receivesShadows,
+    ChangeSlot.renderOrder,
     ChangeSlot.name,
   };
 
@@ -1675,7 +1699,7 @@ class EditorController extends ChangeNotifier {
   }
 
   // Whether any changed fmat material resource cannot be reconciled onto its
-  // live material in place: the live side is not a PreprocessedMaterial (an
+  // live material in place: the live side is not a FmatMaterial (an
   // earlier load failed and degraded to unlit) or was built from a different
   // `.fmat` source.
   bool _fmatMaterialsNeedRealize(Set<LocalId> ids) {
@@ -1695,7 +1719,7 @@ class EditorController extends ChangeNotifier {
             continue;
           }
           final material = primitive.material;
-          if (material is! PreprocessedMaterial ||
+          if (material is! FmatMaterial ||
               fmatSourcePathOf(material) != fmatIds[origin.resourceId]) {
             return true;
           }
@@ -1746,7 +1770,9 @@ class EditorController extends ChangeNotifier {
       Node(name: spec.name)
         ..layers = spec.layers
         ..visible = spec.visible
-        ..shadowCastingMode = shadowCastingModeFromName(spec.shadowCastingMode),
+        ..shadowCastingMode = shadowCastingModeFromName(spec.shadowCastingMode)
+        ..receivesShadows = spec.receivesShadows
+        ..renderOrder = spec.renderOrder,
       id,
     );
     applyTransformSpec(live, spec.transform);
@@ -1853,7 +1879,9 @@ class EditorController extends ChangeNotifier {
           ..visible = spec.visible
           ..shadowCastingMode = shadowCastingModeFromName(
             spec.shadowCastingMode,
-          ),
+          )
+          ..receivesShadows = spec.receivesShadows
+          ..renderOrder = spec.renderOrder,
         spec.id,
       );
       applyTransformSpec(node, spec.transform);
@@ -2134,6 +2162,12 @@ class EditorController extends ChangeNotifier {
           spec.shadowCastingMode,
         );
         return true;
+      case PrefabOverrideAspect.receivesShadows:
+        live.receivesShadows = spec.receivesShadows;
+        return true;
+      case PrefabOverrideAspect.renderOrder:
+        live.renderOrder = spec.renderOrder;
+        return true;
       case PrefabOverrideAspect.transform:
         live.localTransform = spec.transform.toMatrix4();
         return true;
@@ -2169,6 +2203,12 @@ class EditorController extends ChangeNotifier {
   // capped at the slider's reach).
   static void _applyMaterialInto(Material from, Material into) {
     if (from is PhysicallyBasedMaterial && into is PhysicallyBasedMaterial) {
+      // The values on both sides have to fit the definition while they are
+      // copied, so it holds both feature sets until the copy is done.
+      into.definition = FmatMaterial.define(
+        PhysicallyBasedMaterial.source,
+        features: {...into.definition.features, ...from.definition.features},
+      );
       into
         ..baseColorFactor = from.baseColorFactor
         ..emissiveFactor = from.emissiveFactor
@@ -2177,6 +2217,10 @@ class EditorController extends ChangeNotifier {
         ..roughnessFactor = from.roughnessFactor
         ..occlusionStrength = from.occlusionStrength
         ..normalScale = from.normalScale
+        ..parallaxScale = from.parallaxScale
+        ..parallaxMaxSteps = from.parallaxMaxSteps
+        ..parallaxShadowStrength = from.parallaxShadowStrength
+        ..parallaxSilhouette = from.parallaxSilhouette
         ..doubleSided = from.doubleSided
         ..alphaMode = from.alphaMode
         ..alphaCutoff = from.alphaCutoff
@@ -2196,13 +2240,14 @@ class EditorController extends ChangeNotifier {
         ..occlusionTextureTexCoord = from.occlusionTextureTexCoord
         ..emissiveTexture = from.emissiveTexture
         ..emissiveTextureTransform = from.emissiveTextureTransform
-        ..emissiveTextureTexCoord = from.emissiveTextureTexCoord;
+        ..emissiveTextureTexCoord = from.emissiveTextureTexCoord
+        ..definition = from.definition;
     } else if (from is UnlitMaterial && into is UnlitMaterial) {
       into
         ..baseColorFactor = from.baseColorFactor
         ..doubleSided = from.doubleSided
         ..baseColorTexture = from.baseColorTexture;
-    } else if (from is PreprocessedMaterial && into is PreprocessedMaterial) {
+    } else if (from is FmatMaterial && into is FmatMaterial) {
       // Both instances were built from the same compiled `.fmat` entry (the
       // asset-change case re-realizes instead), so the layouts agree and the
       // fresh instance's parameter state (document overrides over sidecar
@@ -2262,6 +2307,7 @@ class EditorController extends ChangeNotifier {
             agxWhite: resource.agxWhite,
             agxContrast: resource.agxContrast,
             environmentRotationY: resource.environmentRotationY,
+            environmentMirrorZ: resource.environmentMirrorZ,
             radianceCubeSize: resource.radianceCubeSize,
             skybox: resource.skybox,
             skyEnvironment: resource.skyEnvironment,
@@ -2320,6 +2366,7 @@ class EditorController extends ChangeNotifier {
     agxWhite: resource.agxWhite,
     agxContrast: resource.agxContrast,
     environmentRotationY: resource.environmentRotationY,
+    environmentMirrorZ: resource.environmentMirrorZ,
     effects: resource.overridesEffects ? resource.effects : null,
     skybox: resource.skybox,
     skyEnvironment: resource.skyEnvironment,
@@ -2350,6 +2397,12 @@ class EditorController extends ChangeNotifier {
             docNode.shadowCastingMode,
           );
           composedNode?.shadowCastingMode = docNode.shadowCastingMode;
+        case ChangeSlot.receivesShadows:
+          live?.receivesShadows = docNode.receivesShadows;
+          composedNode?.receivesShadows = docNode.receivesShadows;
+        case ChangeSlot.renderOrder:
+          live?.renderOrder = docNode.renderOrder;
+          composedNode?.renderOrder = docNode.renderOrder;
         case ChangeSlot.name:
           composedNode?.name = docNode.name;
         default:
@@ -2479,13 +2532,13 @@ class EditorController extends ChangeNotifier {
   // Loads an fmat material for the realizer: compiles the `.fmat` source on
   // demand (engaging the watcher for live hot swaps), falling back to cooked
   // build output when the toolchain or source is unavailable.
-  Future<PreprocessedMaterial> _loadFmatMaterial(AssetRef asset) async {
+  Future<FmatMaterial> _loadFmatMaterial(AssetRef asset) async {
     final compiled = await fmatLibrary.loadMaterial(asset);
     if (compiled != null) return compiled;
     return _loadDiskFmatMaterial(asset);
   }
 
-  Future<PreprocessedMaterial> _loadDiskFmatMaterial(AssetRef asset) async {
+  Future<FmatMaterial> _loadDiskFmatMaterial(AssetRef asset) async {
     final outputDirectory = _findMaterialOutputDirectory();
     if (outputDirectory == null) {
       // TODO(fmat-editor): Compile source materials when cooked output is absent.
@@ -2519,7 +2572,7 @@ class EditorController extends ChangeNotifier {
       final registry = await _diskFmatRegistryCache.putIfAbsent(
         indexFile.path,
         () => FmatMaterialRegistry.load(
-          bundle: _DiskAssetBundle({
+          bundle: (_DiskAssetBundle({
             indexKey: indexFile,
             shaderKey: File(
               '${outputDirectory.path}${Platform.pathSeparator}'
@@ -2529,7 +2582,7 @@ class EditorController extends ChangeNotifier {
               '${outputDirectory.path}${Platform.pathSeparator}'
               '$bundleName.fmat.json',
             ),
-          }),
+          })).assetSource,
           assetKeys: [indexKey],
         ),
       );

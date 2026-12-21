@@ -76,20 +76,69 @@ sealed class JointDesc {
   final bool collisionsEnabled;
 }
 
-/// Welds the two bodies at their current relative pose.
+/// Welds the two bodies at their current relative pose. Positive
+/// [linearHertz] or [angularHertz] makes the weld a soft spring on backends
+/// that support compliant welds (0 is rigid).
 /// {@category Physics}
+// TODO(joint-component-compliance): wire FixedJointDesc compliance fields and
+// DistanceJointDesc through flutter_scene joint components and .fscene specs.
 class FixedJointDesc extends JointDesc {
   FixedJointDesc({
     required super.bodyA,
     required super.bodyB,
     Vector3? localAnchorA,
     Vector3? localAnchorB,
+    this.linearHertz = 0.0,
+    this.angularHertz = 0.0,
+    this.linearDampingRatio = 0.0,
+    this.angularDampingRatio = 0.0,
     super.collisionsEnabled,
   }) : localAnchorA = localAnchorA ?? Vector3.zero(),
        localAnchorB = localAnchorB ?? Vector3.zero();
 
   final Vector3 localAnchorA;
   final Vector3 localAnchorB;
+  final double linearHertz;
+  final double angularHertz;
+  final double linearDampingRatio;
+  final double angularDampingRatio;
+}
+
+/// Holds two anchors at [length] apart, optionally with a spring, length
+/// limits ([minLength]..[maxLength]), or a linear motor.
+///
+/// When only one limit bound is set, backends default an omitted [minLength]
+/// to `0.0` and an omitted [maxLength] to unbounded. When [motorTargetVelocity]
+/// is set with [motorMaxForce] omitted, backends apply a large default force
+/// cap; when [motorMaxForce] is set with [motorTargetVelocity] omitted, the
+/// motor targets `0.0` velocity (acting as a brake).
+/// {@category Physics}
+class DistanceJointDesc extends JointDesc {
+  DistanceJointDesc({
+    required super.bodyA,
+    required super.bodyB,
+    required this.length,
+    Vector3? localAnchorA,
+    Vector3? localAnchorB,
+    this.minLength,
+    this.maxLength,
+    this.springHertz,
+    this.springDampingRatio = 0.0,
+    this.motorTargetVelocity,
+    this.motorMaxForce,
+    super.collisionsEnabled,
+  }) : localAnchorA = localAnchorA ?? Vector3.zero(),
+       localAnchorB = localAnchorB ?? Vector3.zero();
+
+  final double length;
+  final Vector3 localAnchorA;
+  final Vector3 localAnchorB;
+  final double? minLength;
+  final double? maxLength;
+  final double? springHertz;
+  final double springDampingRatio;
+  final double? motorTargetVelocity;
+  final double? motorMaxForce;
 }
 
 /// A ball-and-socket constraint at the local anchors.

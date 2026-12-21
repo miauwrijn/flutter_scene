@@ -3,7 +3,7 @@
 // needed; the emitted GLSL is exercised end to end by the example app and the
 // smoke-render golden tests in later stages.
 
-import 'package:flutter_scene/src/fmat/fmat.dart';
+import 'package:scene3d/src/fmat/fmat.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _validLit = '''
@@ -142,8 +142,23 @@ fragment { void Surface(inout MaterialInputs material) {} }
 material { name: "X", depth_test: always }
 fragment { void Surface(inout MaterialInputs material) {} }
 '''),
-        _throwsFmat('needs `blending: alpha`'),
+        _throwsFmat('needs a non-opaque `blending` mode'),
       );
+    });
+
+    test('parses the multiply, screen and subtract blendings', () {
+      for (final mode in [
+        FmatBlending.multiply,
+        FmatBlending.screen,
+        FmatBlending.subtract,
+      ]) {
+        final m = parseFmat('''
+material { name: "M", blending: ${mode.name}, depth_test: always }
+fragment { void Surface(inout MaterialInputs material) {} }
+''');
+        expect(m.blending, mode);
+        expect(buildSidecar(m)['blending'], mode.name);
+      }
     });
 
     test('parses blending: additive on lit and unlit alike', () {
@@ -290,7 +305,7 @@ fragment { void Surface(inout MaterialInputs material) {} }
 
     test('an unlit surface material carries no RadianceLayoutInfo block', () {
       // The block is only written by the engine lighting path, and nothing
-      // binds it on an unlit material (see PreprocessedMaterial.bind). A
+      // binds it on an unlit material (see FmatMaterial.bind). A
       // fragment-stage uniform block no draw writes is reflected at set 0 /
       // binding 0, which collides with the vertex stage's FrameInfo: GLES
       // resolves uniforms per stage and ignores it, Vulkan builds one
@@ -320,6 +335,20 @@ fragment { void Surface(inout MaterialInputs material) {} }
         isNot(contains('#define FLUTTER_SCENE_NO_ENGINE_RADIANCE')),
       );
     });
+
+    test(
+      'a lit material without environment lighting drops the radiance block',
+      () {
+        final m = parseFmat('''
+material { name: "L", shading_model: lit, environment_lighting: false }
+fragment { void Surface(inout MaterialInputs material) {} }
+''');
+        expect(
+          emitFragmentGlsl(m),
+          contains('#define FLUTTER_SCENE_NO_ENGINE_RADIANCE'),
+        );
+      },
+    );
 
     test('materials without engine_inputs get no scene-input samplers', () {
       final m = parseFmat('''
@@ -970,7 +999,7 @@ material { name: "X" }
 fragment { void Surface(inout MaterialInputs material) {} }
 sky { vec3 Sky(vec3 d) { return vec3(0.0); } }
 '''),
-        _throwsFmat('not both'),
+        _throwsFmat('has one of'),
       );
     });
 
@@ -1420,6 +1449,51 @@ fragment {
       expect(unskinned, isNot(contains('out float v_instance_wobble;')));
     });
 
+    test(
+      'declares custom varyings before forwarded instance attributes in vertex and fragment',
+      () {
+        final material = parseFmat('''
+material {
+  name: "Combined",
+  varyings: [
+    { type: vec3, name: v_local_pos },
+  ],
+  instance_attributes: [
+    { type: vec2, name: heat },
+  ],
+}
+vertex {
+  void Vertex(inout VertexInputs vertex) {
+    v_local_pos = vertex.position;
+  }
+}
+fragment {
+  void Surface(inout MaterialInputs material) {
+    material.base_color = vec4(v_local_pos.x, GetInstanceHeat(), 1.0);
+    PrepareMaterial(material);
+  }
+}
+''');
+        final fragment = emitFragmentGlsl(material);
+        final fragVarIdx = fragment.indexOf('in vec3 v_local_pos;');
+        final fragInstIdx = fragment.indexOf('in vec2 v_instance_heat;');
+        expect(fragVarIdx, greaterThanOrEqualTo(0));
+        expect(fragInstIdx, greaterThan(fragVarIdx));
+
+        final variants = emitVertexGlsl(material);
+        for (final key in [
+          'CombinedUnskinnedVertex',
+          'CombinedSkinnedVertex',
+        ]) {
+          final glsl = variants[key]!;
+          final vertVarIdx = glsl.indexOf('out vec3 v_local_pos;');
+          final vertInstIdx = glsl.indexOf('out vec2 v_instance_heat;');
+          expect(vertVarIdx, greaterThanOrEqualTo(0), reason: key);
+          expect(vertInstIdx, greaterThan(vertVarIdx), reason: key);
+        }
+      },
+    );
+
     test('a material declaring none emits no instance-attribute plumbing', () {
       final material = parseFmat('''
 material { name: "Plain", shading_model: unlit }
@@ -1532,7 +1606,7 @@ fragment { void Surface(inout MaterialInputs material) {} }
 material { name: "X", instance_attributes: [ { type: float, name: a } ] }
 sky { vec3 Sky(vec3 direction) { return vec3(0.0); } }
 '''),
-        _throwsFmat('only supported in surface materials'),
+        _throwsFmat('only supported in surface and canvas materials'),
       );
     });
 

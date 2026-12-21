@@ -4,7 +4,7 @@
 import 'dart:ui' show Size;
 
 import 'package:flutter_scene/scene.dart';
-import 'package:flutter_scene/src/render/render_scene.dart';
+import 'package:scene3d/src/render/render_scene.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -20,17 +20,21 @@ void main() {
         fovFar: 500.0,
       );
 
-      // Place a camera node where the reference camera sits: the node's
-      // world transform is the inverse of the reference view matrix.
-      final world = Matrix4.identity()..copyInverse(reference.getViewMatrix());
+      // Place a camera node where the reference camera sits using
+      // Node.lookAtTransform (local -Z aimed at target).
+      final world = Node.lookAtTransform(
+        reference.position,
+        reference.target,
+        up: reference.up,
+      );
       final node = Node(localTransform: world);
       final component = CameraComponent(projection: reference.projection);
       node.addComponent(component);
       final camera = component.toCamera();
 
       const size = Size(800.0, 600.0);
-      final expected = reference.getViewTransform(size);
-      final actual = camera.getViewTransform(size);
+      final expected = reference.getViewTransform(size.toSize2D());
+      final actual = camera.getViewTransform(size.toSize2D());
       for (var i = 0; i < 16; i++) {
         expect(
           actual.storage[i],

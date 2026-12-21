@@ -7,8 +7,9 @@ import 'package:flutter_scene/audio.dart';
 import 'package:fmod/fmod.dart' as fmod;
 import 'package:vector_math/vector_math.dart';
 
-// FMOD's 3D math is left-handed by default, matching the engine world
-// (+Z is the look direction), so vectors pass through unconverted.
+// FMOD's 3D math is left-handed by default and the engine world is
+// right-handed, so every vector crossing into FMOD negates Z.
+Vector3 _toFmod(Vector3 v) => Vector3(v.x, v.y, -v.z);
 
 /// FMOD Studio implementation of the flutter_scene [AudioEngine]
 /// contract, over the `fmod` bindings package.
@@ -25,6 +26,11 @@ import 'package:vector_math/vector_math.dart';
 /// logs the setup instructions once and stays inert, so the rest of the
 /// scene keeps running.
 class FmodAudioEngine extends AudioEngine with WidgetsBindingObserver {
+  // TODO(fmod): override loadStreamedClip with FMOD_CREATESTREAM, and
+  // onSoundSpeedChanged by scaling set3DSettings' distance factor
+  // (soundSpeed / 340). Override clock with the master ChannelGroup's
+  // getDSPClock over the mixer rate, playheadTime as clock minus the DSP
+  // buffer, and outputLatency from getDSPBufferSize.
   FmodAudioEngine({
     this.maxChannels = 256,
     this.liveUpdate = false,
@@ -196,10 +202,10 @@ class FmodAudioEngine extends AudioEngine with WidgetsBindingObserver {
     Vector3 velocity,
   ) {
     _system?.setListenerAttributes(
-      position: position,
-      velocity: velocity,
-      forward: forward,
-      up: up,
+      position: _toFmod(position),
+      velocity: _toFmod(velocity),
+      forward: _toFmod(forward),
+      up: _toFmod(up),
     );
   }
 
@@ -232,7 +238,20 @@ class FmodAudioEngine extends AudioEngine with WidgetsBindingObserver {
 ///
 /// Clip voices and one-shots route through these. Buses authored in
 /// FMOD Studio are separate; see [FmodAudioEngine.studioBus].
-class FmodAudioBus implements AudioBus {
+class FmodAudioBus extends AudioBus {
+  // TODO(fmod): override pause/resume/isPaused with
+  // ChannelGroup::setPaused, and fadeVolume with fade points. Effects go
+  // on the ChannelGroup with addDSP in list order (a Studio bus through
+  // lockChannelGroup): low-pass and high-pass as MULTIBAND_EQ bands, reverb
+  // as SFXREVERB (room size to decay time), echo as ECHO (ms, feedback %),
+  // limiter as LIMITER (ceiling only), compressor as COMPRESSOR, EQ as
+  // MULTIBAND_EQ peaking bands in dB, wet with setWetDryMix. FMOD has no
+  // DSP parameter ramp, so fades step in onFrameCommit. An index insert is
+  // addDSP at that index and moveEffect is setDSPIndex. An analyzer is an
+  // FFT DSP on the ChannelGroup (WINDOWSIZE, SPECTRUMDATA read each frame
+  // and mapped to the contract's -100 to -30 dB scale) beside a capture DSP
+  // whose read callback publishes the wave, from which the base analyzer
+  // derives peak and RMS and smooths everything.
   FmodAudioBus._(this._engine, this.name, this._parent);
 
   final FmodAudioEngine _engine;
@@ -272,7 +291,7 @@ class FmodAudioBus implements AudioBus {
 }
 
 /// A clip decoded by FMOD Core.
-class FmodAudioClip implements AudioClip {
+class FmodAudioClip extends AudioClip {
   FmodAudioClip._(this._sound);
 
   final fmod.FmodSound _sound;
@@ -288,7 +307,17 @@ class FmodAudioClip implements AudioClip {
 }
 
 /// One FMOD Core playback (a channel).
-class FmodAudioVoice implements AudioVoice {
+class FmodAudioVoice extends AudioVoice {
+  // TODO(fmod): override the contract's defaulted members. fadeVolume and
+  // fadeOut with fade points (a thenPause end is setDelay with
+  // stopchannels false), fadePitch and fadePan with a ramp stepped in
+  // onFrameCommit, pan with setPan, priority with setPriority (high 0,
+  // normal 128, low 192), setLoopRegion with setLoopPoints, and
+  // position/seek with getPosition/setPosition. startAt plays paused, sets
+  // setDelay(start, 0) on the DSP clock, then unpauses; stopAt is setDelay's
+  // end with stopchannels true; fadeAt is a pair of addFadePoint calls.
+  // With clock and startAt in place, FmodAudioEngine.hasAudioClock turns
+  // true and playRepeating keeps an exact cadence.
   FmodAudioVoice._(this._channel);
 
   final fmod.FmodChannel _channel;
@@ -392,7 +421,7 @@ class FmodAudioVoice implements AudioVoice {
     AudioAttenuation attenuation,
   ) {
     if (_stopped) return;
-    _channel.set3dAttributes(position, velocity);
+    _channel.set3dAttributes(_toFmod(position), _toFmod(velocity));
     // AudioRolloff.none has no FMOD mode flag; a linear rolloff whose
     // min distance never ends approximates it. Exponential maps to
     // FMOD's inverse-tapered curve, the closest available.
@@ -594,10 +623,10 @@ class FmodEventSource extends AudioSource {
     final transform = node.globalTransform;
     final rotation = transform.getRotation();
     instance.set3dAttributes(
-      position: transform.getTranslation(),
-      velocity: velocity ?? Vector3.zero(),
-      forward: rotation.transform(Vector3(0, 0, 1))..normalize(),
-      up: rotation.transform(Vector3(0, 1, 0))..normalize(),
+      position: _toFmod(transform.getTranslation()),
+      velocity: _toFmod(velocity ?? Vector3.zero()),
+      forward: _toFmod(rotation.transform(Vector3(0, 0, -1))..normalize()),
+      up: _toFmod(rotation.transform(Vector3(0, 1, 0))..normalize()),
     );
     if (overrideDistances) {
       instance.minimumDistance = attenuation.minDistance;

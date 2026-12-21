@@ -3,21 +3,20 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
-import 'dart:ui' show Color;
 
 import 'package:flutter_gpu_shaders/environment.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fmat/build_materials.dart';
+import 'package:scene3d/src/fmat/build_materials.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fmat/fmat.dart';
+import 'package:scene3d/src/fmat/fmat.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 // ignore: implementation_imports
-import 'package:flutter_scene/src/material/physical_material_variant.dart';
+import 'package:scene3d/src/material/physical_material_variant.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/render/render_scene.dart';
+import 'package:scene3d/src/render/render_scene.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/render/shadow_catcher_bake_pass.dart';
+import 'package:scene3d/src/render/shadow_catcher_bake_pass.dart';
 import 'package:flutter_scene/scene.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
@@ -176,7 +175,7 @@ void main() {
   test('shadow catcher defaults match the documented contract', () {
     final material = ShadowCatcherMaterial();
 
-    expect(material.shadowColor, const Color(0xFF000000));
+    expect(material.shadowColor, const Rgba.fromArgb32(0xFF000000));
     expect(material.shadowIntensity, 0.8);
     expect(material.aoStrength, 0.5);
     expect(material.softness, 0.0);

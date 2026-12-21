@@ -1,6 +1,6 @@
-import 'package:flutter_scene/src/post_process/post_process.dart';
-import 'package:flutter_scene/src/render/resolve_info.dart';
-import 'package:flutter_scene/src/tone_mapping.dart';
+import 'package:scene3d/src/post_process/post_process.dart';
+import 'package:scene3d/src/render/resolve_info.dart';
+import 'package:scene3d/src/tone_mapping.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -77,7 +77,7 @@ void main() {
         settings: PostProcessSettings(),
       );
       expect(info.length, kResolveInfoFloatCount);
-      expect(info.length, 48);
+      expect(info.length, 84);
     });
 
     test('packs the resolve controls', () {
@@ -211,5 +211,105 @@ void main() {
       expect(info[42], greaterThan(0.0));
       expect(info[43], greaterThan(0.0));
     });
+
+    test(
+      'computes luminance-normalized Bradford white balance and packs extended grading + vignette',
+      () {
+        expect(computeWhiteBalanceGains(0.0, 0.0), Vector3.all(1.0));
+        final warm = computeWhiteBalanceGains(0.6, 0.0);
+        final cool = computeWhiteBalanceGains(-0.6, 0.0);
+        final greenTint = computeWhiteBalanceGains(0.0, 0.6);
+        final magentaTint = computeWhiteBalanceGains(0.0, -0.6);
+        // Warm boosts red relative to blue; cool does the reverse; positive
+        // tint shifts toward green; negative toward magenta; all preserve
+        // Rec.709 white luminance.
+        expect(warm.x, greaterThan(warm.z));
+        expect(cool.z, greaterThan(cool.x));
+        expect(greenTint.y, greaterThan(1.0));
+        expect(magentaTint.y, lessThan(1.0));
+        expect(
+          0.2126 * greenTint.x + 0.7152 * greenTint.y + 0.0722 * greenTint.z,
+          closeTo(1.0, 1e-5),
+        );
+        expect(
+          0.2126 * warm.x + 0.7152 * warm.y + 0.0722 * warm.z,
+          closeTo(1.0, 1e-5),
+        );
+        expect(
+          0.2126 * cool.x + 0.7152 * cool.y + 0.0722 * cool.z,
+          closeTo(1.0, 1e-5),
+        );
+
+        final settings = PostProcessSettings();
+        settings.colorGrading
+          ..enabled = true
+          ..workingSpace = ColorGradingSpace.log
+          ..contrastPivot = 0.22
+          ..vibrance = 0.4
+          ..shadows = Vector3(0.9, 0.95, 1.1)
+          ..midtones = Vector3(1.0, 1.0, 1.0)
+          ..highlights = Vector3(1.1, 1.05, 0.95)
+          ..shadowsStart = 0.05
+          ..shadowsEnd = 0.35
+          ..highlightsStart = 0.6
+          ..highlightsEnd = 0.95
+          ..splitToningShadows = Vector3(0.3, 0.4, 0.7)
+          ..splitToningHighlights = Vector3(0.7, 0.55, 0.35)
+          ..splitToningBalance = -0.2
+          ..splitToningStrength = 0.5;
+        settings.vignette
+          ..enabled = true
+          ..center = Vector2(0.4, 0.6)
+          ..roundness = 0.5
+          ..color = Vector3(0.1, 0.05, 0.2);
+
+        final info = packResolveInfo(
+          exposure: 1.0,
+          toneMappingMode: ToneMappingMode.pbrNeutral,
+          flipY: false,
+          time: 0.0,
+          settings: settings,
+        );
+        expect(info[51], closeTo(0.4, 1e-6));
+        expect(info[52], closeTo(0.22, 1e-6));
+        expect(info[53], ColorGradingSpace.log.index.toDouble());
+        expect(info[54], closeTo(-0.2, 1e-6));
+        expect(info[55], closeTo(0.5, 1e-6));
+        expect(info[56], closeTo(0.9, 1e-6));
+        expect(info[59], closeTo(0.05, 1e-6));
+        expect(info[63], closeTo(0.35, 1e-6));
+        expect(info[67], closeTo(0.6, 1e-6));
+        expect(info[71], closeTo(0.95, 1e-6));
+        expect(info[76], closeTo(0.4, 1e-6));
+        expect(info[77], closeTo(0.6, 1e-6));
+        expect(info[78], closeTo(0.5, 1e-6));
+        expect(info[80], closeTo(0.1, 1e-6));
+        expect(info[81], closeTo(0.05, 1e-6));
+        expect(info[82], closeTo(0.2, 1e-6));
+
+        settings.colorGrading.workingSpace = ColorGradingSpace.srgb;
+        settings.colorGrading.contrastPivot = null;
+        final srgbInfo = packResolveInfo(
+          exposure: 1.0,
+          toneMappingMode: ToneMappingMode.aces,
+          flipY: false,
+          time: 0.0,
+          settings: settings,
+        );
+        expect(srgbInfo[52], closeTo(0.5, 1e-6));
+        expect(srgbInfo[53], ColorGradingSpace.srgb.index.toDouble());
+        expect(srgbInfo[34], 0.0);
+
+        settings.dither = true;
+        final ditherInfo = packResolveInfo(
+          exposure: 1.0,
+          toneMappingMode: ToneMappingMode.pbrNeutral,
+          flipY: false,
+          time: 0.0,
+          settings: settings,
+        );
+        expect(ditherInfo[34], 1.0);
+      },
+    );
   });
 }

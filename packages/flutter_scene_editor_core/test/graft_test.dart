@@ -10,7 +10,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:scene/scene.dart';
-import 'package:flutter_scene/src/importer/in_memory_import.dart';
+import 'package:scene3d/src/importer/in_memory_import.dart';
 import 'package:flutter_scene_editor_core/flutter_scene_editor_core.dart';
 import 'package:test/test.dart';
 import 'package:vector_math/vector_math.dart';
@@ -190,6 +190,69 @@ void main() {
       expect(copied.morphTargets!.deltas, isNot(deltas.id));
       _expectNoDanglingRefs(target);
     });
+
+    test('an animation keeps each channel\'s interpolation', () {
+      final source = SceneDocument(allocator: IdAllocator(session: 7));
+      LocalId floats(List<double> values) => source
+          .addPayload(
+            PayloadSpec(
+              source.newId(),
+              encoding: PayloadEncoding.floats,
+              bytes: Float32List.fromList(values).buffer.asUint8List(),
+              length: values.length * 4,
+            ),
+          )
+          .id;
+      final lamp = source.createNode(name: 'Lamp', root: true);
+      final times = floats([0, 1]);
+      source.addAnimation(
+        AnimationSpec(
+          source.newId(),
+          name: 'Flicker',
+          channels: [
+            AnimationChannelSpec(
+              target: lamp.id,
+              targetName: 'Lamp',
+              property: AnimationProperty.translation,
+              timeline: times,
+              keyframes: floats(List<double>.filled(6, 0)),
+              interpolation: AnimationInterpolation.cubicSpline,
+              inTangents: floats(List<double>.filled(6, 0)),
+              outTangents: floats(List<double>.filled(6, 1)),
+            ),
+          ],
+          pathChannels: [
+            AnimationPathChannelSpec(
+              target: lamp.id,
+              targetName: 'Lamp',
+              path: 'visible',
+              timeline: times,
+              keyframes: floats([1, 0]),
+              interpolation: AnimationInterpolation.step,
+            ),
+          ],
+        ),
+      );
+
+      final target = SceneDocument(allocator: IdAllocator(session: 8));
+      final graft = graftDocumentRecords(target, source);
+      Transaction(
+        name: 'Import',
+        records: graft.records,
+      ).apply(DocumentMutator(target));
+
+      final animation = target.animations.values.single;
+      expect(
+        animation.channels.single.interpolation,
+        AnimationInterpolation.cubicSpline,
+      );
+      expect(animation.channels.single.outTangents, isNotNull);
+      expect(
+        animation.pathChannels.single.interpolation,
+        AnimationInterpolation.step,
+      );
+      _expectNoDanglingRefs(target);
+    });
   });
 }
 
@@ -263,6 +326,10 @@ void _expectNoDanglingRefs(SceneDocument doc) {
       expect(node(ch.target), isTrue, reason: 'anim target missing');
       expect(payload(ch.timeline), isTrue, reason: 'timeline missing');
       expect(payload(ch.keyframes), isTrue, reason: 'keyframes missing');
+      for (final tangents in [ch.inTangents, ch.outTangents]) {
+        if (tangents == null) continue;
+        expect(payload(tangents), isTrue, reason: 'tangents missing');
+      }
     }
   }
 }

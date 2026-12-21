@@ -8,16 +8,16 @@
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:flutter_scene/src/components/component.dart';
-import 'package:flutter_scene/src/fscene/realize/builtin_codecs.dart';
-import 'package:flutter_scene/src/fscene/realize/component_codec.dart';
-import 'package:flutter_scene/src/fscene/realize/physics_codecs.dart';
-import 'package:flutter_scene/src/fscene/realize/realize.dart';
-import 'package:flutter_scene/src/physics/character_controller.dart';
-import 'package:flutter_scene/src/physics/collider.dart';
-import 'package:flutter_scene/src/physics/joint.dart';
-import 'package:flutter_scene/src/physics/physics_world.dart';
-import 'package:flutter_scene/src/physics/rigid_body.dart';
+import 'package:scene3d/src/components/component.dart';
+import 'package:scene3d/src/fscene/realize/builtin_codecs.dart';
+import 'package:scene3d/src/fscene/realize/component_codec.dart';
+import 'package:scene3d/src/fscene/realize/physics_codecs.dart';
+import 'package:scene3d/src/fscene/realize/realize.dart';
+import 'package:scene3d/src/physics/character_controller.dart';
+import 'package:scene3d/src/physics/collider.dart';
+import 'package:scene3d/src/physics/joint.dart';
+import 'package:scene3d/src/physics/physics_world.dart';
+import 'package:scene3d/src/physics/rigid_body.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scene/physics.dart' as sim;
 import 'package:scene/scene.dart';
@@ -336,14 +336,57 @@ void main() {
                   width: 3,
                   depth: 2,
                   heights: heights,
-                  scale: Vector3(2, 1, 2),
+                  size: Vector2(4, 2),
+                  heightScale: 0.5,
                 ),
               ).shape
               as sim.HeightFieldShape;
       expect(shape.width, 3);
       expect(shape.depth, 2);
       expect(shape.heights, orderedEquals(heights));
-      expect(shape.scale, Vector3(2, 1, 2));
+      expect(shape.size, Vector2(4, 2));
+      expect(shape.heightScale, 0.5);
+    });
+
+    test('a legacy left-handed heightfield becomes its reflected mesh', () {
+      final doc = SceneDocument();
+      // One nonplanar cell; the backend splits it from (col 0, row 1) to
+      // (col 1, row 0), so its center sits at height 0.
+      final encoded = encodePhysicsShape(
+        sim.HeightFieldShape(
+          width: 2,
+          depth: 2,
+          heights: Float32List.fromList([0, 0, 0, 2]),
+          size: Vector2(2, 2),
+        ),
+        doc,
+      );
+      final legacy = MapValue({
+        ...encoded.values,
+        'legacyLeftHanded': const BoolValue(true),
+      });
+      final mesh = decodePhysicsShape(legacy, doc)! as sim.TriMeshShape;
+      Vector3 vertex(int i) => Vector3(
+        mesh.vertices[i * 3],
+        mesh.vertices[i * 3 + 1],
+        mesh.vertices[i * 3 + 2],
+      );
+      // Row 1 reflects to -Z, and the raised corner keeps its height.
+      expect(vertex(3), Vector3(1, 2, -1));
+      expect(vertex(0), Vector3(-1, 0, 1));
+      expect(mesh.indices, hasLength(6));
+      for (var t = 0; t < 6; t += 3) {
+        final a = vertex(mesh.indices[t]);
+        final b = vertex(mesh.indices[t + 1]);
+        final c = vertex(mesh.indices[t + 2]);
+        // Both triangles face up, and both hold the low diagonal (1, 2).
+        expect((b - a).cross(c - a).y, greaterThan(0));
+        expect([
+          mesh.indices[t],
+          mesh.indices[t + 1],
+          mesh.indices[t + 2],
+        ], containsAll([1, 2]));
+      }
     });
 
     test('compound children keep their shapes and local poses', () {

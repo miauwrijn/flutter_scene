@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:vector_math/vector_math.dart';
 
@@ -40,16 +41,585 @@ final List<FsceneMigration> _builtInMigrations = [
   // a morph-bearing document instead of silently dropping the deltas.
   (json) => json,
   // 4 -> 5 standardized model-space front-face winding to Counter-Clockwise
-  // (CCW). Version 4 documents flag geometry index buffers with legacyWinding
-  // so index pairs are swapped during realization.
+  // (CCW). Version 4 documents flag geometry with legacyWinding so its
+  // triangles are reversed during realization.
   _migrateV4ToV5,
+  // 5 -> 6 migrated the engine coordinate system from left-handed (+Z forward)
+  // to right-handed (-Z forward). Version 5 documents reflect node transforms,
+  // bounds, and directional vectors across Z in the JSON manifest, flag
+  // binary geometry, skin, and animation payloads with legacyLeftHanded so
+  // their buffers are reflected during realization, and mirror every
+  // environment resource (environmentMirrorZ) so image and procedural skies
+  // keep their place relative to the reflected content.
+  _migrateV5ToV6,
 ];
+
+num _negateNum(num value) => value == 0 ? 0 : -value;
+
+List<dynamic> _reflectVec3ZList(List<dynamic> raw) {
+  if (raw.length < 3 || raw[2] is! num) return raw;
+  final copy = List<dynamic>.of(raw);
+  copy[2] = _negateNum(raw[2] as num);
+  return copy;
+}
+
+List<dynamic> _reflectQuatXYList(List<dynamic> raw) {
+  if (raw.length < 4 || raw[0] is! num || raw[1] is! num) return raw;
+  final copy = List<dynamic>.of(raw);
+  copy[0] = _negateNum(raw[0] as num);
+  copy[1] = _negateNum(raw[1] as num);
+  return copy;
+}
+
+List<dynamic> _reflectMatrix4ZList(List<dynamic> raw) {
+  if (raw.length != 16) return raw;
+  final copy = List<dynamic>.of(raw);
+  for (final index in const [2, 6, 8, 9, 11, 14]) {
+    final entry = copy[index];
+    if (entry is num) copy[index] = _negateNum(entry);
+  }
+  return copy;
+}
+
+void _reflectTaggedVec3Z(Map<dynamic, dynamic> props, String key) {
+  final entry = props[key];
+  if (entry is Map && entry['v3'] is List) {
+    props[key] = {'v3': _reflectVec3ZList(entry['v3'] as List)};
+  }
+}
+
+void _reflectTaggedQuatXY(Map<dynamic, dynamic> props, String key) {
+  final entry = props[key];
+  if (entry is Map && entry['q'] is List) {
+    props[key] = {'q': _reflectQuatXYList(entry['q'] as List)};
+  }
+}
+
+void _reflectTaggedMatrix4Z(Map<dynamic, dynamic> props, String key) {
+  final entry = props[key];
+  if (entry is Map && entry['m4'] is List) {
+    props[key] = {'m4': _reflectMatrix4ZList(entry['m4'] as List)};
+  }
+}
+
+// A revolute axis reflects as an axial vector, (-x, -y, z). The mirror
+// conjugates a rotation by angle t about axis a into one by t about
+// (-x, -y, z), so limits and motor velocity keep their values.
+List<dynamic> _reflectAxialZList(List<dynamic> raw) {
+  if (raw.length < 3 || raw[0] is! num || raw[1] is! num) return raw;
+  final copy = List<dynamic>.of(raw);
+  copy[0] = _negateNum(raw[0] as num);
+  copy[1] = _negateNum(raw[1] as num);
+  return copy;
+}
+
+// The generic joint degrees of freedom whose sign flips when its basis is
+// conjugated across Z. The basis keeps x and y but negates z, so motion along
+// z reverses, and so does rotation about x and y.
+const Set<String> _genericJointFlippedAxesV5 = {
+  'linearZ',
+  'angularX',
+  'angularY',
+};
+
+Object? _deepCopyJson(Object? value) => switch (value) {
+  Map() => {for (final e in value.entries) e.key: _deepCopyJson(e.value)},
+  List() => [for (final e in value) _deepCopyJson(e)],
+  _ => value,
+};
+
+// Rewrites a generic joint override that targets one field inside a flipped
+// degree of freedom (`axes.<axis>.lowerLimit` and deeper). A lone limit moves
+// to the opposite bound, negated; a motor target negates. Returns whether the
+// override was one of these.
+bool _migrateGenericJointOverrideV5ToV6(
+  Map<dynamic, dynamic> ov,
+  List<String> parts,
+) {
+  // parts: ['components', 'genericJoint', 'axes', axis, field, ...]
+  if (parts.length < 5 || parts[1] != 'genericJoint' || parts[2] != 'axes') {
+    return false;
+  }
+  if (!_genericJointFlippedAxesV5.contains(parts[3])) return false;
+  final value = ov['value'];
+  if (value is! Map) return false;
+  final field = parts[4];
+  if (parts.length == 5 && (field == 'lowerLimit' || field == 'upperLimit')) {
+    if (_taggedNum(value) == null) return false;
+    final other = field == 'lowerLimit' ? 'upperLimit' : 'lowerLimit';
+    ov['path'] = [...parts.sublist(0, 4), other].join('.');
+    ov['value'] = _negateTaggedNum(value);
+    return true;
+  }
+  if (field == 'motor') {
+    final copy = _deepCopyJson(value) as Map;
+    if (parts.length == 5 && copy['map'] is Map) {
+      final motor = copy['map'] as Map;
+      for (final key in const ['targetPosition', 'targetVelocity']) {
+        final entry = motor[key];
+        if (_taggedNum(entry) != null) {
+          motor[key] = _negateTaggedNum(entry as Map);
+        }
+      }
+      ov['value'] = copy;
+      return true;
+    }
+    if (parts.length == 6 &&
+        (parts[5] == 'targetPosition' || parts[5] == 'targetVelocity') &&
+        _taggedNum(value) != null) {
+      ov['value'] = _negateTaggedNum(value);
+      return true;
+    }
+  }
+  return false;
+}
+
+// The codec reads joint numbers tagged as doubles (`d`) or ints (`i`).
+num? _taggedNum(Object? entry) => switch (entry) {
+  {'d': final num value} => value,
+  {'i': final num value} => value,
+  _ => null,
+};
+
+// The negation of a tagged number, keeping its tag.
+Map<String, Object> _negateTaggedNum(Map<dynamic, dynamic> entry) =>
+    entry['i'] is num
+    ? {'i': _negateNum(entry['i'] as num)}
+    : {'d': _negateNum(entry['d'] as num)};
+
+// Negates one degree of freedom's config: the limits swap and negate, and the
+// motor's target position and velocity negate.
+void _negateJointAxisConfig(Object? configTagged) {
+  if (configTagged is! Map) return;
+  final config = configTagged['map'];
+  if (config is! Map) return;
+  if (config.containsKey('lowerLimit') || config.containsKey('upperLimit')) {
+    final lower = config['lowerLimit'];
+    final upper = config['upperLimit'];
+    // An absent bound decodes as 0.
+    config['lowerLimit'] = _taggedNum(upper) != null
+        ? _negateTaggedNum(upper as Map)
+        : {'d': 0.0};
+    config['upperLimit'] = _taggedNum(lower) != null
+        ? _negateTaggedNum(lower as Map)
+        : {'d': 0.0};
+  }
+  final motor = config['motor'];
+  if (motor is Map && motor['map'] is Map) {
+    final motorMap = motor['map'] as Map;
+    for (final key in const ['targetPosition', 'targetVelocity']) {
+      final entry = motorMap[key];
+      if (_taggedNum(entry) != null) {
+        motorMap[key] = _negateTaggedNum(entry as Map);
+      }
+    }
+  }
+}
+
+void _migrateGenericJointAxesV5ToV6(Object? axesTagged) {
+  if (axesTagged is! Map || axesTagged['map'] is! Map) return;
+  final axes = axesTagged['map'] as Map;
+  for (final name in _genericJointFlippedAxesV5) {
+    _negateJointAxisConfig(axes[name]);
+  }
+}
+
+void _migratePhysicsShapeV5ToV6(Object? shapeTagged) {
+  if (shapeTagged is! Map) return;
+  final shapeMap = shapeTagged['map'];
+  if (shapeMap is! Map) return;
+  final kindEntry = shapeMap['kind'];
+  if (kindEntry is Map) {
+    final kind = kindEntry['s'];
+    if (kind == 'convexHull' || kind == 'triMesh' || kind == 'heightField') {
+      shapeMap['legacyLeftHanded'] = {'b': true};
+      // Format 6 names a heightfield's footprint and height multiplier,
+      // which format 5 packed into one `scale` with the same values.
+      final scale = kind == 'heightField' ? shapeMap.remove('scale') : null;
+      if (scale is Map &&
+          scale['v3'] is List &&
+          (scale['v3'] as List).length == 3) {
+        final v = scale['v3'] as List;
+        shapeMap['size'] = {
+          'v2': [v[0], v[2]],
+        };
+        shapeMap['heightScale'] = {'d': v[1]};
+      }
+    } else if (kind == 'compound') {
+      final childrenEntry = shapeMap['children'];
+      if (childrenEntry is Map && childrenEntry['list'] is List) {
+        for (final child in childrenEntry['list'] as List) {
+          if (child is Map && child['map'] is Map) {
+            final childMap = child['map'] as Map;
+            _reflectTaggedMatrix4Z(childMap, 'localPose');
+            _migratePhysicsShapeV5ToV6(childMap['shape']);
+          }
+        }
+      }
+    }
+  }
+}
+
+const Set<String> _jointTypesV5 = {
+  'fixedJoint',
+  'sphericalJoint',
+  'revoluteJoint',
+  'prismaticJoint',
+  'genericJoint',
+};
+
+const Set<String> _emitterTypesV5 = {'particleEmitter', 'meshParticleEmitter'};
+
+/// The reflected form of a prefab override's tagged [value] at
+/// `components.<type>.<path...>`, or null when the property carries no Z
+/// component. Mirrors the property table in [_migrateComponentV5ToV6].
+// TODO(legacy-left-handed): an override inside a collider `shape` (deeper
+// than the whole shape, such as one compound child's pose) is left as
+// authored; migrate it by path like the joint limit overrides.
+Map<String, dynamic>? _reflectOverrideValueV5ToV6(
+  String type,
+  List<String> path,
+  Map<dynamic, dynamic> value,
+) {
+  if (path.isEmpty) return null;
+  final prop = path.first;
+  bool vec3() => path.length == 1 && value['v3'] is List;
+  bool quat() => path.length == 1 && value['q'] is List;
+  bool mat4() => path.length == 1 && value['m4'] is List;
+  Map<String, dynamic> v3() => {'v3': _reflectVec3ZList(value['v3'] as List)};
+  Map<String, dynamic> q() => {'q': _reflectQuatXYList(value['q'] as List)};
+  Map<String, dynamic> m4() => {
+    'm4': _reflectMatrix4ZList(value['m4'] as List),
+  };
+  if (type == 'directionalLight' && prop == 'localDirection' && vec3()) {
+    return v3();
+  }
+  if (type == 'spotLight' && prop == 'direction' && vec3()) return v3();
+  if (type == 'collider' && prop == 'localPose' && mat4()) return m4();
+  if (type == 'collider' &&
+      prop == 'shape' &&
+      path.length == 1 &&
+      value['map'] is Map) {
+    final copy = _deepCopyJson(value) as Map;
+    _migratePhysicsShapeV5ToV6(copy);
+    return copy.cast<String, dynamic>();
+  }
+  if (type == 'physicsWorld' && prop == 'gravity' && vec3()) return v3();
+  if (type == 'characterController' && prop == 'up' && vec3()) return v3();
+  if (_jointTypesV5.contains(type)) {
+    const anchors = {
+      'localAnchorA',
+      'localAnchorB',
+      'localAxisA',
+      'localAxisB',
+    };
+    if ((prop == 'localAxisA' || prop == 'localAxisB') &&
+        type == 'revoluteJoint' &&
+        vec3()) {
+      return {'v3': _reflectAxialZList(value['v3'] as List)};
+    }
+    if (anchors.contains(prop) && vec3()) return v3();
+    if ((prop == 'localBasisA' || prop == 'localBasisB') && quat()) return q();
+    if (type == 'genericJoint' && prop == 'axes') {
+      // Limit overrides deeper than one axis are rewritten in place by
+      // _migrateGenericJointOverrideV5ToV6.
+      final copy = _deepCopyJson(value) as Map;
+      if (path.length == 1) {
+        _migrateGenericJointAxesV5ToV6(copy);
+        return copy.cast<String, dynamic>();
+      }
+      if (path.length == 2 && _genericJointFlippedAxesV5.contains(path[1])) {
+        _negateJointAxisConfig(copy);
+        return copy.cast<String, dynamic>();
+      }
+    }
+  }
+  if (type == 'splat' && prop == 'crop') {
+    if (path.length == 1 && value['map'] is Map) {
+      final copy = _deepCopyJson(value) as Map;
+      _reflectTaggedMatrix4Z(copy['map'] as Map, 'box');
+      return copy.cast<String, dynamic>();
+    }
+    if (path.length == 2 && path[1] == 'box' && value['m4'] is List) {
+      return m4();
+    }
+  }
+  if (_emitterTypesV5.contains(type)) {
+    if (prop == 'gravity' && vec3()) return v3();
+    if (prop == 'shape' &&
+        path.length == 2 &&
+        path[1] == 'direction' &&
+        value['v3'] is List) {
+      return v3();
+    }
+    if (prop == 'modules' &&
+        path.length == 3 &&
+        (path[2] == 'acceleration' || path[2] == 'scroll') &&
+        value['v3'] is List) {
+      return v3();
+    }
+    // Whole containers: the shape, the module list, or one module.
+    final isContainer =
+        (prop == 'shape' && path.length == 1 && value['map'] is Map) ||
+        (prop == 'modules' && path.length == 1 && value['list'] is List) ||
+        (prop == 'modules' && path.length == 2 && value['map'] is Map);
+    if (isContainer) {
+      final copy = (_deepCopyJson(value) as Map).cast<String, dynamic>();
+      if (prop == 'shape') {
+        _migrateEmitterShapeV5ToV6(copy);
+      } else if (path.length == 1) {
+        _migrateEmitterModulesV5ToV6(copy);
+      } else {
+        _migrateEmitterModuleV5ToV6(copy);
+      }
+      return copy;
+    }
+  }
+  return null;
+}
+
+void _migrateEmitterShapeV5ToV6(Object? shapeTagged) {
+  if (shapeTagged is Map && shapeTagged['map'] is Map) {
+    _reflectTaggedVec3Z(shapeTagged['map'] as Map, 'direction');
+  }
+}
+
+void _migrateEmitterModuleV5ToV6(Object? moduleTagged) {
+  if (moduleTagged is Map && moduleTagged['map'] is Map) {
+    final module = moduleTagged['map'] as Map;
+    _reflectTaggedVec3Z(module, 'acceleration');
+    _reflectTaggedVec3Z(module, 'scroll');
+  }
+}
+
+void _migrateEmitterModulesV5ToV6(Object? modulesTagged) {
+  if (modulesTagged is Map && modulesTagged['list'] is List) {
+    for (final module in modulesTagged['list'] as List) {
+      _migrateEmitterModuleV5ToV6(module);
+    }
+  }
+}
+
+void _migrateComponentV5ToV6(Object? comp) {
+  if (comp is! Map) return;
+  final type = comp['type'];
+  var props = comp['properties'];
+  // A default revolute joint is written without properties, but its default
+  // axis still needs the reflection below.
+  if (props == null && type == 'revoluteJoint') {
+    props = comp['properties'] = <String, dynamic>{};
+  }
+  if (props is! Map) return;
+  switch (type) {
+    case 'directionalLight':
+      _reflectTaggedVec3Z(props, 'localDirection');
+    case 'spotLight':
+      _reflectTaggedVec3Z(props, 'direction');
+    case 'collider':
+      _reflectTaggedMatrix4Z(props, 'localPose');
+      _migratePhysicsShapeV5ToV6(props['shape']);
+    case 'physicsWorld':
+      _reflectTaggedVec3Z(props, 'gravity');
+    case 'characterController':
+      _reflectTaggedVec3Z(props, 'up');
+    case 'fixedJoint':
+    case 'sphericalJoint':
+    case 'revoluteJoint':
+    case 'prismaticJoint':
+    case 'genericJoint':
+      _reflectTaggedVec3Z(props, 'localAnchorA');
+      _reflectTaggedVec3Z(props, 'localAnchorB');
+      if (type == 'revoluteJoint') {
+        // An absent axis is the codec default (1, 0, 0), written out so it
+        // can take the reflection.
+        for (final key in const ['localAxisA', 'localAxisB']) {
+          final entry = props[key];
+          final raw = entry is Map && entry['v3'] is List
+              ? entry['v3'] as List
+              : const [1.0, 0.0, 0.0];
+          props[key] = {'v3': _reflectAxialZList(raw)};
+        }
+      } else {
+        _reflectTaggedVec3Z(props, 'localAxisA');
+        _reflectTaggedVec3Z(props, 'localAxisB');
+      }
+      _reflectTaggedQuatXY(props, 'localBasisA');
+      _reflectTaggedQuatXY(props, 'localBasisB');
+      if (type == 'genericJoint') {
+        _migrateGenericJointAxesV5ToV6(props['axes']);
+      }
+    case 'splat':
+      // The splat data is stored left-handed and reflects at load, so its
+      // crop box, which lives in the set's local space, reflects with it.
+      props['legacyLeftHanded'] = {'b': true};
+      final crop = props['crop'];
+      if (crop is Map && crop['map'] is Map) {
+        _reflectTaggedMatrix4Z(crop['map'] as Map, 'box');
+      }
+    case 'particleEmitter':
+    case 'meshParticleEmitter':
+      _reflectTaggedVec3Z(props, 'gravity');
+      _migrateEmitterShapeV5ToV6(props['shape']);
+      _migrateEmitterModulesV5ToV6(props['modules']);
+  }
+}
+
+Map<String, dynamic> _migrateV5ToV6(Map<String, dynamic> json) {
+  final resources = json['resources'];
+  if (resources is Map) {
+    for (final res in resources.values) {
+      if (res is! Map) continue;
+      final kind = res['kind'];
+      if (kind == 'geometry') {
+        // Procedural geometry is flagged too, so it rebuilds as the format 5
+        // builders shaped it.
+        if (res['vertices'] != null || res['procedural'] != null) {
+          res['legacyLeftHanded'] = true;
+        }
+        final bounds = res['bounds'];
+        if (bounds is Map) {
+          final min = bounds['min'];
+          final max = bounds['max'];
+          if (min is List &&
+              min.length >= 3 &&
+              max is List &&
+              max.length >= 3 &&
+              min[2] is num &&
+              max[2] is num) {
+            final newMin = List<dynamic>.of(min);
+            final newMax = List<dynamic>.of(max);
+            newMin[2] = _negateNum(max[2] as num);
+            newMax[2] = _negateNum(min[2] as num);
+            bounds['min'] = newMin;
+            bounds['max'] = newMax;
+          }
+        }
+      } else if (kind == 'environment') {
+        // The shaders apply the environment transform to every environment
+        // and skybox sample, so one mirror covers equirect images, the studio
+        // default, and procedural skies (whose sun directions therefore stay
+        // as authored).
+        res['environmentMirrorZ'] = true;
+      }
+    }
+  }
+
+  final nodes = json['nodes'];
+  if (nodes is Map) {
+    for (final node in nodes.values) {
+      if (node is! Map) continue;
+      final transform = node['transform'];
+      if (transform is Map) {
+        final trs = transform['trs'];
+        if (trs is Map) {
+          if (trs['t'] is List) {
+            trs['t'] = _reflectVec3ZList(trs['t'] as List);
+          }
+          if (trs['r'] is List) {
+            trs['r'] = _reflectQuatXYList(trs['r'] as List);
+          }
+        } else if (transform['matrix'] is List) {
+          transform['matrix'] = _reflectMatrix4ZList(
+            transform['matrix'] as List,
+          );
+        }
+      }
+      final components = node['components'];
+      if (components is List) {
+        for (final comp in components) {
+          _migrateComponentV5ToV6(comp);
+        }
+      }
+      final instance = node['instance'];
+      if (instance is Map) {
+        final overrides = instance['overrides'];
+        if (overrides is List) {
+          for (final ov in overrides) {
+            if (ov is! Map) continue;
+            final path = ov['path'];
+            final value = ov['value'];
+            if (value is! Map) continue;
+            if (path == 'transform.trs.t' && value['v3'] is List) {
+              ov['value'] = {'v3': _reflectVec3ZList(value['v3'] as List)};
+            } else if (path == 'transform.trs.r' && value['q'] is List) {
+              ov['value'] = {'q': _reflectQuatXYList(value['q'] as List)};
+            } else if (path == 'transform.matrix' && value['m4'] is List) {
+              ov['value'] = {'m4': _reflectMatrix4ZList(value['m4'] as List)};
+            } else if (path is String && path.startsWith('components.')) {
+              final parts = path.split('.');
+              if (_migrateGenericJointOverrideV5ToV6(ov, parts)) continue;
+              if (parts.length >= 3) {
+                final reflected = _reflectOverrideValueV5ToV6(
+                  parts[1],
+                  parts.sublist(2),
+                  value,
+                );
+                if (reflected != null) ov['value'] = reflected;
+              }
+            }
+          }
+        }
+        final addedComponents = instance['addedComponents'];
+        if (addedComponents is List) {
+          for (final comp in addedComponents) {
+            _migrateComponentV5ToV6(comp);
+          }
+        }
+        final memberComponents = instance['memberComponents'];
+        if (memberComponents is List) {
+          for (final mc in memberComponents) {
+            if (mc is Map) _migrateComponentV5ToV6(mc['component']);
+          }
+        }
+      }
+    }
+  }
+
+  final skins = json['skins'];
+  if (skins is Map) {
+    for (final skin in skins.values) {
+      if (skin is Map) {
+        skin['legacyLeftHanded'] = true;
+      }
+    }
+  }
+
+  final animations = json['animations'];
+  if (animations is Map) {
+    for (final anim in animations.values) {
+      if (anim is Map) {
+        anim['legacyLeftHanded'] = true;
+      }
+    }
+  }
+
+  final editor = json['editor'];
+  if (editor is Map) {
+    final camera = editor['camera'];
+    if (camera is Map) {
+      if (camera['target'] is List) {
+        camera['target'] = _reflectVec3ZList(camera['target'] as List);
+      }
+      // The orbit eye sits at target + (sin a, ., cos a) * r, so the
+      // reflected eye is azimuth pi - a (wrapped to [-pi, pi)). An absent
+      // azimuth decodes as 0, so it migrates too.
+      final authored = camera['azimuth'];
+      var azimuth = math.pi - (authored is num ? authored.toDouble() : 0.0);
+      azimuth -= 2 * math.pi * ((azimuth + math.pi) / (2 * math.pi)).floor();
+      camera['azimuth'] = azimuth;
+    }
+  }
+
+  return json;
+}
 
 Map<String, dynamic> _migrateV4ToV5(Map<String, dynamic> json) {
   final resources = json['resources'];
   if (resources is Map) {
     for (final res in resources.values) {
-      if (res is Map && res['kind'] == 'geometry' && res['indices'] != null) {
+      // Non-indexed geometry is flagged too, so the format 6 reflection's own
+      // winding reversal cancels against it.
+      if (res is Map && res['kind'] == 'geometry' && res['vertices'] != null) {
         res['legacyWinding'] = true;
       }
     }
@@ -336,6 +906,7 @@ Map<String, dynamic> _encodeLook({
   required double agxWhite,
   required double agxContrast,
   required double environmentRotationY,
+  required bool environmentMirrorZ,
   required int? radianceCubeSize,
   required SkyboxSpec? skybox,
   required SkyEnvironmentSpec? skyEnvironment,
@@ -367,6 +938,7 @@ Map<String, dynamic> _encodeLook({
   if (agxWhite != 16.29) 'agxWhite': agxWhite,
   if (agxContrast != 1.25) 'agxContrast': agxContrast,
   if (environmentRotationY != 0.0) 'environmentRotationY': environmentRotationY,
+  if (environmentMirrorZ) 'environmentMirrorZ': true,
   if (radianceCubeSize != null) 'radianceCubeSize': radianceCubeSize,
   if (overridesEffects) 'effects': _encodeEnvironmentEffects(effects),
   if (skybox != null)
@@ -734,6 +1306,7 @@ Object _encodeResource(ResourceSpec r, String Function(LocalId) idKey) {
       :final bounds,
       :final morphTargets,
       :final legacyWinding,
+      :final legacyLeftHanded,
     ):
       return {
         'kind': 'geometry',
@@ -760,6 +1333,7 @@ Object _encodeResource(ResourceSpec r, String Function(LocalId) idKey) {
             ...morphTargets.unknown,
           },
         if (legacyWinding) 'legacyWinding': true,
+        if (legacyLeftHanded) 'legacyLeftHanded': true,
         ...r.unknown,
       };
     case TextureResource(:final payload, :final asset, :final content):
@@ -820,6 +1394,7 @@ Object _encodeResource(ResourceSpec r, String Function(LocalId) idKey) {
           agxWhite: r.agxWhite,
           agxContrast: r.agxContrast,
           environmentRotationY: r.environmentRotationY,
+          environmentMirrorZ: r.environmentMirrorZ,
           radianceCubeSize: r.radianceCubeSize,
           skybox: r.skybox,
           skyEnvironment: r.skyEnvironment,
@@ -851,6 +1426,8 @@ Map<String, dynamic> _encodeNode(NodeSpec n, String Function(LocalId) idKey) {
     if (n.instance != null) 'instance': _encodeInstance(n.instance!, idKey),
     if (!n.visible) 'visible': false,
     if (n.shadowCastingMode != 'on') 'shadowCasting': n.shadowCastingMode,
+    if (!n.receivesShadows) 'receivesShadows': false,
+    if (n.renderOrder != 0) 'renderOrder': n.renderOrder,
     ...n.unknown,
   };
 }
@@ -933,6 +1510,7 @@ Map<String, dynamic> _encodeSkin(SkinSpec s, String Function(LocalId) idKey) =>
       'joints': [for (final j in s.joints) idKey(j)],
       'inverseBindMatrices': idKey(s.inverseBindMatrices),
       if (s.skeleton != null) 'skeleton': idKey(s.skeleton!),
+      if (s.legacyLeftHanded) 'legacyLeftHanded': true,
       ...s.unknown,
     };
 
@@ -949,6 +1527,10 @@ Map<String, dynamic> _encodeAnimation(
         'property': ch.property.name,
         'timeline': idKey(ch.timeline),
         'keyframes': idKey(ch.keyframes),
+        if (ch.interpolation != AnimationInterpolation.linear)
+          'interpolation': ch.interpolation.name,
+        if (ch.inTangents != null) 'inTangents': idKey(ch.inTangents!),
+        if (ch.outTangents != null) 'outTangents': idKey(ch.outTangents!),
         ...ch.unknown,
       },
   ],
@@ -961,10 +1543,14 @@ Map<String, dynamic> _encodeAnimation(
           'path': ch.path,
           'timeline': idKey(ch.timeline),
           'keyframes': idKey(ch.keyframes),
-          if (ch.step) 'step': true,
+          if (ch.interpolation != AnimationInterpolation.linear)
+            'interpolation': ch.interpolation.name,
+          if (ch.inTangents != null) 'inTangents': idKey(ch.inTangents!),
+          if (ch.outTangents != null) 'outTangents': idKey(ch.outTangents!),
           ...ch.unknown,
         },
     ],
+  if (a.legacyLeftHanded) 'legacyLeftHanded': true,
   ...a.unknown,
 };
 
@@ -1178,6 +1764,8 @@ const Set<String> _nodeKeys = {
   'instance',
   'visible',
   'shadowCasting',
+  'receivesShadows',
+  'renderOrder',
 };
 
 NodeSpec _decodeNode(LocalId id, Map<String, dynamic> json) => NodeSpec(
@@ -1200,6 +1788,8 @@ NodeSpec _decodeNode(LocalId id, Map<String, dynamic> json) => NodeSpec(
       : null,
   visible: json['visible'] as bool? ?? true,
   shadowCastingMode: json['shadowCasting'] as String? ?? 'on',
+  receivesShadows: json['receivesShadows'] as bool? ?? true,
+  renderOrder: (json['renderOrder'] as num? ?? 0).toDouble(),
 );
 
 TransformSpec _decodeTransform(Map<String, dynamic> json) {
@@ -1630,6 +2220,7 @@ const Set<String> _geometryKeys = {
   'topology',
   'morphTargets',
   'legacyWinding',
+  'legacyLeftHanded',
 };
 
 const Set<String> _textureKeys = {'kind', 'payload', 'ref', 'content'};
@@ -1656,6 +2247,7 @@ const Set<String> _environmentKeys = {
   'agxWhite',
   'agxContrast',
   'environmentRotationY',
+  'environmentMirrorZ',
   'radianceCubeSize',
   'skybox',
   'skyEnvironment',
@@ -1683,6 +2275,7 @@ ResourceSpec _decodeResource(LocalId id, Map<String, dynamic> json) {
         topology: json['topology'] as String? ?? 'triangle',
         morphTargets: _decodeMorphTargets(json['morphTargets']),
         legacyWinding: json['legacyWinding'] == true,
+        legacyLeftHanded: json['legacyLeftHanded'] == true,
         unknown: _rest(json, _geometryKeys),
       );
     case 'texture':
@@ -1726,6 +2319,7 @@ ResourceSpec _decodeResource(LocalId id, Map<String, dynamic> json) {
         agxWhite: _d(json['agxWhite'] ?? 16.29),
         agxContrast: _d(json['agxContrast'] ?? 1.25),
         environmentRotationY: _d(json['environmentRotationY'] ?? 0.0),
+        environmentMirrorZ: json['environmentMirrorZ'] == true,
         radianceCubeSize: (json['radianceCubeSize'] as num?)?.toInt(),
         skybox: _decodeSkybox(json['skybox']),
         skyEnvironment: _decodeSkyEnvironment(json['skyEnvironment']),
@@ -1884,7 +2478,12 @@ MorphTargetsSpec? _decodeMorphTargets(Object? json) {
 
 SkinSpec _decodeSkin(LocalId id, Map<String, dynamic> json) => SkinSpec(
   id,
-  unknown: _rest(json, const {'joints', 'inverseBindMatrices', 'skeleton'}),
+  unknown: _rest(json, const {
+    'joints',
+    'inverseBindMatrices',
+    'skeleton',
+    'legacyLeftHanded',
+  }),
   joints: [
     for (final j in (json['joints'] as List? ?? const []))
       LocalId.parse(j as String),
@@ -1893,6 +2492,7 @@ SkinSpec _decodeSkin(LocalId id, Map<String, dynamic> json) => SkinSpec(
   skeleton: json['skeleton'] != null
       ? LocalId.parse(json['skeleton'] as String)
       : null,
+  legacyLeftHanded: json['legacyLeftHanded'] == true,
 );
 
 AnimationSpec _decodeAnimation(LocalId id, Map<String, dynamic> json) =>
@@ -1907,7 +2507,13 @@ AnimationSpec _decodeAnimation(LocalId id, Map<String, dynamic> json) =>
         for (final ch in (json['pathChannels'] as List? ?? const []))
           _decodePathChannel(Map<String, dynamic>.from(ch as Map)),
       ],
-      unknown: _rest(json, const {'name', 'channels', 'pathChannels'}),
+      legacyLeftHanded: json['legacyLeftHanded'] == true,
+      unknown: _rest(json, const {
+        'name',
+        'channels',
+        'pathChannels',
+        'legacyLeftHanded',
+      }),
     );
 
 AnimationChannelSpec _decodeChannel(Map<String, dynamic> json) =>
@@ -1917,12 +2523,18 @@ AnimationChannelSpec _decodeChannel(Map<String, dynamic> json) =>
       property: AnimationProperty.values.byName(json['property'] as String),
       timeline: LocalId.parse(json['timeline'] as String),
       keyframes: LocalId.parse(json['keyframes'] as String),
+      interpolation: _decodeInterpolation(json['interpolation']),
+      inTangents: _decodeOptionalId(json['inTangents']),
+      outTangents: _decodeOptionalId(json['outTangents']),
       unknown: _rest(json, const {
         'target',
         'targetName',
         'property',
         'timeline',
         'keyframes',
+        'interpolation',
+        'inTangents',
+        'outTangents',
       }),
     );
 
@@ -1933,16 +2545,32 @@ AnimationPathChannelSpec _decodePathChannel(Map<String, dynamic> json) =>
       path: json['path'] as String,
       timeline: LocalId.parse(json['timeline'] as String),
       keyframes: LocalId.parse(json['keyframes'] as String),
-      step: json['step'] as bool? ?? false,
+      // Documents written before interpolation marked a held channel `step`.
+      interpolation: _decodeInterpolation(
+        json['interpolation'] ?? (json['step'] == true ? 'step' : null),
+      ),
+      inTangents: _decodeOptionalId(json['inTangents']),
+      outTangents: _decodeOptionalId(json['outTangents']),
       unknown: _rest(json, const {
         'target',
         'targetName',
         'path',
         'timeline',
         'keyframes',
+        'interpolation',
+        'inTangents',
+        'outTangents',
         'step',
       }),
     );
+
+LocalId? _decodeOptionalId(Object? key) =>
+    key == null ? null : LocalId.parse(key as String);
+
+// A channel's interpolation, linear when the document leaves it out.
+AnimationInterpolation _decodeInterpolation(Object? name) => name == null
+    ? AnimationInterpolation.linear
+    : AnimationInterpolation.values.byName(name as String);
 
 PayloadSpec _decodePayload(LocalId id, Map<String, dynamic> json) =>
     PayloadSpec(

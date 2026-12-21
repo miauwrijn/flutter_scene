@@ -9,8 +9,8 @@ library;
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:flutter_scene/src/generated_assets/wgsl_sidecar.dart';
-import 'package:flutter_scene/src/gpu/web/shader_bundle_generated.dart' as fb;
+import 'package:scene3d/src/generated_assets/wgsl_sidecar.dart';
+import 'package:scene_core/src/gpu/web/shader_bundle_generated.dart' as fb;
 import 'package:flutter_test/flutter_test.dart';
 
 Uint8List _bundle({bool withVulkan = true}) {
@@ -121,6 +121,124 @@ void main() {
     expect(lit['inputs'], <Object?>[]);
   });
 
+  test('records a compute shader\'s storage buffers and workgroup', () async {
+    const wgsl = '''
+@group(0u) @binding(2u) var<uniform> v : Params;
+@group(0u) @binding(1u) var<storage, read_write> v_1 : Output;
+@group(0u) @binding(0u) var<storage, read> v_2 : Input;
+
+@compute @workgroup_size(4u, 1u, 1u)
+fn main() {}
+''';
+    fb.BackendShaderObjectBuilder compute() => fb.BackendShaderObjectBuilder(
+      stage: fb.ShaderStage.kCompute,
+      entrypoint: 'main',
+      uniformStructs: [
+        fb.ShaderUniformStructObjectBuilder(
+          name: 'Params',
+          $set: 0,
+          binding: 2,
+          sizeInBytes: 8,
+          fields: const [],
+        ),
+      ],
+      storageBuffers: [
+        fb.ShaderStorageBufferObjectBuilder(
+          name: 'Input',
+          binding: 0,
+          access: fb.ShaderResourceAccess.kReadOnly,
+          sizeInBytes: 0,
+          runtimeArrayStride: 4,
+        ),
+        fb.ShaderStorageBufferObjectBuilder(
+          name: 'Output',
+          binding: 1,
+          access: fb.ShaderResourceAccess.kWriteOnly,
+          sizeInBytes: 16,
+          runtimeArrayStride: 0,
+        ),
+      ],
+      workgroupSize: fb.WorkgroupSizeObjectBuilder(x: 4, y: 1, z: 1),
+      shader: const [3, 2, 35, 7],
+    );
+    final bundle = fb.ShaderBundleObjectBuilder(
+      shaders: [fb.ShaderObjectBuilder(name: 'Scale', vulkan: compute())],
+      formatVersion: 3,
+    ).toBytes();
+    final json = await buildWgslSidecar(
+      bundle,
+      _FakeTranslator(wgsl),
+      shippedBundleHash: 'abc',
+    );
+    final scale = ((jsonDecode(json) as Map)['shaders'] as Map)['Scale'] as Map;
+    expect(scale['stage'], 'compute');
+    expect(scale['workgroupSize'], [4, 1, 1]);
+    expect(scale['storageBuffers'], [
+      {
+        'name': 'Input',
+        'group': 0,
+        'binding': 0,
+        'size': 0,
+        'stride': 4,
+        'access': 'read',
+      },
+      {
+        'name': 'Output',
+        'group': 0,
+        'binding': 1,
+        'size': 16,
+        'stride': 0,
+        'access': 'read_write',
+      },
+    ]);
+  });
+
+  test('records storage buffers declared by render-stage shaders', () async {
+    const wgsl = '''
+@group(0u) @binding(5u) var<storage, read> v : Particles;
+
+@vertex
+fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }
+''';
+    final vertex = fb.BackendShaderObjectBuilder(
+      stage: fb.ShaderStage.kVertex,
+      entrypoint: 'main',
+      storageBuffers: [
+        fb.ShaderStorageBufferObjectBuilder(
+          name: 'Particles',
+          binding: 5,
+          access: fb.ShaderResourceAccess.kReadOnly,
+          sizeInBytes: 0,
+          runtimeArrayStride: 16,
+        ),
+      ],
+      shader: const [3, 2, 35, 7],
+    );
+    final bundle = fb.ShaderBundleObjectBuilder(
+      shaders: [fb.ShaderObjectBuilder(name: 'DustVertex', vulkan: vertex)],
+      formatVersion: 3,
+    ).toBytes();
+    final json = await buildWgslSidecar(
+      bundle,
+      _FakeTranslator(wgsl),
+      shippedBundleHash: 'abc',
+    );
+    final dust =
+        ((jsonDecode(json) as Map)['shaders'] as Map)['DustVertex'] as Map;
+    expect(dust['stage'], 'vertex');
+    expect(dust.containsKey('workgroupSize'), isFalse);
+    expect(dust['storageBuffers'], [
+      {
+        'name': 'Particles',
+        'group': 0,
+        'binding': 5,
+        'size': 0,
+        'stride': 16,
+        'access': 'read',
+      },
+    ]);
+  });
+
   test('fails naming the shader when Tint moves a binding', () async {
     final moved = _goodWgsl.replaceFirst('194u', '67u');
     expect(
@@ -184,6 +302,80 @@ void main() {
       ),
       throwsA(isA<WgslSidecarException>()),
     );
+  });
+
+  group('a bundle older than storage reflection', () {
+    // A compute shader using a storage buffer, as impellerc reflects it before
+    // and after format 3. [trimmed] keeps only the GLES entry, as a web build
+    // ships it.
+    Uint8List computeBundle(int format, {bool trimmed = false}) {
+      fb.BackendShaderObjectBuilder compute() => fb.BackendShaderObjectBuilder(
+        stage: fb.ShaderStage.kCompute,
+        entrypoint: 'main',
+        storageBuffers: format < 3
+            ? null
+            : [
+                fb.ShaderStorageBufferObjectBuilder(
+                  name: 'Output',
+                  binding: 0,
+                  access: fb.ShaderResourceAccess.kWriteOnly,
+                  sizeInBytes: 0,
+                  runtimeArrayStride: 4,
+                ),
+              ],
+        shader: const [3, 2, 35, 7],
+      );
+      return fb.ShaderBundleObjectBuilder(
+        shaders: [
+          fb.ShaderObjectBuilder(
+            name: 'Fill',
+            openglEs: compute(),
+            vulkan: trimmed ? null : compute(),
+          ),
+        ],
+        formatVersion: format,
+      ).toBytes();
+    }
+
+    test('has compute shaders it cannot describe', () {
+      expect(bundleComputeUnreflected(computeBundle(2)), isTrue);
+      expect(bundleComputeUnreflected(computeBundle(2, trimmed: true)), isTrue);
+      expect(bundleComputeUnreflected(computeBundle(3)), isFalse);
+      expect(
+        bundleComputeUnreflected(_bundle()),
+        isFalse,
+        reason: 'a bundle without compute shaders needs no storage reflection',
+      );
+    });
+
+    test('still fails a sidecar built from it', () async {
+      const wgsl = '''
+@group(0u) @binding(0u) var<storage, read_write> v : Output;
+
+@compute @workgroup_size(4u, 1u, 1u)
+fn main() {}
+''';
+      expect(
+        buildWgslSidecar(
+          computeBundle(2),
+          _FakeTranslator(wgsl),
+          shippedBundleHash: 'abc',
+        ),
+        throwsA(
+          isA<WgslSidecarException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('Fill'), contains('not reflected')),
+          ),
+        ),
+      );
+      final json = await buildWgslSidecar(
+        computeBundle(3),
+        _FakeTranslator(wgsl),
+        shippedBundleHash: 'abc',
+      );
+      expect(((jsonDecode(json) as Map)['shaders'] as Map).keys, ['Fill']);
+    });
   });
 
   test('the sidecar sits next to its bundle', () {

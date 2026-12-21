@@ -1,3 +1,8 @@
+## 0.2.0
+
+* Convert vectors into FMOD's left-handed space and take event forward from local `-Z`, for the right-handed engine world.
+* Requires flutter_scene 0.25.0, whose right-handed world this conversion assumes.
+
 ## 0.1.3
 
 * Widen the `flutter_scene` constraint to `^0.24.0`.

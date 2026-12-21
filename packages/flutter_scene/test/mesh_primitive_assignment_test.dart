@@ -1,6 +1,6 @@
 import 'package:flutter_scene/scene.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/render/render_scene.dart' show RenderScene;
+import 'package:scene3d/src/render/render_scene.dart' show RenderScene;
 import 'package:test/test.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -23,6 +23,9 @@ class _FakeMaterial implements Material {
 class _FakeGeometry implements Geometry {
   @override
   int get localBoundsVersion => 0;
+
+  @override
+  VertexSpace get vertexSpace => VertexSpace.model;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => null;

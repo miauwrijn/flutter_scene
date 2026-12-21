@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:flutter_scene/src/texture/mipmap.dart';
+import 'package:scene3d/src/texture/mipmap.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// `_downsample` is hand-optimized (the content switch hoisted out of the
@@ -103,7 +103,7 @@ Uint8List _reference(
           dst[o] = _encodeUnit(nx);
           dst[o + 1] = _encodeUnit(ny);
           dst[o + 2] = _encodeUnit(nz);
-          dst[o + 3] = 255;
+          dst[o + 3] = _average(src, taps, 3);
       }
     }
   }

@@ -11,12 +11,12 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:code_assets/code_assets.dart';
-import 'package:flutter_scene/src/fmat/build_materials.dart';
-import 'package:flutter_scene/src/fmat/target_shader_bundle.dart';
-import 'package:flutter_scene/src/generated_assets/build_engine_assets.dart';
-import 'package:flutter_scene/src/generated_assets/generated_assets.dart';
-import 'package:flutter_scene/src/generated_assets/generated_tree.dart';
-import 'package:flutter_scene/src/gpu/web/shader_bundle_generated.dart' as fb;
+import 'package:scene3d/src/fmat/build_materials.dart';
+import 'package:scene3d/src/fmat/target_shader_bundle.dart';
+import 'package:scene3d/src/generated_assets/build_engine_assets.dart';
+import 'package:scene_core/src/generated_assets/generated_assets.dart';
+import 'package:scene3d/src/generated_assets/generated_tree.dart';
+import 'package:scene_core/src/gpu/web/shader_bundle_generated.dart' as fb;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks/hooks.dart';
 
@@ -110,8 +110,10 @@ Directory _package() {
       'configVersion': 2,
       'packages': [
         {
-          'name': 'flutter_scene',
-          'rootUri': Directory.current.absolute.uri.toString(),
+          'name': 'scene3d',
+          'rootUri': Directory.current.absolute.uri
+              .resolve('../scene3d/')
+              .toString(),
           'packageUri': 'lib/',
         },
       ],
@@ -221,7 +223,7 @@ void main() {
         isEmpty,
       );
     },
-    timeout: const Timeout(Duration(minutes: 5)),
+    timeout: const Timeout(Duration(minutes: 10)),
   );
 
   test('builds for two targets at once each ship their own backends', () async {

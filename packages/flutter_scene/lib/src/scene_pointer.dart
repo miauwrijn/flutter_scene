@@ -1,10 +1,11 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show Offset, Size;
-import 'package:flutter_scene/src/camera.dart';
+import 'package:flutter_scene/src/flutter/geometry_conversions.dart';
+import 'package:scene3d/src/camera.dart';
 import 'package:flutter_scene/src/components/widget_component.dart';
-import 'package:flutter_scene/src/node.dart';
-import 'package:flutter_scene/src/raycast.dart';
-import 'package:flutter_scene/src/scene.dart';
+import 'package:scene3d/src/node.dart';
+import 'package:scene3d/src/raycast.dart';
+import 'package:scene3d/src/scene.dart';
 import 'package:vector_math/vector_math.dart' show Ray;
 
 /// A programmatic pointer into a scene: a crosshair, a gamepad-driven
@@ -100,7 +101,9 @@ class ScenePointer {
     Offset screenPosition, {
     required Camera camera,
     required Size viewSize,
-  }) => pointAlong(camera.screenPointToRay(screenPosition, viewSize));
+  }) => pointAlong(
+    camera.screenPointToRay(screenPosition.toVector2(), viewSize.toSize2D()),
+  );
 
   /// Points along [ray] (world space; direction need not be normalized).
   void pointAlong(Ray ray) {

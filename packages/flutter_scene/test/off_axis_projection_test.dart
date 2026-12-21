@@ -3,10 +3,13 @@ import 'dart:ui' as ui;
 
 import 'package:flutter_scene/scene.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/camera.dart'
+import 'package:scene3d/src/camera.dart'
     show buildRasterProjectionMatrix, lookAtViewMatrix;
 // ignore: implementation_imports
-import 'package:flutter_scene/src/render/projection_params.dart';
+import 'package:scene3d/src/render/projection_params.dart';
+// ignore: implementation_imports
+import 'package:scene3d/src/render/viewport_camera.dart'
+    show finiteViewTransformOf;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -89,22 +92,34 @@ void main() {
       final ahead = camera.forward * 10.0;
       final right = camera.right;
       final up = camera.up;
-      final uvRight = camera.projectToScreenUv(ahead + right * 12.0, size)!;
-      final uvLeft = camera.projectToScreenUv(ahead - right * 4.0, size)!;
-      final uvTop = camera.projectToScreenUv(ahead + up * 3.0, size)!;
-      final uvBottom = camera.projectToScreenUv(ahead - up * 9.0, size)!;
+      final uvRight = camera.projectToScreenUv(
+        ahead + right * 12.0,
+        size.toSize2D(),
+      )!;
+      final uvLeft = camera.projectToScreenUv(
+        ahead - right * 4.0,
+        size.toSize2D(),
+      )!;
+      final uvTop = camera.projectToScreenUv(
+        ahead + up * 3.0,
+        size.toSize2D(),
+      )!;
+      final uvBottom = camera.projectToScreenUv(
+        ahead - up * 9.0,
+        size.toSize2D(),
+      )!;
       expect(uvRight.x, closeTo(1.0, 1e-6));
       expect(uvLeft.x, closeTo(0.0, 1e-6));
       expect(uvTop.y, closeTo(0.0, 1e-6));
       expect(uvBottom.y, closeTo(1.0, 1e-6));
       // The axis itself is a quarter of the way across and three quarters
       // down, not the centre.
-      final axis = camera.projectToScreenUv(ahead, size)!;
+      final axis = camera.projectToScreenUv(ahead, size.toSize2D())!;
       expect(axis.x, closeTo(0.4 / 1.6, 1e-6));
       expect(axis.y, closeTo(1.0 - 0.9 / 1.2, 1e-6));
       // Unprojecting the top-right screen corner returns a ray along the
       // frustum's top-right edge.
-      final ray = camera.screenPointToRay(const ui.Offset(200, 0), size);
+      final ray = camera.screenPointToRay(Vector2(200, 0), size.toSize2D());
       final dir = ray.direction.normalized();
       final depth = dir.dot(camera.forward);
       expect(dir.dot(right) / depth, closeTo(1.2, 1e-6));
@@ -195,7 +210,7 @@ void main() {
       const size = ui.Size(100, 100);
       final fitted = buildRasterProjectionMatrix(
         projection,
-        size,
+        size.toSize2D(),
         reversed: false,
         near: 2.0,
       )!;
@@ -204,7 +219,7 @@ void main() {
       expect(atFitted.z / atFitted.w, closeTo(0.0, 1e-6));
       final reversed = buildRasterProjectionMatrix(
         projection,
-        size,
+        size.toSize2D(),
         reversed: true,
       )!;
       final atNear = reversed.transform(Vector4(0, 0, 0.1, 1));
@@ -222,7 +237,7 @@ void main() {
         near: 0.1,
         far: 100,
       );
-      final params = ProjectionParams.of(projection, const ui.Size(1, 1));
+      final params = ProjectionParams.of(projection, const Size2D(1, 1));
       final fromMatrix = ProjectionParams.fromMatrix(
         projection.getProjectionMatrix(1.0),
       );
@@ -233,6 +248,101 @@ void main() {
       expect(params.offsetY, closeTo(fromMatrix.offsetY, 1e-6));
       expect(params.near, 0.1);
       expect(params.far, 100);
+    });
+  });
+
+  group('OffAxisProjection.fromIntrinsics', () {
+    // An off-center lens on a 640x480 image.
+    const fx = 500.0, fy = 500.0, cx = 300.0, cy = 260.0;
+    const imageWidth = 640.0, imageHeight = 480.0;
+
+    OffAxisProjection lens({ProjectionFit fit = ProjectionFit.cover}) =>
+        OffAxisProjection.fromIntrinsics(
+          fx: fx,
+          fy: fy,
+          cx: cx,
+          cy: cy,
+          imageWidth: imageWidth,
+          imageHeight: imageHeight,
+          fit: fit,
+        );
+
+    // Where a world point lands in a view showing the image under [fit].
+    void expectAligned(ProjectionFit fit, Size2D view) {
+      // 2 units ahead, right of and above the view axis.
+      const x = 0.3, y = 0.2, depth = 2.0;
+      final u = cx + fx * x / depth;
+      final v = cy - fy * y / depth;
+      var scaleX = view.width / imageWidth;
+      var scaleY = view.height / imageHeight;
+      if (fit == ProjectionFit.cover) {
+        scaleX = scaleY = math.max(scaleX, scaleY);
+      } else if (fit == ProjectionFit.contain) {
+        scaleX = scaleY = math.min(scaleX, scaleY);
+      }
+      final expected = Vector2(
+        (view.width - imageWidth * scaleX) / 2 + u * scaleX,
+        (view.height - imageHeight * scaleY) / 2 + v * scaleY,
+      );
+      final screen = _FixedCamera(
+        lens(fit: fit),
+      ).worldToScreen(Vector3(x, y, -depth), view)!;
+      expect(screen.x, closeTo(expected.x, 1e-3), reason: '$fit $view');
+      expect(screen.y, closeTo(expected.y, 1e-3), reason: '$fit $view');
+    }
+
+    test('lines up with the image under every fit', () {
+      for (final view in const [
+        Size2D(640, 480),
+        Size2D(400, 800),
+        Size2D(1600, 600),
+      ]) {
+        for (final fit in ProjectionFit.values) {
+          expectAligned(fit, view);
+        }
+      }
+    });
+
+    test('every reader of the frustum applies the fit', () {
+      const view = Size2D(400, 800);
+      final projection = lens()..far = double.infinity;
+      final standard = projection.getProjectionMatrixForViewport(view);
+
+      final raster = buildRasterProjectionMatrix(
+        projection,
+        view,
+        reversed: false,
+      )!;
+      expect(raster, _closeToMatrix(standard));
+
+      final params = ProjectionParams.of(projection, view);
+      final fromMatrix = ProjectionParams.fromMatrix(standard);
+      expect(params.scaleX, closeTo(fromMatrix.scaleX, 1e-6));
+      expect(params.scaleY, closeTo(fromMatrix.scaleY, 1e-6));
+      expect(params.offsetX, closeTo(fromMatrix.offsetX, 1e-6));
+      expect(params.offsetY, closeTo(fromMatrix.offsetY, 1e-6));
+
+      // The finite stand-in for an infinite far plane keeps the same x and y.
+      final camera = _FixedCamera(projection);
+      final finite = finiteViewTransformOf(camera, view, 100);
+      final full = camera.getViewTransform(view);
+      for (final index in [0, 4, 8, 12, 1, 5, 9, 13]) {
+        expect(finite.storage[index], closeTo(full.storage[index], 1e-6));
+      }
+    });
+
+    test('rejects an uncalibrated lens', () {
+      expect(
+        () => OffAxisProjection.fromIntrinsics(
+          fx: 0,
+          fy: 0,
+          cx: 0,
+          cy: 0,
+          imageWidth: 640,
+          imageHeight: 480,
+        ),
+        throwsArgumentError,
+      );
     });
   });
 }

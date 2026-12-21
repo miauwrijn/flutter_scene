@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
-import 'package:flutter_scene/src/memory_pressure.dart';
-import 'package:flutter_scene/src/render/render_graph.dart';
-import 'package:flutter_scene/src/surface.dart';
+import 'package:scene_core/src/base/assets.dart';
+import 'package:scene_core/src/base/host.dart';
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
+import 'package:scene3d/src/memory_pressure.dart';
+import 'package:scene3d/src/render/render_graph.dart';
+import 'package:scene3d/src/surface.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// The byte accounting itself needs real GPU textures, so it lives in
@@ -73,16 +75,36 @@ void main() {
   });
 
   group('memory pressure', () {
-    test('an observer is registered', () {
+    test('a listener is registered with the host', () {
       listenForMemoryPressure();
-      expect(memoryPressureObserver, isNotNull);
+      expect(isListeningForMemoryPressure, isTrue);
     });
 
-    test('registering twice keeps the same observer', () {
+    test('registering twice is harmless', () {
       listenForMemoryPressure();
-      final first = memoryPressureObserver;
       listenForMemoryPressure();
-      expect(memoryPressureObserver, same(first));
+      expect(isListeningForMemoryPressure, isTrue);
+    });
+
+    test('a host that cannot register yet is asked again', () {
+      final previousHost = sceneHost;
+      final wasListening = isListeningForMemoryPressure;
+      addTearDown(() {
+        installSceneHost(previousHost);
+        isListeningForMemoryPressure = wasListening;
+      });
+      final host = _LateHost();
+      installSceneHost(host);
+      isListeningForMemoryPressure = false;
+
+      listenForMemoryPressure();
+      expect(isListeningForMemoryPressure, isFalse);
+
+      host.ready = true;
+      listenForMemoryPressure();
+      listenForMemoryPressure();
+      expect(isListeningForMemoryPressure, isTrue);
+      expect(host.registrations, 1);
     });
 
     test('the platform notification reaches the observer', () async {
@@ -92,6 +114,29 @@ void main() {
       await expectLater(_sendMemoryPressure(), completes);
     });
   });
+}
+
+/// Refuses the listener until [ready], like a Flutter host before its binding.
+class _LateHost extends SceneHost {
+  bool ready = false;
+  int registrations = 0;
+
+  @override
+  AssetSource get assets => throw UnimplementedError();
+
+  @override
+  Future<Object> decodeImage(
+    Uint8List encoded, {
+    int? maxWidth,
+    int? maxSize,
+  }) => throw UnimplementedError();
+
+  @override
+  bool addMemoryPressureListener(void Function() listener) {
+    if (!ready) return false;
+    registrations++;
+    return true;
+  }
 }
 
 class _NullObserver implements RenderGraphObserver {

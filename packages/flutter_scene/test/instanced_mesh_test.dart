@@ -1,8 +1,8 @@
 // InstancedMesh API tests. Uses stub Geometry and Material so the tests
 // run without a Flutter GPU context.
 
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
-import 'package:flutter_scene/src/render/render_scene.dart';
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
+import 'package:scene3d/src/render/render_scene.dart';
 import 'package:flutter_scene/scene.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
@@ -101,6 +101,39 @@ void main() {
       final mesh = _instancedMesh()..addInstance(Matrix4.identity());
       mesh.setInstanceColor(0, Vector4(0.1, 0.2, 0.3, 1));
       expect(mesh.colors[0], Vector4(0.1, 0.2, 0.3, 1));
+    });
+
+    test('reads back copies of an instance transform and color', () {
+      final placed = Matrix4.translation(Vector3(1, 2, 3));
+      final mesh = _instancedMesh()
+        ..addInstance(placed, color: Vector4(0.2, 0.4, 0.6, 0.8));
+      expect(mesh.instanceTransformAt(0), placed);
+      expect(mesh.instanceColorAt(0), Vector4(0.2, 0.4, 0.6, 0.8));
+
+      mesh.instanceTransformAt(0).setIdentity();
+      mesh.instanceColorAt(0).setZero();
+      expect(mesh.instances[0], placed);
+      expect(mesh.colors[0], Vector4(0.2, 0.4, 0.6, 0.8));
+    });
+
+    test('reading an instance does not dirty the mesh', () {
+      final mesh = _instancedMesh()..addInstance(Matrix4.identity());
+      final revision = mesh.revision;
+      mesh.instanceTransformAt(0);
+      mesh.instanceColorAt(0);
+      expect(mesh.revision, revision);
+    });
+
+    test('reads an instance into a caller target', () {
+      final placed = Matrix4.translation(Vector3(1, 2, 3));
+      final mesh = _instancedMesh()
+        ..addInstance(placed, color: Vector4(0.2, 0.4, 0.6, 0.8));
+      final transform = Matrix4.identity();
+      final color = Vector4.zero();
+      expect(mesh.instanceTransformAt(0, transform), same(transform));
+      expect(mesh.instanceColorAt(0, color), same(color));
+      expect(transform, placed);
+      expect(color, Vector4(0.2, 0.4, 0.6, 0.8));
     });
 
     test('setInstanceTransform replaces an instance transform', () {

@@ -2,7 +2,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:vector_math/vector_math.dart' as vm;
 
 const String _vertSource = '''
@@ -125,7 +125,7 @@ class _TriangleTabState extends State<TriangleTab> {
       pass.clearBindings();
       cmd.submit();
 
-      final image = await gpu.presentTextureAsImage(colorTex);
+      final image = await gpu.presentTextureAsImage(colorTex) as ui.Image;
 
       if (!mounted) {
         image.dispose();

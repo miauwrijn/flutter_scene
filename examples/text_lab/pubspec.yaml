@@ -1,0 +1,31 @@
+name: text_lab
+description: "Dev lab for flutter_scene's text lanes, checked against an exact-area reference (dev-only, not published)."
+publish_to: 'none'
+
+version: 1.0.0+1
+
+resolution: workspace
+
+environment:
+  sdk: ^3.10.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_scene: ^0.25.0
+  hooks: ^2.0.0
+  scene_text: ^0.1.0
+  vector_math: ^2.1.4
+
+dev_dependencies:
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    # Everything hook/build.dart generates (the extruded text's material),
+    # loaded by source path.
+    - flutter_scene_generated/
+    - path: flutter_scene_generated/metal_desktop/
+      platforms:
+        - macos

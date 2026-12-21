@@ -19,6 +19,12 @@ void main(List<String> args) {
         'assets/noise_parity.fmat',
         'assets/planar_mirror.fmat',
         'assets/decal.fmat',
+        'assets/lit_cutout.fmat',
+        'assets/text_material.fmat',
+        'assets/canvas_bands.fmat',
+        'assets/canvas_sprites_only.fmat',
+        'assets/canvas_items.fmat',
+        'assets/feature_glow.fmat',
       ],
       assetMode: dataAssetsLane
           ? MaterialAssetMode.dataAssetsRequired

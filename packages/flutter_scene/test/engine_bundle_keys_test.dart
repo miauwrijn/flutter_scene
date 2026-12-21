@@ -3,28 +3,36 @@
 @TestOn('vm')
 library;
 
+import 'package:flutter_scene/src/flutter/asset_bundle_source.dart';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/generated_assets/generated_asset_lookup.dart';
+import 'package:scene_core/src/generated_assets/generated_asset_lookup.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/generated_assets/generated_assets.dart';
+import 'package:scene_core/src/generated_assets/generated_assets.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/generated_assets/generated_file_names.dart';
+import 'package:scene3d/src/canvas/canvas_shaders.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/material/physical_material_variant.dart';
+import 'package:scene3d/src/generated_assets/generated_file_names.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/shaders.dart';
+import 'package:scene3d/src/material/physical_material_variant.dart';
+// ignore: implementation_imports
+import 'package:scene3d/src/shaders.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// The app's own tree, and flutter_scene's inside the package.
 const String _appTree = generatedAssetsDirectory;
-const String _packageTree = 'packages/flutter_scene/$generatedAssetsDirectory';
+const String _packageTree = 'packages/scene3d/$generatedAssetsDirectory';
 
 final String _baseFile = generatedFileName(
   GeneratedAssetFamily.shaderBundle,
   'base',
+  '.shaderbundle',
+);
+final String _canvasFile = generatedFileName(
+  GeneratedAssetFamily.shaderBundle,
+  'canvas',
   '.shaderbundle',
 );
 final String _physicalBundleFile = generatedFileName(
@@ -75,21 +83,28 @@ String _manifestJson(String package) => GeneratedAssetManifest(
     GeneratedAssetEntry(
       family: GeneratedAssetFamily.shaderBundle,
       id: 'base',
-      owner: 'flutter_scene',
+      owner: 'scene3d',
       file: _baseFile,
+      stamp: 'stamp',
+    ),
+    GeneratedAssetEntry(
+      family: GeneratedAssetFamily.shaderBundle,
+      id: 'canvas',
+      owner: 'scene3d',
+      file: _canvasFile,
       stamp: 'stamp',
     ),
     GeneratedAssetEntry(
       family: GeneratedAssetFamily.material,
       id: 'physical#shaderbundle',
-      owner: 'flutter_scene',
+      owner: 'scene3d',
       file: _physicalBundleFile,
       stamp: 'stamp',
     ),
     GeneratedAssetEntry(
       family: GeneratedAssetFamily.material,
       id: 'physical#sidecar',
-      owner: 'flutter_scene',
+      owner: 'scene3d',
       file: _physicalSidecarFile,
       stamp: 'stamp',
     ),
@@ -105,13 +120,14 @@ _ManifestAssetBundle _bundleWith({
   final strings = <String, String>{};
   for (final (prefix, package) in [
     if (appTree) (_appTree, 'example_app'),
-    if (packageTree) (_packageTree, 'flutter_scene'),
+    if (packageTree) (_packageTree, 'scene3d'),
   ]) {
     final manifestKey = '$prefix/$generatedManifestFileName';
     strings[manifestKey] = _manifestJson(package);
     keys.addAll([
       manifestKey,
       '$prefix/$_baseFile',
+      '$prefix/$_canvasFile',
       '$prefix/$_physicalBundleFile',
       '$prefix/$_physicalSidecarFile',
     ]);
@@ -123,58 +139,87 @@ void main() {
   tearDown(clearGeneratedAssetIndexCache);
 
   group('the base shader bundle', () {
-    test("prefers the app tree over flutter_scene's own", () async {
+    test("prefers the app tree over the engine's own", () async {
       final bundle = _bundleWith(appTree: true, packageTree: true);
-      addTearDown(() => clearGeneratedAssetIndexCache(bundle));
+      addTearDown(() => clearGeneratedAssetIndexCache(bundle.assetSource));
       expect(
-        await resolveBaseShaderBundleKey(bundle: bundle),
+        await resolveBaseShaderBundleKey(bundle: bundle.assetSource),
         '$_appTree/$_baseFile',
       );
     });
 
-    test("falls back to flutter_scene's own tree", () async {
+    test("falls back to the engine's own tree", () async {
       final bundle = _bundleWith(packageTree: true);
-      addTearDown(() => clearGeneratedAssetIndexCache(bundle));
+      addTearDown(() => clearGeneratedAssetIndexCache(bundle.assetSource));
       expect(
-        await resolveBaseShaderBundleKey(bundle: bundle),
+        await resolveBaseShaderBundleKey(bundle: bundle.assetSource),
         '$_packageTree/$_baseFile',
       );
     });
 
     test('resolves nothing when no hook ran', () async {
       final bundle = _bundleWith();
-      addTearDown(() => clearGeneratedAssetIndexCache(bundle));
-      expect(await resolveBaseShaderBundleKey(bundle: bundle), isNull);
+      addTearDown(() => clearGeneratedAssetIndexCache(bundle.assetSource));
+      expect(
+        await resolveBaseShaderBundleKey(bundle: bundle.assetSource),
+        isNull,
+      );
     });
 
     test('resolves nothing without a manifest', () async {
       final bundle = _EmptyAssetBundle();
-      addTearDown(() => clearGeneratedAssetIndexCache(bundle));
-      expect(await resolveBaseShaderBundleKey(bundle: bundle), isNull);
+      addTearDown(() => clearGeneratedAssetIndexCache(bundle.assetSource));
+      expect(
+        await resolveBaseShaderBundleKey(bundle: bundle.assetSource),
+        isNull,
+      );
+    });
+  });
+
+  group('the canvas shader bundle', () {
+    test("prefers the app tree over the engine's own", () async {
+      final bundle = _bundleWith(appTree: true, packageTree: true);
+      addTearDown(() => clearGeneratedAssetIndexCache(bundle.assetSource));
+      expect(
+        await resolveCanvasShaderBundleKey(bundle: bundle.assetSource),
+        '$_appTree/$_canvasFile',
+      );
+    });
+
+    test("falls back to the engine's own tree", () async {
+      final bundle = _bundleWith(packageTree: true);
+      addTearDown(() => clearGeneratedAssetIndexCache(bundle.assetSource));
+      expect(
+        await resolveCanvasShaderBundleKey(bundle: bundle.assetSource),
+        '$_packageTree/$_canvasFile',
+      );
     });
   });
 
   group('the physical material bundle', () {
-    test("prefers the app tree over flutter_scene's own", () async {
+    test("prefers the app tree over the engine's own", () async {
       final bundle = _bundleWith(appTree: true, packageTree: true);
-      addTearDown(() => clearGeneratedAssetIndexCache(bundle));
-      final keys = await resolvePhysicalBundleKeys(bundle: bundle);
+      addTearDown(() => clearGeneratedAssetIndexCache(bundle.assetSource));
+      final keys = await resolvePhysicalBundleKeys(bundle: bundle.assetSource);
       expect(keys?.bundle, '$_appTree/$_physicalBundleFile');
       expect(keys?.sidecar, '$_appTree/$_physicalSidecarFile');
     });
 
-    test("falls back to flutter_scene's own tree", () async {
+    test("falls back to the engine's own tree", () async {
       final bundle = _bundleWith(packageTree: true);
-      addTearDown(() => clearGeneratedAssetIndexCache(bundle));
-      final keys = await resolvePhysicalBundleKeys(bundle: bundle);
+      addTearDown(() => clearGeneratedAssetIndexCache(bundle.assetSource));
+      final keys = await resolvePhysicalBundleKeys(bundle: bundle.assetSource);
       expect(keys?.bundle, '$_packageTree/$_physicalBundleFile');
       expect(keys?.sidecar, '$_packageTree/$_physicalSidecarFile');
     });
 
     test('resolves nothing when no hook ran', () async {
       final bundle = _bundleWith();
-      addTearDown(() => clearGeneratedAssetIndexCache(bundle));
-      expect(await resolvePhysicalBundleKeys(bundle: bundle), isNull);
+      addTearDown(() => clearGeneratedAssetIndexCache(bundle.assetSource));
+      expect(
+        await resolvePhysicalBundleKeys(bundle: bundle.assetSource),
+        isNull,
+      );
     });
   });
 

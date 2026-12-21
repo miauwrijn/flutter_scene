@@ -7,8 +7,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_scene/scene.dart';
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
-import 'package:flutter_scene/src/gpu/web/shader_bundle_generated.dart' as fb;
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
+import 'package:scene_core/src/gpu/web/shader_bundle_generated.dart' as fb;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/gpu_available.dart';
@@ -284,6 +284,8 @@ lib/foo.frag:7:3: error: use of undeclared identifier 'bar'
 
   test('maps the base library shaders back to their names', () async {
     if (!gpuAvailable()) return;
+    // Listing the bundle's assets needs a binding.
+    TestWidgetsFlutterBinding.ensureInitialized();
     await loadBaseShaderLibrary();
     final library = baseShaderLibrary;
     final info = await ShaderReflection.loadBundleInfo(library);

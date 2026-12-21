@@ -319,6 +319,69 @@ final setNodeShadowCasting = CommandEntry(
   },
 );
 
+final setNodeReceivesShadows = CommandEntry(
+  name: 'setNodeReceivesShadows',
+  doc:
+      'Set whether a node\'s meshes receive shadows. Off skips shadow '
+      'sampling for them while they still cast.',
+  category: 'Node',
+  paramSchema: const [
+    ParamSpec(name: 'nodeId', type: ParamType.nodeRef, label: 'Node'),
+    ParamSpec(
+      name: 'receivesShadows',
+      type: ParamType.boolean,
+      label: 'Receives shadows',
+    ),
+  ],
+  execute: (ctx, params) {
+    final id = requireNodeId(params, 'nodeId');
+    final node = _requireNode(ctx, id);
+    return Transaction(
+      name: 'Set shadow receiving',
+      records: [
+        ChangeRecord(
+          targetId: id,
+          slot: ChangeSlot.receivesShadows,
+          oldValue: BoolChange(node.receivesShadows),
+          newValue: BoolChange(requireBool(params, 'receivesShadows')),
+        ),
+      ],
+    );
+  },
+);
+
+final setNodeRenderOrder = CommandEntry(
+  name: 'setNodeRenderOrder',
+  doc:
+      'Set where a node\'s meshes draw within their pass, lowest first. '
+      'Sorts after the material\'s render order and before depth, so it '
+      'pins which overlapping translucent surface blends over which.',
+  category: 'Node',
+  paramSchema: const [
+    ParamSpec(name: 'nodeId', type: ParamType.nodeRef, label: 'Node'),
+    ParamSpec(name: 'order', type: ParamType.number, label: 'Render order'),
+  ],
+  execute: (ctx, params) {
+    final id = requireNodeId(params, 'nodeId');
+    final node = _requireNode(ctx, id);
+    final order = requireDouble(params, 'order');
+    if (!order.isFinite) {
+      throw CommandException('Render order must be a finite number.');
+    }
+    return Transaction(
+      name: 'Set render order',
+      records: [
+        ChangeRecord(
+          targetId: id,
+          slot: ChangeSlot.renderOrder,
+          oldValue: DoubleChange(node.renderOrder),
+          newValue: DoubleChange(order),
+        ),
+      ],
+    );
+  },
+);
+
 final setNodeLayers = CommandEntry(
   name: 'setNodeLayers',
   doc: 'Set a node\'s render-layer bitmask.',
@@ -1552,6 +1615,7 @@ EnvironmentResource _copyEnvironmentResource(EnvironmentResource r) =>
       agxWhite: r.agxWhite,
       agxContrast: r.agxContrast,
       environmentRotationY: r.environmentRotationY,
+      environmentMirrorZ: r.environmentMirrorZ,
       radianceCubeSize: r.radianceCubeSize,
       skybox: r.skybox,
       skyEnvironment: r.skyEnvironment == null
@@ -1568,26 +1632,8 @@ SkyEnvironmentSpec _copySkyEnvironment(SkyEnvironmentSpec s) =>
       intervalSeconds: s.intervalSeconds,
       faceResolution: s.faceResolution,
       equirectWidth: s.equirectWidth,
-      sunLight: s.sunLight == null ? null : _copySunLight(s.sunLight!),
+      sunLight: s.sunLight == null ? null : SunLightSpec.copy(s.sunLight!),
     );
-
-SunLightSpec _copySunLight(SunLightSpec s) => SunLightSpec(
-  castsShadow: s.castsShadow,
-  intensityScale: s.intensityScale,
-  priority: s.priority,
-  cacheStaticShadows: s.cacheStaticShadows,
-  shadowSoftness: s.shadowSoftness,
-  shadowMaxDistance: s.shadowMaxDistance,
-  shadowCascadeCount: s.shadowCascadeCount,
-  shadowMapResolution: s.shadowMapResolution,
-  shadowDepthBias: s.shadowDepthBias,
-  shadowNormalBias: s.shadowNormalBias,
-  shadowFadeRange: s.shadowFadeRange,
-  shadowCascadeSplitLambda: s.shadowCascadeSplitLambda,
-  shadowAmbientStrength: s.shadowAmbientStrength,
-  shadowFilter: s.shadowFilter,
-  shadowCasterFaces: s.shadowCasterFaces,
-);
 
 EnvironmentResource _requireEnvironment(CommandContext ctx, LocalId id) {
   final existing = ctx.document.resource(id);
@@ -1652,6 +1698,9 @@ void _applyLookProperties(_LookView look, Map<String, PropertyValue> props) {
         props['environmentRotationY'],
         r.environmentRotationY,
       );
+    }
+    if (props['environmentMirrorZ'] case BoolValue(:final value)) {
+      r.environmentMirrorZ = value;
     }
     if (_applyEnvironmentEffects(r.effects, props)) {
       r.overridesEffects = true;
@@ -2225,7 +2274,7 @@ void _applyLookSkybox(
           faceResolution: priorEnv?.faceResolution ?? 128,
           equirectWidth: priorEnv?.equirectWidth ?? 512,
           sunLight: castShadows
-              ? (_copySunLight(priorEnv?.sunLight ?? SunLightSpec())
+              ? (SunLightSpec.copy(priorEnv?.sunLight ?? SunLightSpec())
                   ..castsShadow = true)
               : null,
         )
@@ -2255,7 +2304,7 @@ void _applyLookSkyParameters(_LookView next, Map<String, PropertyValue> props) {
       equirectWidth: priorEnv.equirectWidth,
       sunLight: priorEnv.sunLight == null
           ? null
-          : _copySunLight(priorEnv.sunLight!),
+          : SunLightSpec.copy(priorEnv.sunLight!),
     );
   }
 }
@@ -3501,6 +3550,7 @@ final splitMeshByGrid = CommandEntry(
           cellSize: cellSize,
           axes: axes,
           origin: origin,
+          legacyLeftHanded: geometry.legacyLeftHanded,
         );
       } on ArgumentError catch (e) {
         throw CommandException('${e.message}');
@@ -3530,6 +3580,7 @@ final splitMeshByGrid = CommandEntry(
           indices: newIndexPayload.id,
           bounds: BoundsSpec(min: cell.boundsMin, max: cell.boundsMax),
           legacyWinding: geometry.legacyWinding,
+          legacyLeftHanded: geometry.legacyLeftHanded,
         );
         final child = NodeSpec(
           id: doc.newId(),
@@ -3644,6 +3695,8 @@ final List<CommandEntry> builtinCommands = [
   setNodeName,
   setNodeVisible,
   setNodeShadowCasting,
+  setNodeReceivesShadows,
+  setNodeRenderOrder,
   setNodeLayers,
   setNodeTransform,
   createNode,

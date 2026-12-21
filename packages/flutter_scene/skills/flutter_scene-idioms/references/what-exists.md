@@ -31,15 +31,15 @@ Transform API (0.22.0 added the component properties; older docs say only `local
 | `localTransform` | `Matrix4` get/set | Getter returns the LIVE matrix; in-place edit throws in debug on next read. Assign a fresh matrix. |
 | `mutateLocalTransform(void Function(Matrix4) edit)` | method | Edits in place AND dirties the cache. Correct raw-matrix path. |
 | `globalTransform` | `Matrix4` get/set | Cached world transform; setter solves for the needed local. |
-| `forward` | `Vector3` get | Unit world-space direction of the node's local `+Z` axis (the axis `lookAt` aims). |
+| `forward` | `Vector3` get | Unit world-space direction of the node's local `-Z` axis (the axis `lookAt` aims). |
 | `right` | `Vector3` get | Unit world-space direction of the node's local `+X` axis (screen-right when viewed along `forward`). |
 | `up` | `Vector3` get | Unit world-space direction of the node's local `+Y` axis. |
-| `lookAt(target, {up})` | method | Orients the node's forward axis (local +Z) at a world-space target; preserves world position and scale. |
-| `lookAtFrom(eye, target, {up})` | method | Positions at `eye` and aims +Z at `target` in one call (the imperative camera one-liner). |
-| `Node.lookAtTransform(eye, target, {up})` | static -> `Matrix4` | The `lookAt` basis as a local transform, for `Node(localTransform:)` and declarative `transform:`. |
+| `lookAt(target, {up, modelFront})` | method | Orients the node's forward axis (local -Z, or the glTF front +Z with `modelFront`) at a world-space target; preserves world position and scale. |
+| `lookAtFrom(eye, target, {up, modelFront})` | method | Positions at `eye` and aims -Z at `target` in one call (the imperative camera one-liner). |
+| `Node.lookAtTransform(eye, target, {up, modelFront})` | static -> `Matrix4` | The `lookAt` basis as a local transform, for `Node(localTransform:)` and declarative `transform:`. |
 
-+Z is the forward axis engine-wide (cameras, directional/spot lights, imported models), so the
-lookAt helpers aim any of them. Compose a plain matrix with `vm.Matrix4.translation(v)`,
+-Z is the forward axis engine-wide (cameras, directional/spot/area lights), so the lookAt helpers
+aim any of them; imported models face +Z, which `modelFront: true` aims. Compose a plain matrix with `vm.Matrix4.translation(v)`,
 `vm.Matrix4.rotationY(a)`, `vm.Matrix4.compose(t, q, s)`. There is no `translate`/`rotateX` on Node.
 
 Hierarchy (`SceneGraph` is a mixin): `add`, `addAll`, `addMesh`, `remove`, `removeAll`. `add` throws
@@ -50,7 +50,8 @@ Lookup: `getChildByName(name, {excludeAnimationPlayers})`, `getChildByNamePath`,
 
 Per-node flags: `visible` (true), `frustumCulled` (true), `layers` (`kRenderLayerDefault`, a 32-bit
 mask, NOT inherited), `castsShadows` (true, not inherited), `shadowStatic` (false), `raycastable`
-(true), `highlightColor` (`Vector4?`), `skin` (`Skin?`, set by importers).
+(true), `renderOrder` (0.0, lowest draws first within its pass after `Material.renderOrder`, NOT
+inherited), `highlightColor` (`Vector4?`), `skin` (`Skin?`, set by importers).
 
 Bounds: `combinedLocalBounds`, `combinedWorldBounds`, `markBoundsDirty()`, `isVisibleTo(camera,
 size)`. A `null` bounds means always-visible.
@@ -67,12 +68,12 @@ material)`; `Mesh.clone()` (shallow, shares geometry+material); `Mesh.localBound
 
 ### Camera
 
-- `PerspectiveCamera({double fovRadiansY = 45 * degrees2Radians, Vector3? position /*(0,0,-5)*/,
+- `PerspectiveCamera({double fovRadiansY = 45 * degrees2Radians, Vector3? position /*(0,0,5)*/,
   Vector3? target /*(0,0,0)*/, Vector3? up /*(0,1,0)*/, double fovNear = 0.1, double fovFar =
   1000.0})`. Field names are `fovNear`/`fovFar`, NOT `near`/`far`.
 - `PerspectiveCamera.framing(Aabb3 bounds, {direction, fovRadiansY, up, margin = 1.1})`.
 - `PerspectiveProjection({fovRadiansY, near = 0.1, far = 1000.0})` and abstract `CameraProjection`,
-  `Camera`. Camera basis getters (`position`, `forward`, `up`, `right`, `horizontalForward`, `horizontalRight`) and helpers (`screenPointToRay`, `worldToScreen`, `getViewMatrix`, `getFrustum`). `right` and `horizontalRight` use `up.cross(forward)` so they always point toward the right edge of the view in the engine's left-handed view space.
+  `Camera`. Camera basis getters (`position`, `forward`, `up`, `right`, `horizontalForward`, `horizontalRight`) and helpers (`screenPointToRay`, `worldToScreen`, `getViewMatrix`, `getFrustum`). `right` and `horizontalRight` use `forward.cross(up)` in the engine's right-handed world space (`+X` right, `+Y` up, `+Z` out of the screen, `-Z` forward).
 - `OrthographicCamera({OrthographicProjection? projection, Vector3? position, target, up})` and
   `OrthographicCamera.framing(bounds, {direction, up, margin})`.
 - `OrthographicProjection({OrthographicSize size = OrthographicSize.height(10), zoom = 1.0,
@@ -118,7 +119,7 @@ Components tick root-first in tree order. For code that must run before every co
 | `InstancedMeshComponent` | `InstancedMeshComponent(instancedMesh)` |
 | `LodComponent` | `LodComponent(List<LodLevel>, {lodBias = 1.0, hysteresis = 0.1, blendRange = 0.0})`; extends MeshComponent |
 | `CameraComponent`, `NodeCamera` | see Camera |
-| `DirectionalLightComponent` | `(light)` aims down node local +Z; `.aimed(light, localDir)`; `.fromLightDirection(light)` |
+| `DirectionalLightComponent` | `(light)` aims down node local -Z; `.aimed(light, localDir)`; `.fromLightDirection(light)` |
 | `PointLightComponent` | `(light)`; `worldPosition` |
 | `SpotLightComponent` | `(light)`; `worldPosition`, `worldDirection` |
 | `RectAreaLightComponent` | `(light)`; `worldPosition`, `worldRight`, `worldUp` |
@@ -211,7 +212,8 @@ not hand-pack; use `fromArrays`/`fromMeshData`/`GeometryBuilder`.
 
 `InstancedMesh({required geometry, required material, cullInstances = false,
 sortTransparentInstances = true})`: `instanceCount`, `addInstance(Matrix4, {Vector4? color}) -> int`
-(clones the matrix), `setInstanceTransform(i, m)`, `updateInstanceTransforms(update,
+(clones the matrix), `instanceTransformAt(i, [out])`, `instanceColorAt(i, [out])` (copies),
+`setInstanceTransform(i, m)`, `updateInstanceTransforms(update,
 {recomputeWinding = true})`, `setInstanceColor(i, color)`, `removeInstanceAt(i)`, `clearInstances()`.
 Attach via `InstancedMeshComponent`.
 
@@ -224,17 +226,22 @@ Attach via `LodComponent`. Shadow/depth passes always draw level 0.
 ## Materials and textures
 
 `Material` (abstract): `name`, `doubleSided` (false), `depthLayer` (0), `depthBias` (0.0),
-`setFragmentShader`, `setFragmentShaderName(name, {cubeName})`, `setRadianceCubeFragmentShader`,
+`renderOrder` (0.0), `setFragmentShader`, `setFragmentShaderName(name, {cubeName})`, `setRadianceCubeFragmentShader`,
 `isOpaque()`. `depthLayer` (-8..8) orders coplanar surfaces: a higher layer draws over a lower one
 in the same plane at any distance (an overlay on a wall or road gets 1). `depthBias` is a world-unit
 nudge toward the camera that buys fewer depth steps with distance; prefer `depthLayer`. `.fmat`
-spells the layer `depth_layer:`.
+spells the layer `depth_layer:`. `renderOrder` sorts the material's draws within their pass, lowest
+first, ahead of `Node.renderOrder` and the depth sort (`.fmat` `render_order:`); it pins which
+translucent surface blends over which.
 
 ### UnlitMaterial
 
 `UnlitMaterial({TextureSource? colorTexture})`. `baseColorTexture` (field name differs from the ctor
 arg), `baseColorTextureTransform`, `baseColorTextureTexCoord` (0), `alphaMode` (`opaque`; `mask` not
-implemented, behaves as blend), `baseColorFactor` (white), `vertexColorWeight` (1.0). Fog applies.
+implemented, behaves as blend), `baseColorFactor` (linear, white; `setBaseColor(Color)` decodes a
+Flutter color), `vertexColorWeight` (1.0), `displayReferred` (false; true composites the surface past
+exposure, tone mapping, fog and bloom so its colors reach the screen unchanged). Fog applies unless
+display-referred.
 
 ### PhysicallyBasedMaterial
 
@@ -248,13 +255,39 @@ Core: `baseColorFactor` (white), `vertexColorWeight` (1.0), `metallicFactor` (1.
 (opaque), `alphaCutoff` (0.5), `specularAntiAliasingVariance` (0.15), `specularAntiAliasingThreshold`
 (0.2).
 
-Advanced KHR_materials_* (setting any flips onto an internal physical-variant shader; each has a
-`<name>Texture`): `specular` (1.0), `specularColor`, `ior` (1.5), `clearcoat` (0.0),
+Features are declared, not switched on by a setter. A material draws with its `definition`, and the
+default `PhysicallyBasedMaterial.standard` covers the core inputs above plus `normalTexture`. A
+material that uses more gets a definition listing it, kept in a top-level or static `final` with a
+`const` set, and shared by every material that needs the same features:
+
+```dart
+final carBody = FmatMaterial.define(
+  PhysicallyBasedMaterial.source,
+  features: const {PhysicallyBasedFeature.normalMap, PhysicallyBasedFeature.clearcoat},
+);
+final body = PhysicallyBasedMaterial(definition: carBody)..clearcoat = 0.3;
+```
+
+Setting one of these without its feature throws a `StateError` that names the feature: `normalTexture`
+(`normalMap`), `specularTexture`/`specularColorTexture` (`specularMap`), `clearcoat`, `sheenColor`
+(`sheen`), `transmission`, `diffuseTransmission`, `iridescence`, `anisotropy`, `lightmapTexture`
+(`lightmap`), `parallaxScale` (`parallaxOcclusion`). Every other property is free. A loaded model's
+materials carry a definition from what the file uses; assign `material.definition` before setting a
+feature the file lacked.
+
+Advanced KHR_materials_* (each has a `<name>Texture`): `specular` (1.0), `specularColor`, `ior` (1.5), `clearcoat` (0.0),
 `clearcoatRoughness` (0.0), `clearcoatNormalScale`, `sheenColor` (zero), `sheenRoughness` (0.0),
 `transmission` (0.0), `diffuseTransmission`, `diffuseTransmissionColor`, `thickness` (0.0),
 `attenuationDistance` (inf), `attenuationColor`, `dispersion` (0.0), `iridescence` (0.0),
 `iridescenceIor` (1.3), `iridescenceThicknessMinimum` (100.0), `iridescenceThicknessMaximum` (400.0),
 `anisotropy` (0.0), `anisotropyRotation` (0.0).
+
+Parallax occlusion: `parallaxScale` (0.0, off; depth in UV units, `0.02` to `0.08` typical) marches a
+height field packed in `normalTexture`'s alpha (1 surface, 0 deepest; an opaque alpha is flat, pack
+one with `buildTextures(parallaxHeights:)`). `parallaxMaxSteps` (32, 4 to 64), `parallaxShadowStrength`
+(0.0, sun self-shadowing), `parallaxSilhouette` (null; `ParallaxSilhouette.unit`, `.bounds(min, max)`,
+`.tiles(size)` cut the outline and shadows). Its shaders load on first use, so a one-shot render awaits
+`Scene.preload(parallaxOcclusion: true)`.
 
 `isOpaque()` is false when `transmission > 0`, `alphaMode == blend`, or `baseColorFactor.a < 1.0`.
 
@@ -263,9 +296,10 @@ KHR_texture_transform order).
 
 ### SpriteMaterial
 
-`SpriteMaterial({TextureSource? colorTexture})`: `colorTexture`, `tint` (white), `blendMode`
-(`SpriteBlendMode.alpha` | `additive`), `softDepthFade` (0.0), `cameraNearFade` (0.0), `sampler`.
-Always non-opaque, always cull none.
+`SpriteMaterial({TextureSource? colorTexture})`: `colorTexture`, `tint` (white), `softDepthFade`
+(0.0), `cameraNearFade` (0.0), `sampler`. Always non-opaque, always cull none. Blend it with
+`Material.blending` (`MaterialBlending.normal` | `additive` | `multiply` | `screen` | `subtract`),
+which works on any material; `blendMode` (`SpriteBlendMode`) is deprecated.
 
 ### ShaderMaterial (raw GLSL escape hatch)
 
@@ -284,8 +318,11 @@ display encode are applied later by the resolve pass). Same contract for `Shader
 
 ### .fmat (declarative, recommended over ShaderMaterial)
 
-`loadFmatMaterial(sourcePath) -> PreprocessedMaterial`, `loadFmatSky(...) -> PreprocessedSky`.
-`PreprocessedMaterial`: `parameters` (`MaterialParameters`), `shadingModel`, `environment`.
+`loadFmatMaterial(sourcePath) -> FmatMaterial`, `loadFmatSky(...) -> PreprocessedSky`.
+`FmatMaterial(definition)` (from `FmatMaterial.define(source, features: const {...})`) is usable
+at once and loads in the background: set parameters right away, read them only after
+`await material.whenLoaded`. `FmatMaterial.load(definition)` awaits a loaded one.
+`FmatMaterial`: `parameters` (`MaterialParameters`), `shadingModel`, `environment`.
 `MaterialParameters` (typed, reflection-backed, throws on wrong type/name): `setFloat`, `setInt`,
 `setVec2/3/4`, `setMat4`, `setColor(name, Color)`, `setTexture(name, gpu.Texture, {sampler})`,
 `operator []=`, `parameterNames`, `samplerNames`, `hasUniformBlock`.
@@ -318,28 +355,33 @@ Custom-shader GPU barrel (`package:flutter_scene/gpu.dart`): `Shader`, `ShaderLi
 Lights (all in `light.dart`, all fields mutable):
 
 - `DirectionalLight({direction /*(-0.3,-1,-0.2)*/, color, intensity = 3.0, priority = 0, castsShadow
-  = false, cacheStaticShadows = true, shadowFadeRange = 2.0, shadowSoftness = 0.08, shadowCascadeCount
-  = 4, shadowMaxDistance = 150.0, shadowCascadeSplitLambda = 0.6, shadowMapResolution = 1024,
-  shadowDepthBias = 0.02, shadowNormalBias = 0.02, shadowAmbientStrength = 0.0, shadowFilter =
-  rotatedPoisson, shadowCasterFaces = front, contactShadows = false, contactShadowDistance = 0.3,
-  angularRadius = 0.005, cookie, cookieSize /*(100,100)*/, cookieOffset, cookieRepeat = true,
-  cookieStrength = 1.0})`. `cookie` is a light cookie: a texture (red = visibility) projected along
+  = false, shadowStrength = 1.0, cacheStaticShadows = true, shadowFadeRange = 2.0, shadowSoftness =
+  0.08, shadowCascadeCount = 4, shadowMaxDistance = 150.0, shadowCascadeSplitLambda = 0.6,
+  shadowMapResolution = 1024, shadowDepthBias = 0.02, shadowNormalBias = 0.02, shadowAmbientStrength =
+  0.0, shadowFilter = rotatedPoisson, shadowCasterFaces = front, contactShadows = false,
+  contactShadowDistance = 0.3, angularRadius = 0.005, cookie, cookieSize /*(100,100)*/, cookieOffset,
+  cookieRepeat = true, cookieStrength = 1.0})`. Fade shadows out (dusk) by easing
+  `shadowStrength` to 0, which pauses the cascades and keeps the static cache and shader variants;
+  a zero `intensity` still renders them, and toggling `castsShadow` pops and recompiles.
+  `cookie` is a light cookie: a texture (red = visibility) projected along
   the light that scales its direct light (cloud shadows, canopy dapple). It needs `castsShadow` and
   rides the shadow atlas as one extra tile, so it costs no texture unit; `cookieUv(point, direction)`
   gives the texture coordinate a world point samples, for rendering a matching cookie.
 - `PointLight({color, intensity = 1.0, range = 0.0, falloffExponent = 2.0, castsShadow = false,
-  shadowMapResolution = 512, shadowNear = 0.1, shadowDepthBias = 0.0, shadowNormalBias = 0.1,
-  shadowSoftness = 1.0, shadowCasterFaces = front})`. Shadows render six cube faces into the shared
-  atlas (a limited number of point casters per frame; the rest shade unshadowed).
+  cacheStaticShadows = true, shadowMapResolution = 512, shadowNear = 0.1, shadowDepthBias = 0.0,
+  shadowNormalBias = 0.1, shadowSoftness = 1.0, shadowCasterFaces = front})`. Shadows render six cube
+  faces into the shared atlas (a limited number of point casters per frame; the rest shade
+  unshadowed). A light that holds still caches its `shadowStatic` casters' faces across frames.
 - `SpotLight({color, intensity = 1.0, range = 0.0, falloffExponent = 2.0, direction /*(0,-1,0)*/,
   innerConeAngle = 0.0, outerConeAngle = pi/4, castsShadow = false, ...})`.
 - `RectAreaLight({color, intensity = 1.0, width = 1.0, height = 1.0, range = 0.0})`. Local XY plane,
-  emits along +Z, no shadows.
+  emits along -Z, no shadows.
 - `SunLight(SunSky source, {castsShadow = true, ...})` drives `Scene.directionalLight` from a sky.
 
 `Node.shadowCastingMode` (`ShadowCastingMode` = `on` (default) | `off` | `doubleSided` |
 `shadowsOnly`) selects how a node's meshes cast; `Node.castsShadows` is a deprecated two-state
-view of it. Every light also has `shadowCasterChannelMask` (8-bit), tested against
+view of it. `Node.receivesShadows` (true, not inherited) set false skips all shadow sampling on
+the node's meshes (sun cascades and contact shadow, spot, point) while they still cast. Every light also has `shadowCasterChannelMask` (8-bit), tested against
 `Node.lightChannelMask`, to drop casters from one light's map.
 
 `ShadowCasterFaces` = `front` | `back` | `both`. `DirectionalShadowFilter` = `rotatedPoisson` |
@@ -379,7 +421,7 @@ rayleighCoefficient = 2.0, mieCoefficient = 0.005, turbidity = 10.0, energy = 1.
 `Scene.exposure` (1.0; not 2.0), `Scene.toneMapping` (`ToneMappingMode.pbrNeutral`; also `aces`,
 `reinhard`, `linear`, `agx`), `Scene.agxWhite` (16.29), `Scene.agxContrast` (1.25). Static
 `Scene.physicalCameraExposure({required aperture, shutterSpeed, iso})` returns a multiplier to assign
-to `exposure`.
+to `exposure`. `ToneMappingMode.linear` at exposure 1.0 is identity, so unlit colors match widgets.
 
 ---
 
@@ -392,6 +434,7 @@ looks blend via `EnvironmentSettings` (snapshot/lerp of the whole look) and `Env
 | Scene field | Type | Key fields (default) | Requires |
 | --- | --- | --- | --- |
 | `ambientOcclusion` | `AmbientOcclusionSettings` | `method` (obscurance/`groundTruth`), `radius` (0.33), `intensity` (1.0), `power` (1.5), `bentNormals` (false), `halfResolution` (true), `indirectLight` (0.0 = SSGI), `specularMode` | perspective camera |
+| `globalIllumination` | `GlobalIlluminationSettings` | world-space irradiance probe field: `volumeMode` (`followCamera`/`fitScene`), `resolution` (16, 8, 16), `extents`, `intensity` (1.0), `hysteresis` (0.95), `visibility` (0.7), `probeUpdateBudget` (0 = all), `feed` (`IrradianceFeed.screenSpace`; `rayTraced` traces probe rays in compute, sees off-screen emitters and sky, falls back to screen space without compute), `emissiveGiBoost` (1.0); `Scene.bakeIrradianceField` bakes it | any camera |
 | `screenSpaceReflections` | `ScreenSpaceReflectionsSettings` | `intensity` (1.0), `maxDistance` (24.4), `thickness` (0.46), `stride` (9.0), `maxSteps` (90), `blur` (0.3), `debugView` | perspective camera |
 | `fog` | `Fog` | `mode` (`FogMode.exponential`; also none/linear/exponentialSquared), `color`, `density` (0.02), `start`/`end`, needs both `enabled` AND non-none `mode` | any camera |
 | `godRays` | `GodRaysSettings` | `intensity` (1.0), `density` (0.5), `anisotropy` (0.7), `stepCount` (24), `maxDistance` (200), `color` | shadow-casting DirectionalLight + perspective camera |
@@ -421,12 +464,68 @@ input_color` at `in vec2 v_uv`. `PostInsertion` = `beforeTonemap` (linear HDR pr
 
 ---
 
+## 2D (`package:flutter_scene/canvas.dart`)
+
+2D content lives in the same scene graph as 3D and draws on the GPU. It takes the engine's own
+value types, not `dart:ui`'s: `Rect2D`, `RRect2D`, `EdgeInsets2D`, `Rgba`, `Vector2`, and the
+`BlendMode2D`/`StrokeCap2D`/`StrokeJoin2D`/`PathFillType2D`/`TileMode2D` enums. Convert Flutter
+values with `toRect2D()`, `toRRect2D()`, `toEdgeInsets2D()`, `toRgba()`, `toVector2()`,
+`toBlendMode2D()` and the like.
+
+- `Node2D({name, position, rotation, scale, skew})` places content on its parent's XY plane, y up.
+  Order with `zIndex`, `ySort`, then tree order.
+- `CanvasLayer({layer, space, camera, alphaMode, billboard, ...})` is a component; its node's
+  subtree is one layer. `CanvasSpace.overlay` (default) draws over the 3D view, `CanvasSpace.world`
+  stands in the 3D world. 2D content with no layer above it goes to an implicit overlay layer 0.
+- `Camera2D({zoom, pixelsPerUnit, pixelSnap, ...})` views a layer.
+- `Sprite2D(texture, {region, pivot, size, color, flipX, flipY, blending, drawMode, border})` draws
+  a texture region, or a `SpriteFrame` from a `SpriteAtlas` (`SpriteAtlas.fromJson(texture, json)`,
+  `atlas['name']`). `SpriteDrawMode` = `simple` | `sliced` | `tiled`.
+- `DrawList2DComponent({onDraw, pixelsPerUnit, retained})` draws immediate shapes through a
+  `DrawList2D`: `save`/`restore`/`translate`/`rotate`/`scale`, `drawRect`, `drawRRect`,
+  `drawCircle`, `drawOval`, `drawLine`, `drawCanvasPath` (a `CanvasPath`, built with `moveTo`,
+  `lineTo`, `quadraticBezierTo`, `close`), `drawTextureRect`, `drawAtlas`, and `CanvasGradient`
+  fills. `drawPath(ui.Path)` exists but reads the path back from its metrics; prefer `CanvasPath`.
+- `Text2D(layout, {color, anchorX, anchorY})` draws a `TextLayout` (from
+  `package:scene_text/scene_text.dart`) crisp at any zoom.
+- `Material2D` runs custom GLSL on any 2D draw (sprite, shape, path, text). It is a `.fmat` whose
+  `canvas { void Canvas(inout CanvasInputs canvas) { ... } }` block changes `canvas.color`, the
+  premultiplied color the engine worked out. Inputs: `color`, `texel`, `tint`, `uv` (0 to 1 across
+  the record), `texture_uv`, `region`, `texel_size`, `coverage` (read only, applied after),
+  `position`, `frag_coord`, `time`, and `CanvasSample(uv)`. Load with
+  `await loadFmatMaterial2D('shaders/x.fmat')`, set values through `material.parameters`, and
+  assign `sprite.material`, `text2D.material`, `drawList2DComponent.material` or, inside `onDraw`,
+  `list.material`. Parameters are per material, so two draws with different parameter values take
+  two materials and two batches. For a value that differs per draw, declare it under
+  `instance_attributes: [ { type: float, name: amount } ]` (float or vec2/3/4, 8 floats an item),
+  read it as `GetInstanceAmount()`, and set it with `sprite.setInstanceAttribute('amount', v)`
+  (also on `Text2D`, `DrawList2DComponent` and `DrawList2D`); those draws keep one batch.
+  Every material draws sprites, images and tiles. For anything else its `material` block
+  lists `draws: [shapes, text, color_glyphs]` (any subset, `shapes` covers paths), and a draw it was
+  not built for draws without it, so a material meant for a `Text2D` needs `draws: [text]`. List
+  only what the material is set on, since each adds 40 to 100 KB of shader to a web build. `world_passes: true` adds depth
+  and shadow shaders for shapes and text on a cut out layer in the 3D world, needed only when
+  `Canvas()` changes alpha there. It is not a 3D `Material`, and a `fragment` `.fmat` does not load
+  as one.
+- `scene.pick2D(position, viewSize)` and `pick2DAll` (`ScenePick2D`) return `CanvasHit`s.
+- `DebugDraw2D.line`/`circle`/`box` draw for one frame over every layer.
+- `SceneCanvas` implements `dart:ui`'s `Canvas`: `begin(canvas, size)`, draw, `end()` runs
+  existing canvas code on the GPU. `CanvasRenderer().render(list, canvas, rect)` draws a
+  `DrawList2D` outside a scene.
+
+Nothing 2D draws until its shaders load; `await Scene.preload(canvas: true)` loads them up front.
+
+---
+
 ## Scene, render, and widgets
 
 `Scene()` (no args; calls `initializeStaticResources()`, needs a live Flutter GPU context). Methods:
 `add`, `addAll`, `addMesh`, `remove`, `removeAll`, `update(dt)` (optional), `render(camera, canvas,
 {viewport, pixelRatio})`, `renderViews(views, canvas, {region, pixelRatio})`, `warmUp(views,
-{includeOffscreen})`, `raycast(ray, {maxDistance, layerMask, where, includeInvisible})`,
+{includeOffscreen, sliceBudget, allShadingTiers, extraNodes, onProgress})` (compiles pipelines
+offscreen before the first frame; `onProgress` gets a `WarmUpProgress` with `prepared`, `total`,
+`fraction`, `done`), `prepare(node, {views, sliceBudget, allShadingTiers, onProgress})` (the same
+for a node not yet added, so spawning it later does not hitch), `raycast(ray, {maxDistance, layerMask, where, includeInvisible})`,
 `raycastAll(...)`, `addRenderPass`/`removeRenderPass`, `captureRenderGraph({viewIndex, request,
 timeout})`, `captureEnvironment({required position, faceResolution = 128, equirectWidth = 512,
 layerMask})` -> `EnvironmentMap` (one-shot static capture; use `ReflectionProbeComponent` for a
@@ -439,12 +538,12 @@ and `ShadowCatcherMaterial`, and the SMAA tables, which otherwise load on first 
 `Scene.antiAliasingMode` (`AntiAliasingMode.auto` -> msaa or fxaa; also `none`, `msaa`, `fxaa`,
 `smaa`, `taa`), `Scene.smaa` (`SmaaSettings`: threshold, search steps, corner rounding),
 `Scene.temporalAntiAliasing` (`TemporalAntiAliasingSettings`),
-`Scene.renderScale` (1.0), `Scene.filterQuality` (`FilterQuality.medium`), `Scene.views`
+`Scene.renderScale` (1.0), `Scene.filterQuality` (`SamplingQuality.medium`), `Scene.views`
 (`List<RenderView>` for RenderTexture targets).
 
-`RenderView({required Camera camera, RenderTexture? target, Rect? viewport /*normalized 0..1,
+`RenderView({required Camera camera, RenderTexture? target, Rect2D? viewport /*normalized 0..1,
 ignored when target set*/, int layerMask = kRenderLayerAll, order = 0, AntiAliasingMode?
-antiAliasingMode, double? renderScale, FilterQuality? filterQuality, List<Plane> cullingPlanes})`.
+antiAliasingMode, double? renderScale, SamplingQuality? filterQuality, List<Plane> cullingPlanes})`.
 `kRenderLayerDefault = 1`, `kRenderLayerAll = 0xFFFFFFFF`.
 
 `RenderTexture`, `RenderTextureSampling`, `RenderTextureUpdate`, `RenderTextureView(renderTexture,
@@ -453,7 +552,8 @@ antiAliasingMode, double? renderScale, FilterQuality? filterQuality, List<Plane>
 Widgets:
 - `SceneView(Scene scene, {Camera? camera, SceneCameraBuilder? cameraBuilder, SceneViewsBuilder?
   viewsBuilder, autoTick = true, pixelRatio, onTick, loading, loadingBuilder, errorBuilder,
-  revealMinDuration, warmUp = false, children})`. `errorBuilder(context, error, retry)` replaces the
+  revealMinDuration, warmUp = false, warmUpAllShadingTiers, warmUpExtraNodes, onWarmUpProgress,
+  children})`. `errorBuilder(context, error, retry)` replaces the
   loading widget when the engine's static resources fail to load; `retry()` loads them again. App-owned scene; does not write scene properties. `camera`,
   `cameraBuilder`, `viewsBuilder` are mutually exclusive.
 - `SceneView.declarative({environment, environmentIntensity = 1.0, exposure = 1.0, toneMapping =
@@ -490,7 +590,7 @@ Debugging and profiling (all exported, all on every backend):
 ## Assets and animation
 
 Setup: `flutter pub add flutter_scene` then `dart run flutter_scene:init`. Enable Flutter GPU with
-`flutter run --enable-flutter-gpu` (native only; nothing for web). Requires Flutter 3.47 stable+, NOT
+`flutter run --enable-flutter-gpu` (native only; nothing for web). Requires Flutter 3.47.6 stable+, NOT
 master. Impeller is default; do not pass `--enable-impeller`. Never pass
 `--enable-experiment=native-assets` (breaks the build on Dart 3.10+).
 
@@ -502,7 +602,10 @@ Two model-loading paths, do not conflate:
   `loadSceneSubtree`, `releaseScene`, `clearSceneTemplateCache`.
 - Runtime glTF (no hook, parses every load): `Node.fromGlbAsset(assetPath)`,
   `Node.fromGlbBytes(bytes)`, `Node.fromGltfBytes(gltfJson, {required resolveUri})`. Each synthesizes
-  a root node.
+  a root node. A GLB whose images sit beside it by relative URI needs `resolveUri` too, or they bind a
+  white placeholder. `resolveTexture: (uri, content) async => texture` hands back a finished
+  `Texture2D` instead, so one texture can be cached and shared across models; key the cache by
+  `(uri, content)`.
 
 Sibling loaders: `loadTexture` (`.fstex`), `loadFmatMaterial`/`loadFmatSky` (`.fmat`).
 

@@ -10,13 +10,19 @@ environment:
   sdk: ^3.10.0
 
 dependencies:
+  scene3d: 0.25.0
+  scene_core: 0.25.0
   data_assets: ^0.20.0
   flutter:
     sdk: flutter
   flutter_gpu_shaders: ^0.5.1
-  flutter_scene: ^0.24.0
+  flutter_scene: ^0.25.0
+  flutter_scene_xr: ^0.1.0-dev
   hooks: ^2.0.0
+  scene_text: ^0.1.0
   vector_math: ^2.1.4
+  # js_interop bindings for the emulated WebXR device.
+  web: ^1.1.0
 
 dev_dependencies:
   flutter_lints: ^5.0.0
@@ -28,9 +34,18 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    # The synthetic TrueType and CFF fonts the text lanes test draws (copies
+    # of packages/scene_text/test/fonts, built by its tool scripts).
+    - assets/fonts/scene_text_test.ttf
+    - assets/fonts/scene_text_cff.otf
+    # Synthetic COLRv0 and COLRv1 fonts (copies from the same place), every
+    # color glyph of which the text lanes test draws.
+    - assets/fonts/color/
     # Skinned animated test model (assets_src is a symlink into
     # examples/assets_src), for the skinned_animation scene.
     - assets_src/two_triangles.glb
+    # Posed by the compute skinning parity test.
+    - assets_src/dash.glb
     # Draco-compressed quads sampling KHR_texture_basisu KTX2 textures, for
     # the basisu_textures scene. Rebuilt by assets_gen/generate.sh.
     - assets/basisu_quads_draco.glb

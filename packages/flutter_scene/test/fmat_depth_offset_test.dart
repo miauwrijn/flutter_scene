@@ -10,14 +10,14 @@ import 'dart:ui' as ui;
 import 'package:flutter_gpu_shaders/environment.dart';
 import 'package:flutter_scene/scene.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fmat/fmat.dart';
+import 'package:scene3d/src/fmat/fmat.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fmat/fmat_bytes_library.dart';
+import 'package:scene3d/src/fmat/fmat_bytes_library.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fmat/fmat_emitter.dart'
+import 'package:scene3d/src/fmat/fmat_emitter.dart'
     show kMaterialDepthOffsetDefine;
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fmat/runtime_compile.dart';
+import 'package:scene3d/src/fmat/runtime_compile.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
 

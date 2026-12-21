@@ -6,13 +6,13 @@
 import 'dart:typed_data';
 
 // ignore: implementation_imports
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:flutter_scene/scene.dart';
 import 'package:vector_math/vector_math.dart' show Matrix4, Vector3;
 // The revision counter the frame's scene-input summary is cached against is
 // internal, and asserting the invalidation is the point of the last test here.
 // ignore: implementation_imports
-import 'package:flutter_scene/src/material/material.dart'
+import 'package:scene3d/src/material/material.dart'
     show materialSceneInputsRevision;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -84,6 +84,20 @@ void main() {
   // example) rather than unit tests.
 
   group('ShaderMaterial render-state flags', () {
+    test('translucent depth writes are opt-in', () {
+      final overlay = ShaderMaterial(isOpaqueOverride: false);
+      expect(overlay.translucentDepthWrite, isFalse);
+      expect(overlay.translucentEffectsDepth, isFalse);
+      final refractor = ShaderMaterial(
+        isOpaqueOverride: false,
+        sceneInputs: const {RenderInput.opaqueSceneColor, RenderInput.depth},
+        writeTranslucentDepth: true,
+      );
+      expect(refractor.isOpaque(), isFalse);
+      expect(refractor.translucentDepthWrite, isTrue);
+      expect(refractor.translucentEffectsDepth, isTrue);
+    });
+
     test('isOpaque mirrors isOpaqueOverride', () {
       final opaque = ShaderMaterial();
       expect(opaque.isOpaque(), isTrue);

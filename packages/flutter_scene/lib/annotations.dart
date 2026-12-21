@@ -6,6 +6,7 @@
 /// codec, schema manifest, and project registrar.
 library;
 
+export 'package:scene3d/annotations.dart';
 export 'package:scene/schema.dart'
     show
         GizmoArrow,
@@ -25,22 +26,3 @@ export 'package:scene/schema.dart'
         GizmoWireCylinder,
         GizmoWireRect,
         GizmoWireSphere;
-export 'src/fscene/annotations.dart'
-    show
-        AngleProperty,
-        AssetProperty,
-        BoolProperty,
-        ColorProperty,
-        EnumProperty,
-        IntProperty,
-        NodeProperty,
-        NumberProperty,
-        QuaternionProperty,
-        ResourceProperty,
-        SceneComponent,
-        SceneGizmo,
-        SceneProperty,
-        StringProperty,
-        Vec2Property,
-        Vec3Property,
-        Vec4Property;

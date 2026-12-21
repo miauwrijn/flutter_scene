@@ -10,18 +10,18 @@ library;
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter_scene/src/animation.dart' as engine;
-import 'package:flutter_scene/src/fscene/realize/skin_animation.dart';
-import 'package:flutter_scene/src/importer/gltf.dart';
+import 'package:scene3d/src/animation.dart' as engine;
+import 'package:scene3d/src/fscene/realize/skin_animation.dart';
+import 'package:scene3d/src/importer/gltf.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/importer/src/fscene_emitter/fscene_emitter.dart';
-import 'package:flutter_scene/src/geometry/interleaved_layout.dart';
-import 'package:flutter_scene/src/node.dart';
+import 'package:scene3d/src/importer/src/fscene_emitter/fscene_emitter.dart';
+import 'package:scene3d/src/geometry/interleaved_layout.dart';
+import 'package:scene3d/src/node.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scene/scene.dart';
 
 ({GltfDocument doc, Uint8List bin}) _load(String name) {
-  final bytes = File('test/fixtures/$name').readAsBytesSync();
+  final bytes = File('../flutter_scene/test/fixtures/$name').readAsBytesSync();
   final container = parseGlb(bytes);
   return (doc: parseGltfJson(container.json), bin: container.binaryChunk);
 }
@@ -68,7 +68,6 @@ void main() {
         accessors: doc.accessors,
         bufferViews: doc.bufferViews,
         bufferData: bin,
-        coordinatePolicy: GltfCoordinatePolicy.bakeNative,
       );
       expect(
         document.payload(morph.deltas)!.bytes,

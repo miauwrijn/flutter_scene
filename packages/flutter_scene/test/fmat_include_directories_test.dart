@@ -9,8 +9,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:code_assets/code_assets.dart';
-import 'package:flutter_scene/src/fmat/build_materials.dart';
-import 'package:flutter_scene/src/generated_assets/generated_assets.dart';
+import 'package:scene3d/src/fmat/build_materials.dart';
+import 'package:scene_core/src/generated_assets/generated_assets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks/hooks.dart';
 
@@ -111,8 +111,10 @@ Directory _package() {
       'configVersion': 2,
       'packages': [
         {
-          'name': 'flutter_scene',
-          'rootUri': Directory.current.absolute.uri.toString(),
+          'name': 'scene3d',
+          'rootUri': Directory.current.absolute.uri
+              .resolve('../scene3d/')
+              .toString(),
           'packageUri': 'lib/',
         },
       ],

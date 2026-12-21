@@ -1,6 +1,8 @@
+import 'dart:typed_data';
+
 import 'package:flutter_scene/scene.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/render/custom_render_pass.dart'
+import 'package:scene3d/src/render/custom_render_pass.dart'
     show packPostShadowInfo;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
@@ -28,12 +30,36 @@ class _DepthPass extends CustomRenderPass {
   void execute(RenderPassContext context) {}
 }
 
+class _PostDofPass extends CustomRenderPass {
+  @override
+  String get name => 'post_dof';
+  @override
+  RenderStage get stage => RenderStage.afterDepthOfField;
+  @override
+  void execute(RenderPassContext context) {}
+}
+
 void main() {
   test(
     'CustomRenderPass.inputs defaults to empty; declared inputs surface',
     () {
       expect(_NoopPass().inputs, isEmpty);
       expect(_DepthPass().inputs, {RenderInput.depth, RenderInput.shadowMap});
+    },
+  );
+
+  test(
+    'RenderStage.afterDepthOfField sits between afterScene and beforeToneMapping',
+    () {
+      expect(
+        RenderStage.afterDepthOfField.index,
+        greaterThan(RenderStage.afterScene.index),
+      );
+      expect(
+        RenderStage.afterDepthOfField.index,
+        lessThan(RenderStage.beforeToneMapping.index),
+      );
+      expect(_PostDofPass().stage, RenderStage.afterDepthOfField);
     },
   );
 
@@ -68,5 +94,25 @@ void main() {
     expect(f[72], closeTo(1.0, 1e-6));
     expect(f[73], closeTo(0.9, 1e-6));
     expect(f[74], closeTo(0.8, 1e-6));
+  });
+
+  test('packPostShadowInfo carries the shadow strength in cascade_atlas.w', () {
+    double strengthOf(ByteData bytes) =>
+        bytes.buffer.asFloat32List(bytes.offsetInBytes, 80)[79];
+    final direction = Vector3(0.0, -1.0, 0.0);
+    final color = Vector3.all(1.0);
+    expect(strengthOf(packPostShadowInfo(const [], direction, color)), 1.0);
+    expect(
+      strengthOf(
+        packPostShadowInfo(const [], direction, color, shadowStrength: 0.25),
+      ),
+      0.25,
+    );
+    expect(
+      strengthOf(
+        packPostShadowInfo(const [], direction, color, shadowStrength: 3.0),
+      ),
+      1.0,
+    );
   });
 }

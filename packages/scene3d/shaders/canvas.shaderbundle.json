@@ -1,0 +1,206 @@
+{
+  "CanvasQuadVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_canvas_quad.vert"
+  },
+  "CanvasQuadFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_quad.frag"
+  },
+  "CanvasQuadSceneFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_quad_scene.frag"
+  },
+  "CanvasQuadCutoutFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_quad_cutout.frag"
+  },
+  "CanvasQuadSceneCutoutFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_quad_scene_cutout.frag"
+  },
+  "CanvasQuadDepthFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_quad_depth.frag"
+  },
+  "CanvasQuadShadowFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_quad_shadow.frag"
+  },
+  "CanvasQuadVelocityVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_canvas_quad_velocity.vert"
+  },
+  "CanvasQuadMaterialVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_canvas_quad_material.vert"
+  },
+  "CanvasQuadMaterialVelocityVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_canvas_quad_material_velocity.vert"
+  },
+  "CanvasShapeMaterialVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_canvas_shape_material.vert"
+  },
+  "CanvasShapeMaterialVelocityVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_canvas_shape_material_velocity.vert"
+  },
+  "CanvasGlyphMaterialVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_canvas_glyph_material.vert"
+  },
+  "CanvasGlyphMaterialVelocityVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_canvas_glyph_material_velocity.vert"
+  },
+  "CanvasQuadMaterialItemVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_canvas_quad_material_item.vert"
+  },
+  "CanvasQuadMaterialItemVelocityVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_canvas_quad_material_item_velocity.vert"
+  },
+  "CanvasShapeMaterialItemVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_canvas_shape_material_item.vert"
+  },
+  "CanvasShapeMaterialItemVelocityVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_canvas_shape_material_item_velocity.vert"
+  },
+  "CanvasGlyphMaterialItemVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_canvas_glyph_material_item.vert"
+  },
+  "CanvasGlyphMaterialItemVelocityVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_canvas_glyph_material_item_velocity.vert"
+  },
+  "CanvasQuadVelocityFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_quad_velocity.frag"
+  },
+  "CanvasShapeVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_canvas_shape.vert"
+  },
+  "CanvasShapeFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_shape.frag"
+  },
+  "CanvasGlyphVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_canvas_glyph.vert"
+  },
+  "CanvasGlyphFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_glyph.frag"
+  },
+  "CanvasColorGlyphFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_color_glyph.frag"
+  },
+  "CanvasTextAtlasFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_text_atlas.frag"
+  },
+  "TextVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_text.vert"
+  },
+  "TextDepthFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_text_depth.frag"
+  },
+  "TextMaskFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_text_mask.frag"
+  },
+  "TextColorFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_text_color.frag"
+  },
+  "TextColorDepthFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_text_color_depth.frag"
+  },
+  "TextColorMaskFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_text_color_mask.frag"
+  },
+  "UnlitTextFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_unlit_text.frag"
+  },
+  "TextEffectFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_text_effect.frag"
+  },
+  "CanvasShapeDepthFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_shape_depth.frag"
+  },
+  "CanvasShapeShadowFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_shape_shadow.frag"
+  },
+  "CanvasShapeVelocityFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_shape_velocity.frag"
+  },
+  "CanvasGlyphDepthFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_glyph_depth.frag"
+  },
+  "CanvasGlyphShadowFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_glyph_shadow.frag"
+  },
+  "CanvasGlyphVelocityFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_glyph_velocity.frag"
+  },
+  "CanvasColorGlyphDepthFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_color_glyph_depth.frag"
+  },
+  "CanvasColorGlyphShadowFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_color_glyph_shadow.frag"
+  },
+  "CanvasColorGlyphVelocityFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_color_glyph_velocity.frag"
+  },
+  "CanvasTextAtlasDepthFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_text_atlas_depth.frag"
+  },
+  "CanvasTextAtlasShadowFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_text_atlas_shadow.frag"
+  },
+  "CanvasTextAtlasVelocityFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_text_atlas_velocity.frag"
+  },
+  "CanvasShapeVelocityVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_canvas_shape_velocity.vert"
+  },
+  "CanvasGlyphVelocityVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_canvas_glyph_velocity.vert"
+  },
+  "CanvasCoverageVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_canvas_coverage.vert"
+  },
+  "CanvasCoverageFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_canvas_coverage.frag"
+  }
+}

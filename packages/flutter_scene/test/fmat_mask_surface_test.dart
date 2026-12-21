@@ -8,12 +8,12 @@ import 'dart:io';
 
 import 'package:flutter_gpu_shaders/environment.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fmat/fmat.dart';
+import 'package:scene3d/src/fmat/fmat.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fmat/fmat_emitter.dart'
+import 'package:scene3d/src/fmat/fmat_emitter.dart'
     show kMaskSurfaceDefine, materialHasMaskSurface;
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fmat/runtime_compile.dart';
+import 'package:scene3d/src/fmat/runtime_compile.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _ground = '''
@@ -47,13 +47,21 @@ void main() async {
     expect(buildSidecar(material)['mask_surface'], {
       'albedo': 'GroundMaskAlbedo',
       'normal': 'GroundMaskNormal',
+      'prepass': 'GroundMaskPrepass',
     });
     for (final kind in MaskSurfaceKind.values) {
       final source = emitFragmentGlsl(material, maskSurface: kind);
       expect(source, contains('#define $kMaskSurfaceDefine'));
       expect(source, contains('#define ${kind.define}'));
       expect(source, contains('Surface(material);'));
-      expect(source, contains('uniform MaskInfo'));
+      expect(
+        source,
+        contains(
+          kind == MaskSurfaceKind.prepass
+              ? 'uniform PrepassSurfaceInfo'
+              : 'uniform MaskInfo',
+        ),
+      );
       // Only its own kind's define.
       for (final other in MaskSurfaceKind.values) {
         if (other != kind) expect(source, isNot(contains(other.define)));
@@ -146,6 +154,7 @@ sky {
       expect(metadata['mask_surface'], {
         'albedo': 'GroundMaskAlbedo',
         'normal': 'GroundMaskNormal',
+        'prepass': 'GroundMaskPrepass',
       });
     } finally {
       cacheDir.deleteSync(recursive: true);

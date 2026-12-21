@@ -8,9 +8,9 @@ library;
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter_scene/src/importer/gltf.dart';
+import 'package:scene3d/src/importer/gltf.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/importer/src/gltf/bounds_baker.dart';
+import 'package:scene3d/src/importer/src/gltf/bounds_baker.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fixtures.dart';
@@ -32,14 +32,12 @@ void _comparePacked(String name) {
         accessors: compressedDoc.accessors,
         bufferViews: compressedDoc.bufferViews,
         bufferData: compressedBin,
-        coordinatePolicy: GltfCoordinatePolicy.bakeNative,
       );
       final reference = packGltfPrimitive(
         primitive: decodedDoc.meshes[m].primitives[p],
         accessors: decodedDoc.accessors,
         bufferViews: decodedDoc.bufferViews,
         bufferData: decodedBin,
-        coordinatePolicy: GltfCoordinatePolicy.bakeNative,
       );
       expect(packed.vertexCount, reference.vertexCount);
       expect(packed.isSkinned, reference.isSkinned);
@@ -174,7 +172,6 @@ void main() {
         accessors: accessors,
         bufferViews: views,
         bufferData: data,
-        coordinatePolicy: GltfCoordinatePolicy.bakeNative,
       );
     }
 

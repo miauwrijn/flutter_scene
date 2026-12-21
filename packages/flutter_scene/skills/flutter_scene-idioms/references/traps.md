@@ -90,22 +90,21 @@ mesh node and the skeleton under a shared node and move that. Still silent.
 
 ---
 
-## 6. Replacing the transform of a runtime-imported model root
+## 6. Viewing an imported model from the `-Z` side
 
 **Mistake.**
 ```dart
-final model = await Node.fromGlbAsset('assets/ship.glb');
-model.localTransform = Matrix4.translation(v);   // wipes the handedness flip
+final model = await Node.fromGlbAsset('assets/sign.glb');
+scene.add(model);
+final orbit = OrbitCameraController(target: Vector3.zero(), azimuth: pi);
 ```
 
-**Symptom.** The model renders mirrored through Z (asymmetric geometry reversed, text backwards) with
-normals and IBL wrong for the mirrored orientation. It still draws and is not obviously broken.
+**Symptom.** The model shows its back. A double-sided sign or decal reads as a mirror image, so it
+looks like the importer flipped the model.
 
-**Do instead.** The runtime glTF importer synthesizes a root carrying a `scale(1, 1, -1)` handedness
-flip. Do not overwrite it. Parent that node under a new `Node` and transform the parent, or
-pre-multiply your transform by the existing `localTransform`. (The offline `.fscene`/`loadScene` path
-bakes handedness into the vertices, so its roots are identity and do not have this trap.) Still
-silent.
+**Do instead.** A glTF model's front faces `+Z`, toward a camera at `(0, 0, d)` looking down `-Z`,
+which is where the default camera and `OrbitCameraController(azimuth: 0)` sit. To turn a model toward
+something, use `node.lookAt(target, modelFront: true)`. Still silent.
 
 ---
 
@@ -221,7 +220,7 @@ crosses and angular probes are not supported. Still silent.
 
 **Symptom.** The mesh is invisible from outside and visible from inside; a closed shape looks hollow or inside-out; lighting is inverted where it shows. ("See-through faces.")
 
-**Do instead.** flutter_scene's front faces wind COUNTER-CLOCKWISE (CCW) in model space around the outward face normal, matching glTF. Ensure triangle indices wind CCW when viewed from outside the surface, or omit `normals` and let `GeometryBuilder` derive them from your winding. Still silent.
+**Do instead.** flutter_scene's front faces wind COUNTER-CLOCKWISE (CCW) in model space around the outward face normal (`(p1 - p0).cross(p2 - p0)` points outward), matching glTF. Pass `outwardHint` to `GeometryBuilder.addQuad` or `GeometryBuilder.addTriangle` so reversed vertex order flips automatically, or verify meshes with `builder.findWindingIssues()`/`scene.findInvertedMeshes()`. Debug builds log a warning from `MeshGeometry.fromArrays` when triangles oppose authored normals or when a closed watertight solid has negative signed volume; open shells without authored normals still need visual confirmation with `SurfaceDebugChannel.faceOrientation`.
 
 ---
 
@@ -319,11 +318,11 @@ Still silent.
 
 **Mistake.**
 ```dart
-final m = PhysicallyBasedMaterial()..vertexColorWeight = 0.0;
-m.clearcoat = 1.0;   // or sheen/transmission/anisotropy/ior != 1.5/any extension texture
+final m = PhysicallyBasedMaterial(definition: clearcoatDefinition)..vertexColorWeight = 0.0;
+// or a definition with sheen/transmission/anisotropy/iridescence/a specular map
 ```
 
-**Symptom.** Vertex colors snap back to full strength the moment an unrelated extension is enabled.
+**Symptom.** Vertex colors stay at full strength on a material whose definition lists an extension.
 On a vertex-colored import, an abrupt tint change with no plausible cause. (The same gap silently
 drops `specularAntiAliasingVariance` and `specularAntiAliasingThreshold` on the variant path.)
 
@@ -415,7 +414,7 @@ runtime on the device, not at build).
 
 ## 27. `RenderView.viewport` with a `target` set
 
-**Mistake.** `RenderView(camera: cam, target: myRenderTexture, viewport: Rect.fromLTWH(0, 0, 0.5, 1))`
+**Mistake.** `RenderView(camera: cam, target: myRenderTexture, viewport: Rect2D.fromLTWH(0, 0, 0.5, 1))`
 expecting a half-width render into the texture.
 
 **Symptom.** The view fills the entire render texture; the passed `viewport` is ignored. Reads as
@@ -605,13 +604,23 @@ Still silent.
 
 ---
 
-## 41. Computing a camera or node right vector with `forward.cross(up)` or `+Z` orbit tangents
+## 41. Assuming local `+Z` is forward on cameras, nodes, or lights
 
-**Mistake.** Writing `final right = forward.cross(up).normalized()`, or placing an orbit camera at `target + Vector3(d * sin(azimuth), y, d * cos(azimuth))` and using `Vector3(cos(azimuth), 0, -sin(azimuth))` as its horizontal right vector.
+**Mistake.** Placing a camera at `(0, 0, -5)` expecting `+X` to be on the right of the screen, or aiming a node's local `+Z` axis toward a target when building custom camera or light rigs.
 
-**Symptom.** Horizontal camera strafing (`A`/`D`) and click-drag panning move in the exact opposite horizontal direction from expected, while vertical movement (`W`/`S` and vertical drag) works normally.
+**Symptom.** Cameras placed on the `-Z` side looking along `+Z` mirror world `+X` to the left of the screen, and custom directional/spot lights aimed along local `+Z` shine away from the target.
 
-**Do instead.** `flutter_scene`'s view space is left-handed (`+Z` forward into the screen, `+Y` up, `+X` right), while `package:vector_math`'s `cross()` is right-handed, so `forward.cross(up)` yields `-right` (screen-left). Likewise, when a camera sits on the `+Z` side of the origin looking along `-Z`, world `+X` is on the left of the screen (`right = Vector3(-cos(azimuth), 0, sin(azimuth))`). Read `camera.right`, `camera.horizontalRight`, `camera.horizontalForward`, or `node.right` directly, or compute `up.cross(forward).normalized()`. Prefer `OrbitCameraController`, `FollowCameraController`, or `FlyCameraController` over hand-rolled spherical camera math.
+**Do instead.** `flutter_scene` uses a right-handed world coordinate system (`+X` right, `+Y` up, `+Z` out of the screen toward the viewer, `-Z` forward), matching glTF 2.0 and `package:vector_math`. A default camera sits on the `+Z` side (`(0, 0, 5)`) looking along `-Z`, `node.forward` returns the node's world `-Z` direction, and `node.lookAt(target)` aims local `-Z` at `target` (`modelFront: true` aims local `+Z`, the glTF front, for turning an imported character toward something). Read `camera.right`, `camera.horizontalRight`, `camera.horizontalForward`, or `node.right` directly (or compute `forward.cross(up).normalized()`), and prefer `OrbitCameraController`, `FollowCameraController`, or `FlyCameraController` over hand-rolled spherical camera math.
+
+---
+
+## 42. Assigning a Flutter color straight to an engine color field
+
+**Mistake.** `material.baseColorFactor = Vector4(c.r, c.g, c.b, c.a)` from a Flutter `Color`, `..baseColorFactor = vm.Colors.cadetBlue`, or the same for `emissiveFactor`, a light's `color`, or `Fog.color`, then expecting the surface to match a widget of that color.
+
+**Symptom.** Midtones come out lighter and washed out, because the fields are linear and the values are sRGB. Unlit white still renders as 240, not 255, because the default `pbrNeutral` tone curve rolls off highlights.
+
+**Do instead.** Convert with `material.setBaseColor(color)`, `setEmissiveColor`, `light.setColor`, `fog.setColor`, or `color.toLinearRgba()`/`toLinearRgb()` for any other linear field. For an all-flat scene, set `scene.toneMapping = ToneMappingMode.linear` (with `exposure` 1.0) so the resolve is identity. When the rest of the scene keeps its tone curve, set `displayReferred = true` on the `UnlitMaterial`s that must match; they composite past the tone curve at the cost of one extra layer and pass, cast no shadows, and do not sort against translucent geometry. Unenforceable at runtime.
 
 ---
 

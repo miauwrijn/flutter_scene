@@ -5,8 +5,12 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter_scene/scene.dart' show BloomSettings;
-import 'package:flutter_scene/src/render/bloom_pass.dart';
+import 'package:flutter_scene/src/flutter/geometry_conversions.dart';
+import 'package:scene3d/src/render/bloom_pass.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+String _thresholdSource() =>
+    File('shaders/flutter_scene_bloom_threshold.frag').readAsStringSync();
 
 void main() {
   test('a shorter bloom chain keeps its brightness', () {
@@ -32,14 +36,18 @@ void main() {
     const header = ui.Size(820, 760);
     const overlay = ui.Size(820, 2568);
     double texel(ui.Size view, {double? reference}) =>
-        view.height / bloomBaseSize(view, reference: reference).height;
+        view.height /
+        bloomBaseSize(view.toSize2D(), reference: reference).height;
     expect(texel(overlay), greaterThan(texel(header) * 3));
     expect(
       texel(overlay, reference: 820),
       closeTo(texel(header, reference: 820), 1e-9),
     );
     // The view measured against its own size is unchanged.
-    expect(bloomBaseSize(header, reference: 820), bloomBaseSize(header));
+    expect(
+      bloomBaseSize(header.toSize2D(), reference: 820),
+      bloomBaseSize(header.toSize2D()),
+    );
   });
 
   test('the default scatter weights every mip equally', () {
@@ -93,17 +101,16 @@ void main() {
     'firefly suppression is on by default and only weights the threshold',
     () {
       expect(BloomSettings().fireflySuppression, isTrue);
-      final source = File(
-        'shaders/flutter_scene_bloom_threshold.frag',
-      ).readAsStringSync();
-      // The plain box stage of a two-stage prefilter averages unweighted.
-      expect(
-        source,
-        contains(
-          'float scale = threshold_info.apply_threshold > 0.5\n'
-          '      ? threshold_info.firefly_scale',
-        ),
-      );
+      final source = _thresholdSource();
+      // The plain stage reads no firefly weight; thresholding taps each texel.
+      final main = source.substring(source.indexOf('void main()'));
+      final box = main.indexOf('if (threshold_info.apply_threshold < 0.5)');
+      final reduction = main.indexOf('ReduceBox(');
+      final threshold = main.indexOf('ThresholdBox(');
+      expect(box, isNonNegative);
+      expect(reduction, greaterThan(box));
+      expect(threshold, greaterThan(reduction));
+      expect(main, isNot(contains('firefly_scale')));
       // Weights stay local to aligned 2x2 groups, so a uniformly bright region
       // keeps its full brightness.
       expect(source, contains('const int kMaxGroups = kMaxTaps / 2 + 1;'));
@@ -112,11 +119,9 @@ void main() {
 
   test('highlights compress softly toward 1000 before they bloom', () {
     expect(BloomSettings().highlight, 1000.0);
-    final source = File(
-      'shaders/flutter_scene_bloom_threshold.frag',
-    ).readAsStringSync();
-    // Compression runs before the threshold, and only in the thresholded stage.
-    final early = source.indexOf('if (threshold_info.apply_threshold < 0.5)');
+    final source = _thresholdSource();
+    // Compression runs before the threshold, within each texel's tap.
+    final early = source.indexOf('vec3 Threshold(');
     final compress = source.indexOf(
       '1.0 / (1.0 + brightness / threshold_info.highlight)',
     );
@@ -127,9 +132,7 @@ void main() {
   });
 
   test('the threshold shader loop bound matches the Dart cap', () {
-    final source = File(
-      'shaders/flutter_scene_bloom_threshold.frag',
-    ).readAsStringSync();
+    final source = _thresholdSource();
     expect(source, contains('const int kMaxTaps = $kMaxBloomThresholdTaps;'));
   });
 }

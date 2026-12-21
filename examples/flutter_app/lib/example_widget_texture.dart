@@ -39,7 +39,7 @@ class _ExampleWidgetTextureState extends State<ExampleWidgetTexture> {
   bool _looking = false;
   bool _recursive = false;
 
-  PreprocessedMaterial? _material;
+  FmatMaterial? _material;
   WidgetComponent? _component;
   double _elapsedSeconds = 0.0;
   final EnvironmentSelector _environmentSelector = EnvironmentSelector();
@@ -118,14 +118,18 @@ class _ExampleWidgetTextureState extends State<ExampleWidgetTexture> {
   bool _overWidget(Offset position, Size viewSize) {
     final camera = _camera;
     if (camera == null || viewSize.isEmpty) return false;
-    final hit = scene.raycast(camera.screenPointToRay(position, viewSize));
+    final hit = scene.raycast(
+      camera.screenPointToRay(position.toVector2(), viewSize.toSize2D()),
+    );
     return hit?.node.getComponent<WidgetComponent>() != null;
   }
 
   void _updateWidgetInputDebug(Offset position, Size viewSize) {
     final camera = _camera;
     if (camera == null || viewSize.isEmpty) return;
-    final hit = scene.raycast(camera.screenPointToRay(position, viewSize));
+    final hit = scene.raycast(
+      camera.screenPointToRay(position.toVector2(), viewSize.toSize2D()),
+    );
     final label = hit == null
         ? 'no hit'
         : '${hit.node.name.isEmpty ? '(unnamed)' : hit.node.name}  '

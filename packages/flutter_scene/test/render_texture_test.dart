@@ -9,7 +9,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/widgets.dart' show SizedBox;
 import 'package:flutter_scene/scene.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/render/frame_transients.dart';
+import 'package:scene3d/src/render/frame_transients.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -156,7 +156,7 @@ void main() {
   testWidgets('a scene-owned texture view renders into its target', (
     tester,
   ) async {
-    await Scene.initializeStaticResources();
+    await tester.runAsync(Scene.initializeStaticResources);
 
     final scene = Scene();
     final target = RenderTexture(width: 16, height: 16);

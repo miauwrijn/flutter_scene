@@ -17,14 +17,19 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_scene/scene.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/material/physical_material_variant.dart';
+import 'package:scene3d/src/material/physical_material_variant.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/render/smaa_pass.dart';
+import 'package:scene3d/src/render/smaa_pass.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 const _size = 256;
+
+final _clearcoatDefinition = FmatMaterial.define(
+  PhysicallyBasedMaterial.source,
+  features: const {PhysicallyBasedFeature.clearcoat},
+);
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -85,6 +90,7 @@ void main() {
 
     final load = Stopwatch()..start();
     material
+      ..definition = _clearcoatDefinition
       ..clearcoat = 1.0
       ..clearcoatRoughness = 0.0;
     final pendingAtSet = physicalMaterialResourcesPending;
@@ -194,7 +200,8 @@ void main() {
       Node(
         mesh: Mesh(
           SphereGeometry(radius: 1.2),
-          PhysicallyBasedMaterial()..clearcoat = 1.0,
+          PhysicallyBasedMaterial(definition: _clearcoatDefinition)
+            ..clearcoat = 1.0,
         ),
       ),
     );
@@ -230,6 +237,8 @@ class _ClearcoatOnTick extends Component {
   void update(double deltaSeconds) {
     if (!armed) return;
     armed = false;
-    material.clearcoat = 1.0;
+    material
+      ..definition = _clearcoatDefinition
+      ..clearcoat = 1.0;
   }
 }

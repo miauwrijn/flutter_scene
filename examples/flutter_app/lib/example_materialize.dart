@@ -74,9 +74,9 @@ class _ExampleMaterializeState extends State<ExampleMaterialize> {
   // One shell material per imported primitive (each carries that primitive's
   // textures), and one wire/glass pass per mesh node (each carries that
   // node's world transform).
-  final List<PreprocessedMaterial> _shellMaterials = [];
-  final List<(PreprocessedMaterial, LineSegmentsGeometry)> _wirePasses = [];
-  final List<(Node, PreprocessedMaterial)> _glassPasses = [];
+  final List<FmatMaterial> _shellMaterials = [];
+  final List<(FmatMaterial, LineSegmentsGeometry)> _wirePasses = [];
+  final List<(Node, FmatMaterial)> _glassPasses = [];
 
   final Node _spin = Node(name: 'materialize_spin');
 
@@ -87,7 +87,7 @@ class _ExampleMaterializeState extends State<ExampleMaterialize> {
   final vm.Vector3 _center = vm.Vector3.zero();
   double get _range => math.max(_maxH - _minH, 1e-3);
 
-  PerspectiveCamera _camera = PerspectiveCamera(position: vm.Vector3(0, 0, -3));
+  PerspectiveCamera _camera = PerspectiveCamera(position: vm.Vector3(0, 0, 3));
 
   // Timeline owns the frame-driven progress and exposes it to the playback
   // bar without rebuilding the whole scene on every tick.
@@ -187,11 +187,11 @@ class _ExampleMaterializeState extends State<ExampleMaterialize> {
       _spin.add(helmet);
       scene.add(_spin);
 
-      // Frame the model on the -Z side (after the importer's scene-root Z flip
-      // glTF models face -Z), angled slightly up and to the side.
+      // Frame the model from its +Z front, angled slightly up and to the
+      // side.
       _camera = PerspectiveCamera.framing(
         bounds,
-        direction: vm.Vector3(0.4, 0.5, -2.6),
+        direction: vm.Vector3(0.4, 0.5, 2.6),
       );
 
       _applySettings();
@@ -205,7 +205,7 @@ class _ExampleMaterializeState extends State<ExampleMaterialize> {
 
   /// Copies the imported material's textures and factors into the shell
   /// material's mirrored PBR parameters.
-  void _bindShellInputs(PreprocessedMaterial shell, Material imported) {
+  void _bindShellInputs(FmatMaterial shell, Material imported) {
     if (imported is! PhysicallyBasedMaterial) return;
     void bind(String name, TextureSource? source) {
       final texture = source?.sampledTexture;

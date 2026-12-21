@@ -27,6 +27,7 @@ class NodeChange {
     this.name = false,
     this.layers = false,
     this.visible = false,
+    this.renderOrder = false,
     this.reparented = false,
     this.components = false,
     this.skin = false,
@@ -46,6 +47,9 @@ class NodeChange {
 
   /// The visibility flag changed.
   final bool visible;
+
+  /// The render order changed.
+  final bool renderOrder;
 
   /// The node's parent changed (it moved in the hierarchy).
   final bool reparented;
@@ -142,6 +146,7 @@ SceneDiff diffScene(SceneDocument oldDocument, SceneDocument newDocument) {
       name: oldNode.name != newNode.name,
       layers: oldNode.layers != newNode.layers,
       visible: oldNode.visible != newNode.visible,
+      renderOrder: oldNode.renderOrder != newNode.renderOrder,
       reparented: oldParents[id] != newParents[id],
       components:
           !_componentsEqual(oldNode.components, newNode.components) ||
@@ -158,6 +163,7 @@ SceneDiff diffScene(SceneDocument oldDocument, SceneDocument newDocument) {
         change.name ||
         change.layers ||
         change.visible ||
+        change.renderOrder ||
         change.reparented ||
         change.components ||
         change.skin) {
@@ -295,6 +301,7 @@ bool _skinsEqual(
   }
   if (!_listEquals(oldSkin.joints, newSkin.joints)) return false;
   if (oldSkin.skeleton != newSkin.skeleton) return false;
+  if (oldSkin.legacyLeftHanded != newSkin.legacyLeftHanded) return false;
   if (newSkin.joints.any(staleNodes.contains)) return false;
   return _payloadsEqual(
     oldDocument.payload(oldSkin.inverseBindMatrices),
@@ -324,6 +331,9 @@ bool _animationsChanged(
     final newAnimation = newDocument.animations[id]!;
     if (oldAnimation == null) return true;
     if (oldAnimation.name != newAnimation.name) return true;
+    if (oldAnimation.legacyLeftHanded != newAnimation.legacyLeftHanded) {
+      return true;
+    }
     if (oldAnimation.channels.length != newAnimation.channels.length ||
         oldAnimation.pathChannels.length != newAnimation.pathChannels.length) {
       return true;
@@ -333,7 +343,8 @@ bool _animationsChanged(
       final newChannel = newAnimation.channels[i];
       if (oldChannel.target != newChannel.target ||
           oldChannel.targetName != newChannel.targetName ||
-          oldChannel.property != newChannel.property) {
+          oldChannel.property != newChannel.property ||
+          oldChannel.interpolation != newChannel.interpolation) {
         return true;
       }
       if (retargeted.contains(newChannel.target)) return true;
@@ -344,6 +355,18 @@ bool _animationsChanged(
           !_payloadsEqual(
             oldDocument.payload(oldChannel.keyframes),
             newDocument.payload(newChannel.keyframes),
+          ) ||
+          !_optionalPayloadsEqual(
+            oldDocument,
+            oldChannel.inTangents,
+            newDocument,
+            newChannel.inTangents,
+          ) ||
+          !_optionalPayloadsEqual(
+            oldDocument,
+            oldChannel.outTangents,
+            newDocument,
+            newChannel.outTangents,
           )) {
         return true;
       }
@@ -354,7 +377,7 @@ bool _animationsChanged(
       if (oldChannel.target != newChannel.target ||
           oldChannel.targetName != newChannel.targetName ||
           oldChannel.path != newChannel.path ||
-          oldChannel.step != newChannel.step) {
+          oldChannel.interpolation != newChannel.interpolation) {
         return true;
       }
       if (retargeted.contains(newChannel.target)) return true;
@@ -365,6 +388,18 @@ bool _animationsChanged(
           !_payloadsEqual(
             oldDocument.payload(oldChannel.keyframes),
             newDocument.payload(newChannel.keyframes),
+          ) ||
+          !_optionalPayloadsEqual(
+            oldDocument,
+            oldChannel.inTangents,
+            newDocument,
+            newChannel.inTangents,
+          ) ||
+          !_optionalPayloadsEqual(
+            oldDocument,
+            oldChannel.outTangents,
+            newDocument,
+            newChannel.outTangents,
           )) {
         return true;
       }
@@ -372,6 +407,19 @@ bool _animationsChanged(
   }
   return false;
 }
+
+bool _optionalPayloadsEqual(
+  SceneDocument oldDocument,
+  LocalId? oldId,
+  SceneDocument newDocument,
+  LocalId? newId,
+) =>
+    (oldId == null) == (newId == null) &&
+    (oldId == null ||
+        _payloadsEqual(
+          oldDocument.payload(oldId),
+          newDocument.payload(newId!),
+        ));
 
 bool _payloadsEqual(PayloadSpec? a, PayloadSpec? b) {
   final aBytes = a?.bytes;

@@ -6,10 +6,15 @@ import 'dart:io';
 
 import 'package:flutter_gpu_shaders/environment.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fmat/build_materials.dart';
+import 'package:scene3d/src/fmat/build_materials.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fmat/fmat.dart';
+import 'package:scene3d/src/fmat/fmat.dart';
+// ignore: implementation_imports
+import 'package:scene3d/src/fmat/fmat_emitter.dart'
+    show engineFragmentSamplerCount;
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/engine_manifest.dart';
 
 FmatCompilation _compile(String name) {
   final path = 'assets/materials/$name.fmat';
@@ -29,6 +34,14 @@ bool _hasNamedResource(Object? value, String name) {
 
 /// The backends a lit variant has to compile for.
 const _backends = ['--opengl-es', '--metal-desktop', '--vulkan'];
+
+/// The text entries of the physical opaque material (`text: true`).
+const _physicalOpaqueText = {
+  'PhysicalOpaqueText',
+  'PhysicalOpaqueTextShadow',
+  'PhysicalOpaqueTextCube',
+  'PhysicalOpaqueTextShadowCube',
+};
 
 Future<Object?> _compileReflection(
   Uri impellerc,
@@ -82,9 +95,7 @@ Future<Object?> _compileVertexReflection(
 
 void main() {
   test('materials guard their shadow sampler layout', () {
-    final manifest =
-        jsonDecode(File('shaders/base.shaderbundle.json').readAsStringSync())
-            as Map<String, dynamic>;
+    final manifest = engineManifest('base');
     final sampling = File(
       'shaders/material_shadow_sampling.glsl',
     ).readAsStringSync();
@@ -120,6 +131,7 @@ void main() {
         'PhysicalOpaqueShadow',
         'PhysicalOpaqueCube',
         'PhysicalOpaqueShadowCube',
+        ..._physicalOpaqueText,
       }),
     );
     final temp = Directory.systemTemp.createTempSync('physical_variants');
@@ -157,6 +169,67 @@ void main() {
   // sampler has to displace an existing one rather than extend the set.
   const maxFragmentSamplers = 15;
 
+  // The parser's budget check counts engine samplers from the material's
+  // settings rather than compiling, so pin that count to what the emitted
+  // shaders actually declare for every corpus and shipped material.
+  test('engine sampler count matches the compiled shaders', () async {
+    final temp = Directory.systemTemp.createTempSync('sampler_count');
+    try {
+      final impellerc = await findImpellerC();
+      final files =
+          [
+              ...Directory('../flutter_scene/test/fmat_corpus').listSync(),
+              ...Directory('assets/materials').listSync(),
+            ].whereType<File>().where((f) => f.path.endsWith('.fmat')).toList()
+            ..sort((a, b) => a.path.compareTo(b.path));
+      expect(files, isNotEmpty);
+      for (final file in files) {
+        final compiled = compileFmat(
+          file.readAsStringSync(),
+          fileName: file.path,
+        );
+        final m = compiled.material;
+        final predicted =
+            engineFragmentSamplerCount(
+              domain: m.domain,
+              shadingModel: m.shadingModel,
+              blending: m.blending,
+              engineInputs: m.engineInputs,
+              environmentLighting: m.environmentLighting,
+              useEnvironment: m.useEnvironment,
+            ) +
+            m.parameters.where((p) => p.isSampler && !p.vertexStage).length;
+        final variants = emitFragmentShaderVariants(
+          compiled,
+          generateShadowVariant: true,
+        );
+        var actual = 0;
+        for (final variant in variants.entries) {
+          final reflection =
+              await _compileReflection(
+                    impellerc,
+                    temp,
+                    variant.key,
+                    variant.value,
+                    backend: '--vulkan',
+                  )
+                  as Map<String, Object?>;
+          final samplers = reflection['sampled_images']! as List<Object?>;
+          if (samplers.length > actual) actual = samplers.length;
+        }
+        expect(
+          actual,
+          predicted,
+          reason:
+              '${file.path} compiles to $actual fragment samplers but '
+              'engineFragmentSamplerCount predicts $predicted.',
+        );
+      }
+    } finally {
+      temp.deleteSync(recursive: true);
+    }
+  }, timeout: const Timeout(Duration(minutes: 10)));
+
   test('lit material variants fit the fragment texture-unit budget', () async {
     final temp = Directory.systemTemp.createTempSync('sampler_budget');
     try {
@@ -171,6 +244,7 @@ void main() {
           _compile(name),
           generateShadowVariant: true,
           generateLightmapVariant: name == 'physical_opaque',
+          generateParallaxVariant: name == 'physical_opaque',
         );
         for (final variant in variants.entries) {
           final reflection =
@@ -205,11 +279,12 @@ void main() {
       // Pinned so a new engine sampler shows up as a failure here rather than
       // as a rejected skinned draw on a minimum-spec driver. The irradiance
       // field left this untouched because it rides the coefficient texture.
-      expect(worst, 14);
+      // sun_visibility (an application's screen-space sun shadow) takes the last.
+      expect(worst, 15);
     } finally {
       temp.deleteSync(recursive: true);
     }
-  });
+  }, timeout: const Timeout(Duration(minutes: 10)));
 
   // GLES exposes one combined pool of texture units, vertex stage first, and
   // the ES 3.0 minimum is 16 total. The fragment cap above only holds the
@@ -278,21 +353,21 @@ void main() {
     try {
       final impellerc = await findImpellerC();
       for (final entry in [
-        'flutter_scene_standard',
-        'flutter_scene_standard_cube',
-        'flutter_scene_standard_lightmap',
-        'flutter_scene_standard_lightmap_cube',
-        'flutter_scene_standard_no_shadow',
-        'flutter_scene_standard_no_shadow_cube',
-        'flutter_scene_standard_lightmap_no_shadow',
-        'flutter_scene_standard_lightmap_no_shadow_cube',
+        'StandardFragment',
+        'StandardCubeFragment',
+        'StandardLightmapFragment',
+        'StandardLightmapCubeFragment',
+        'StandardNoShadowFragment',
+        'StandardNoShadowCubeFragment',
+        'StandardLightmapNoShadowFragment',
+        'StandardLightmapNoShadowCubeFragment',
       ]) {
         final reflection =
             await _compileReflection(
                   impellerc,
                   temp,
                   entry,
-                  File('shaders/$entry.frag').readAsStringSync(),
+                  standardEntrySource(entry),
                 )
                 as Map<String, Object?>;
         final samplers = reflection['sampled_images']! as List<Object?>;
@@ -308,6 +383,79 @@ void main() {
       temp.deleteSync(recursive: true);
     }
   });
+
+  // Text variants of the lit shaders add the glyph data sampler and leave
+  // out SSAO, which only opaque surfaces take, so a text variant never
+  // declares more than the worst lit variant without text. Glyph quads read
+  // no vertex sampler, so their combined count is the fragment count.
+  test('text variants trade SSAO for glyph data in the budget', () async {
+    final temp = Directory.systemTemp.createTempSync('text_sampler_budget');
+    try {
+      final impellerc = await findImpellerC();
+      for (final backend in _backends) {
+        final vertex =
+            await _compileVertexReflection(
+                  impellerc,
+                  temp,
+                  'flutter_scene_text',
+                  File('shaders/flutter_scene_text.vert').readAsStringSync(),
+                  backend: backend,
+                )
+                as Map<String, Object?>;
+        expect(
+          vertex['sampled_images'] as List<Object?>? ?? const [],
+          isEmpty,
+          reason: 'TextVertex reads no sampler on $backend.',
+        );
+        final physical = emitFragmentShaderVariants(
+          _compile('physical_opaque'),
+          generateShadowVariant: true,
+        );
+        final sources = {
+          for (final entry in [
+            'StandardTextFragment',
+            'StandardTextCubeFragment',
+            'StandardTextNoShadowFragment',
+            'StandardTextNoShadowCubeFragment',
+          ])
+            entry: standardEntrySource(entry),
+          for (final entry in [
+            'flutter_scene_unlit_text',
+            'flutter_scene_text_depth',
+            'flutter_scene_text_mask',
+            'flutter_scene_text_color',
+            'flutter_scene_text_color_depth',
+            'flutter_scene_text_color_mask',
+            'flutter_scene_text_effect',
+          ])
+            entry: File('shaders/$entry.frag').readAsStringSync(),
+          // The physical extensions on glyphs, the fullest text layout.
+          for (final entry in _physicalOpaqueText) entry: physical[entry]!,
+        };
+        for (final MapEntry(key: entry, value: source) in sources.entries) {
+          final reflection =
+              await _compileReflection(
+                    impellerc,
+                    temp,
+                    entry,
+                    source,
+                    backend: backend,
+                  )
+                  as Map<String, Object?>;
+          final samplers = reflection['sampled_images']! as List<Object?>;
+          expect(
+            samplers,
+            hasLength(lessThanOrEqualTo(maxFragmentSamplers)),
+            reason: '$entry declares ${samplers.length} fragment samplers.',
+          );
+          expect(_hasNamedResource(reflection, 'glyph_data'), isTrue);
+          expect(_hasNamedResource(reflection, 'ssao_texture'), isFalse);
+        }
+      }
+    } finally {
+      temp.deleteSync(recursive: true);
+    }
+  }, timeout: const Timeout(Duration(minutes: 10)));
 
   test('the baked lightmap ships as a define-gated variant axis', () {
     final compiled = _compile('physical_opaque');
@@ -332,6 +480,8 @@ void main() {
         'PhysicalOpaqueLightmapShadow',
         'PhysicalOpaqueLightmapCube',
         'PhysicalOpaqueLightmapShadowCube',
+        // Glyph quads carry no lightmap, so text takes no lightmap twin.
+        ..._physicalOpaqueText,
       }),
     );
     // The axis adds entries; it does not disturb the ones already shipping.
@@ -397,12 +547,12 @@ void main() {
         'flutter_scene_standard': File(
           'shaders/flutter_scene_standard.frag',
         ).readAsStringSync(),
-        'flutter_scene_standard_lightmap': File(
-          'shaders/flutter_scene_standard_lightmap.frag',
-        ).readAsStringSync(),
-        'flutter_scene_standard_lightmap_cube': File(
-          'shaders/flutter_scene_standard_lightmap_cube.frag',
-        ).readAsStringSync(),
+        'flutter_scene_standard_lightmap': standardEntrySource(
+          'StandardLightmapFragment',
+        ),
+        'flutter_scene_standard_lightmap_cube': standardEntrySource(
+          'StandardLightmapCubeFragment',
+        ),
       };
       for (final backend in _backends) {
         for (final entry in entries.entries) {
@@ -442,47 +592,31 @@ void main() {
   }, timeout: const Timeout(Duration(minutes: 10)));
 
   test('the base bundle ships the lightmap standard entries', () {
-    final manifest =
-        jsonDecode(File('shaders/base.shaderbundle.json').readAsStringSync())
-            as Map<String, dynamic>;
-
-    expect(
-      manifest['StandardLightmapFragment']['file'],
-      'shaders/flutter_scene_standard_lightmap.frag',
-    );
-    expect(
-      manifest['StandardLightmapCubeFragment']['file'],
-      'shaders/flutter_scene_standard_lightmap_cube.frag',
-    );
+    final manifest = engineManifest('base');
     for (final entry in [
-      'flutter_scene_standard_lightmap',
-      'flutter_scene_standard_lightmap_cube',
+      'StandardLightmapFragment',
+      'StandardLightmapCubeFragment',
     ]) {
-      final source = File('shaders/$entry.frag').readAsStringSync();
+      expect(manifest, contains(entry));
+      final source = standardEntrySource(entry);
       expect(source, contains('#define FLUTTER_SCENE_LIGHTMAP'));
       expect(source, contains('#include <flutter_scene_standard.frag>'));
     }
   });
 
   test('the base bundle ships the no-shadow standard entries', () async {
-    final manifest =
-        jsonDecode(File('shaders/base.shaderbundle.json').readAsStringSync())
-            as Map<String, dynamic>;
-
-    const entries = {
-      'StandardNoShadowFragment': 'flutter_scene_standard_no_shadow',
-      'StandardNoShadowCubeFragment': 'flutter_scene_standard_no_shadow_cube',
-      'StandardLightmapNoShadowFragment':
-          'flutter_scene_standard_lightmap_no_shadow',
-      'StandardLightmapNoShadowCubeFragment':
-          'flutter_scene_standard_lightmap_no_shadow_cube',
-    };
-    entries.forEach((entry, file) {
-      expect(manifest[entry]['file'], 'shaders/$file.frag');
-      final source = File('shaders/$file.frag').readAsStringSync();
+    final manifest = engineManifest('base');
+    for (final entry in [
+      'StandardNoShadowFragment',
+      'StandardNoShadowCubeFragment',
+      'StandardLightmapNoShadowFragment',
+      'StandardLightmapNoShadowCubeFragment',
+    ]) {
+      expect(manifest, contains(entry));
+      final source = standardEntrySource(entry);
       expect(source, contains('#define FLUTTER_SCENE_SKIP_SHADOWS'));
       expect(source, contains('#include <flutter_scene_standard.frag>'));
-    });
+    }
 
     // The twin exists to drop the shadow sampling; the full entry keeps it.
     final temp = Directory.systemTemp.createTempSync('standard_no_shadow');
@@ -501,9 +635,7 @@ void main() {
                 impellerc,
                 temp,
                 'StandardNoShadowFragment',
-                File(
-                  'shaders/flutter_scene_standard_no_shadow.frag',
-                ).readAsStringSync(),
+                standardEntrySource('StandardNoShadowFragment'),
               )
               as Map<String, Object?>;
       expect(_hasNamedResource(full, 'shadow_map'), isTrue);
@@ -576,7 +708,7 @@ void main() {
 
   test('transmissive physical materials keep back-face culling', () {
     final source = File(
-      'lib/src/material/preprocessed_material.dart',
+      'lib/src/material/fmat_material.dart',
     ).readAsStringSync();
 
     expect(source, contains('pass.setCullMode(renderCullMode);'));
@@ -640,7 +772,7 @@ void main() {
     expect(compiled.sidecar['depth_write'], isTrue);
     expect(compiled.glsl, contains('GetSceneColorFiltered'));
     expect(compiled.glsl, contains('#define FLUTTER_SCENE_SKIP_SSAO'));
-    expect(compiled.glsl, isNot(contains('uniform sampler2D ssao_texture;')));
+    expect(compiled.glsl, isNot(contains('sampler2D ssao_texture;')));
     // The scene-color sampler and its accessors compile in through the shared
     // include, on the define the emitter writes for a declared input.
     expect(compiled.glsl, contains('#define FLUTTER_SCENE_SCENE_COLOR'));
@@ -735,9 +867,12 @@ void main() {
       source,
       isNot(contains('material.diffuse_transmission_color * albedo *')),
     );
+    expect(source, contains('SheenDirectionalAlbedo(n_dot_v_energy, sheen_r)'));
     expect(
       source,
-      contains('(1.0 - 0.5 * material.sheen_roughness) * occlusion *'),
+      contains(
+        'indirect_sheen = material.sheen_color * sheen_albedo_v * irradiance;',
+      ),
     );
     expect(source, contains('float filtered = roughness;'));
     expect(source, contains('max(material.sheen_roughness, kMinRoughness)'));
@@ -752,9 +887,13 @@ void main() {
 
   test('cascade cross-fade collapses to the hard hand-off at zero', () {
     // The cascade sampling lives in the shared shadow-sampling include so the
-    // shadow catcher can use it without the lighting framework.
+    // shadow catcher can use it without the lighting framework, and the blend
+    // weight lives in the directional shadow include it pulls in.
     final lighting = File(
       'shaders/material_shadow_sampling.glsl',
+    ).readAsStringSync();
+    final directional = File(
+      'shaders/directional_shadow.glsl',
     ).readAsStringSync();
     final uniforms = File(
       'shaders/material_scene_inputs.glsl',
@@ -768,7 +907,8 @@ void main() {
     // A zero band selects the constant 1.0, so the first containing cascade
     // takes the whole weight and the rest are skipped; the leftover weight
     // reads as lit. Together these make zero overlap exactly today's path.
-    expect(lighting, contains('return band > 0.0 ? ramp.x * ramp.y : 1.0;'));
+    expect(lighting, contains('#include <directional_shadow.glsl>'));
+    expect(directional, contains('return band > 0.0 ? ramp.x * ramp.y : 1.0;'));
     expect(lighting, contains('min(CascadeBlendWeight(uv, margin, band),'));
     expect(lighting, contains('float shadow = shadow_sum + (1.0 - weight);'));
     // The weight guard replaces the old `found` flag, so a full cascade ends
@@ -778,7 +918,7 @@ void main() {
     expect(lighting, contains('if (weight < 1.0) {'));
     // An early return inside the blend would emit a loop here (see the
     // Direct3D note on SampleShadow), so the helper must stay a select.
-    expect(lighting, isNot(contains('if (band <= 0.0) return')));
+    expect(directional, isNot(contains('if (band <= 0.0) return')));
   });
 
   test('directional shadows fade out by view depth before their distance', () {
@@ -844,6 +984,14 @@ void main() {
       normals,
       contains('B *= gl_FrontFacing ? -orientation : orientation;'),
     );
+  });
+
+  test('back faces mirror the whole tangent frame', () {
+    // The normal and bitangent flip with the face, so without the tangent a
+    // double-sided normal map reads its red channel inverted from behind.
+    final normals = File('shaders/normals.glsl').readAsStringSync();
+
+    expect(normals, contains('frame[0] *= gl_FrontFacing ? 1.0 : -1.0;'));
   });
 
   test('vertex bodies carry normals by the inverse-transpose', () {

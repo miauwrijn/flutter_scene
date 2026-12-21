@@ -6,7 +6,7 @@ import 'package:flutter/material.dart' hide Material;
 import 'package:flutter_scene/scene.dart';
 import 'package:flutter_test/flutter_test.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/render/display_referred_pass.dart';
+import 'package:scene3d/src/render/display_referred_pass.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 import 'support/gpu_available.dart';
@@ -48,6 +48,8 @@ void main() {
   testWidgets('the scene scan finds a visible display-referred surface', (
     tester,
   ) async {
+    // The scan runs inside a render, which waits for the static resources.
+    await tester.runAsync(Scene.initializeStaticResources);
     final material = UnlitMaterial()..alphaMode = AlphaMode.opaque;
     final scene = Scene();
     scene.add(Node(mesh: Mesh(CuboidGeometry(vm.Vector3(1, 1, 1)), material)));

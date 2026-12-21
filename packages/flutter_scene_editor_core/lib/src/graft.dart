@@ -181,6 +181,7 @@ ResourceSpec _copyResource(ResourceSpec r, _Remap remap) => switch (r) {
         ? null
         : _copyMorphTargets(g.morphTargets!, remap),
     legacyWinding: g.legacyWinding,
+    legacyLeftHanded: g.legacyLeftHanded,
     unknown: g.unknown,
   ),
   TextureResource t => TextureResource(
@@ -220,6 +221,7 @@ ResourceSpec _copyResource(ResourceSpec r, _Remap remap) => switch (r) {
     agxWhite: e.agxWhite,
     agxContrast: e.agxContrast,
     environmentRotationY: e.environmentRotationY,
+    environmentMirrorZ: e.environmentMirrorZ,
     radianceCubeSize: e.radianceCubeSize,
     skybox: e.skybox,
     skyEnvironment: e.skyEnvironment,
@@ -234,6 +236,7 @@ SkinSpec _copySkin(SkinSpec s, _Remap remap) => SkinSpec(
   joints: [for (final j in s.joints) remap(j)],
   inverseBindMatrices: remap(s.inverseBindMatrices),
   skeleton: s.skeleton == null ? null : remap(s.skeleton!),
+  legacyLeftHanded: s.legacyLeftHanded,
   unknown: s.unknown,
 );
 
@@ -248,6 +251,9 @@ AnimationSpec _copyAnimation(AnimationSpec a, _Remap remap) => AnimationSpec(
         property: c.property,
         timeline: remap(c.timeline),
         keyframes: remap(c.keyframes),
+        interpolation: c.interpolation,
+        inTangents: c.inTangents == null ? null : remap(c.inTangents!),
+        outTangents: c.outTangents == null ? null : remap(c.outTangents!),
         unknown: c.unknown,
       ),
   ],
@@ -259,10 +265,13 @@ AnimationSpec _copyAnimation(AnimationSpec a, _Remap remap) => AnimationSpec(
         path: c.path,
         timeline: remap(c.timeline),
         keyframes: remap(c.keyframes),
-        step: c.step,
+        interpolation: c.interpolation,
+        inTangents: c.inTangents == null ? null : remap(c.inTangents!),
+        outTangents: c.outTangents == null ? null : remap(c.outTangents!),
         unknown: c.unknown,
       ),
   ],
+  legacyLeftHanded: a.legacyLeftHanded,
   unknown: a.unknown,
 );
 
@@ -277,6 +286,8 @@ NodeSpec _copyNode(NodeSpec n, _Remap remap) => NodeSpec(
   instance: n.instance == null ? null : _copyInstance(n.instance!, remap),
   visible: n.visible,
   shadowCastingMode: n.shadowCastingMode,
+  receivesShadows: n.receivesShadows,
+  renderOrder: n.renderOrder,
   unknown: n.unknown,
 );
 

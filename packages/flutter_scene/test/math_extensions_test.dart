@@ -4,7 +4,7 @@
 
 import 'dart:math';
 
-import 'package:flutter_scene/src/math_extensions.dart';
+import 'package:scene3d/src/math_extensions.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -72,6 +72,19 @@ void main() {
       final b = _rotZ(31);
       expect(_probeAngle(a.slerp(b, 0.5)), closeTo(20.5, 1e-3));
       expect(_sameRotation(a.slerp(b, 1.0), b), isTrue);
+    });
+  });
+  group('smoothingWeight', () {
+    test('two half frames cover what one whole frame does', () {
+      final whole = smoothingWeight(1 / 30, rate: 15);
+      final half = smoothingWeight(1 / 60, rate: 15);
+      expect(1 - (1 - half) * (1 - half), closeTo(whole, 1e-12));
+    });
+
+    test('runs from standing still to arriving', () {
+      expect(smoothingWeight(0, rate: 15), 0);
+      expect(smoothingWeight(1 / 15, rate: 15), closeTo(0.632, 1e-3));
+      expect(smoothingWeight(10, rate: 15), closeTo(1, 1e-12));
     });
   });
 }

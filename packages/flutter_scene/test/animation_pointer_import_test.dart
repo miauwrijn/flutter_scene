@@ -7,22 +7,23 @@ import 'dart:typed_data';
 
 import 'package:flutter_scene/scene.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/animation.dart'
+import 'package:scene3d/src/animation.dart'
     show AnimationChannel, AnimationProperty, BindKey, PropertyResolver;
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fscene/realize/realize.dart';
+import 'package:scene3d/src/fscene/realize/realize.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 // ignore: implementation_imports
-import 'package:flutter_scene/src/importer/gltf.dart';
+import 'package:scene3d/src/importer/gltf.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/importer/gltf_light_units.dart';
+import 'package:scene3d/src/importer/gltf_light_units.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/importer/in_memory_import.dart';
+import 'package:scene3d/src/importer/in_memory_import.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/runtime_importer/runtime_importer.dart';
+import 'package:scene3d/src/runtime_importer/runtime_importer.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:scene/scene.dart' show SceneDocument, readFsceneb, writeFsceneb;
+import 'package:scene/scene.dart'
+    show AnimationInterpolation, SceneDocument, readFsceneb, writeFsceneb;
 import 'package:vector_math/vector_math.dart';
 
 import 'support/gpu_available.dart';
@@ -438,7 +439,8 @@ void main() {
     expect(
       [
         for (final c in animation.pathChannels)
-          '${names[c.target]}:${c.path}${c.step ? ' (step)' : ''}',
+          '${names[c.target]}:${c.path}'
+              '${c.interpolation == AnimationInterpolation.step ? ' (step)' : ''}',
       ],
       [
         'Mesh:primitives/0/material/baseColorFactor',
@@ -495,6 +497,20 @@ void main() {
         _pathAnimation('primitives/0/material/roughnessFactor', [0], [0.5]),
       );
       expect(material.roughnessFactor, closeTo(0.25, 1e-6));
+    });
+
+    test('a track on an extension factor adds its feature', () {
+      expect(material.definition, same(PhysicallyBasedMaterial.standard));
+      _poseAt(
+        root,
+        0.5,
+        _pathAnimation('primitives/0/material/clearcoat', [0], [1]),
+      );
+      expect(material.clearcoat, closeTo(0.5, 1e-6));
+      expect(material.definition.features, {
+        PhysicallyBasedFeature.normalMap,
+        PhysicallyBasedFeature.clearcoat,
+      });
     });
 
     test('animate extension texture transforms', () {

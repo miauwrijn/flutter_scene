@@ -10,10 +10,10 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_scene/scene.dart';
-import 'package:flutter_scene/src/animation.dart' as engine;
-import 'package:flutter_scene/src/geometry/morph_targets.dart';
-import 'package:flutter_scene/src/importer/gltf.dart';
-import 'package:flutter_scene/src/runtime_importer/animation_builder.dart';
+import 'package:scene3d/src/animation.dart' as engine;
+import 'package:scene3d/src/geometry/morph_targets.dart';
+import 'package:scene3d/src/importer/gltf.dart';
+import 'package:scene3d/src/runtime_importer/animation_builder.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart' show Aabb3, Matrix4, Vector3;
 
@@ -134,14 +134,13 @@ _syntheticMorphFixture() {
   );
 }
 
-MorphTargetData _dataFromFixture({GltfCoordinatePolicy? policy}) {
+MorphTargetData _dataFromFixture() {
   final fixture = _syntheticMorphFixture();
   final packed = packGltfPrimitive(
     primitive: fixture.primitive,
     accessors: fixture.accessors,
     bufferViews: fixture.bufferViews,
     bufferData: fixture.bufferData,
-    coordinatePolicy: policy ?? GltfCoordinatePolicy.runtimeBoundary,
   );
   final morph = packed.morphTargets!;
   return MorphTargetData(
@@ -162,7 +161,6 @@ void main() {
         accessors: fixture.accessors,
         bufferViews: fixture.bufferViews,
         bufferData: fixture.bufferData,
-        coordinatePolicy: GltfCoordinatePolicy.runtimeBoundary,
       );
       final morph = packed.morphTargets!;
       expect(morph.targetCount, 2);
@@ -187,19 +185,18 @@ void main() {
       expect(morph.tangentDeltas, isNull);
     });
 
-    test('a native-baking policy negates delta Z like the base vertices', () {
+    test('packing preserves right-handed delta Z like the base vertices', () {
       final fixture = _syntheticMorphFixture();
       final packed = packGltfPrimitive(
         primitive: fixture.primitive,
         accessors: fixture.accessors,
         bufferViews: fixture.bufferViews,
         bufferData: fixture.bufferData,
-        coordinatePolicy: GltfCoordinatePolicy.bakeNative,
       );
       final morph = packed.morphTargets!;
-      expect(morph.positionDeltas.sublist(3, 6), [0.5, 0, -0.25]);
-      expect(morph.positionDeltas.sublist(9, 12), [0, 0, -1]);
-      expect(morph.normalDeltas!.sublist(9, 12), [1, 0, 1]);
+      expect(morph.positionDeltas.sublist(3, 6), [0.5, 0, 0.25]);
+      expect(morph.positionDeltas.sublist(9, 12), [0, 0, 1]);
+      expect(morph.normalDeltas!.sublist(9, 12), [1, 0, -1]);
     });
 
     test('an unmorphed primitive packs no morph data', () {
@@ -209,7 +206,6 @@ void main() {
         accessors: fixture.accessors,
         bufferViews: fixture.bufferViews,
         bufferData: fixture.bufferData,
-        coordinatePolicy: GltfCoordinatePolicy.runtimeBoundary,
       );
       expect(packed.morphTargets, isNull);
     });
@@ -288,7 +284,7 @@ void main() {
   group('sample asset fixtures', () {
     test('AnimatedMorphCube parses, packs, and animates weights', () {
       final bytes = File(
-        'test/fixtures/AnimatedMorphCube.glb',
+        '../flutter_scene/test/fixtures/AnimatedMorphCube.glb',
       ).readAsBytesSync();
       final container = parseGlb(bytes);
       final doc = parseGltfJson(container.json);
@@ -301,7 +297,6 @@ void main() {
         accessors: doc.accessors,
         bufferViews: doc.bufferViews,
         bufferData: container.binaryChunk,
-        coordinatePolicy: GltfCoordinatePolicy.runtimeBoundary,
       );
       final morph = packed.morphTargets!;
       expect(morph.targetCount, 2);
@@ -317,7 +312,6 @@ void main() {
         bufferData: container.binaryChunk,
         engineNodes: engineNodes,
         lights: doc.lights,
-        coordinatePolicy: GltfCoordinatePolicy.runtimeBoundary,
       );
       final channel = animation.channels.single;
       expect(channel.bindTarget.property, engine.AnimationProperty.weights);
@@ -329,7 +323,7 @@ void main() {
 
     test('MorphPrimitivesTest primitives share one target count', () {
       final bytes = File(
-        'test/fixtures/MorphPrimitivesTest.glb',
+        '../flutter_scene/test/fixtures/MorphPrimitivesTest.glb',
       ).readAsBytesSync();
       final container = parseGlb(bytes);
       final doc = parseGltfJson(container.json);
@@ -343,7 +337,6 @@ void main() {
           accessors: doc.accessors,
           bufferViews: doc.bufferViews,
           bufferData: container.binaryChunk,
-          coordinatePolicy: GltfCoordinatePolicy.runtimeBoundary,
         );
         expect(packed.morphTargets!.targetCount, 1);
         expect(packed.morphTargets!.vertexCount, packed.vertexCount);

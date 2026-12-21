@@ -1,7 +1,7 @@
 import 'package:flutter_scene/scene.dart';
 // The authored TRS decomposition is internal; these tests reach it directly.
 // ignore: implementation_imports
-import 'package:flutter_scene/src/animation.dart' show DecomposedTransform;
+import 'package:scene3d/src/animation.dart' show DecomposedTransform;
 import 'package:test/test.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -354,6 +354,47 @@ void main() {
       expect(node.localTransformTrs, isNull);
       _expectVector3Near(node.position, Vector3(0.0, 0.0, 9.0));
       _expectVector3Near(node.scale, Vector3.all(1.0));
+    });
+  });
+
+  group('assigned matrices are copied', () {
+    test('one scratch matrix assigned to many nodes does not alias them', () {
+      final scratch = Matrix4.identity();
+      final nodes = [Node(), Node(), Node()];
+      for (var i = 0; i < nodes.length; i++) {
+        scratch.setTranslationRaw(i.toDouble(), 0.0, 0.0);
+        nodes[i].localTransform = scratch;
+      }
+
+      for (var i = 0; i < nodes.length; i++) {
+        expect(nodes[i].globalTransform.getTranslation().x, i.toDouble());
+      }
+    });
+
+    test('editing the assigned matrix afterwards does not move the node', () {
+      final matrix = Matrix4.translation(Vector3(1.0, 2.0, 3.0));
+      final node = Node()..localTransform = matrix;
+      node.globalTransform; // Fill the cache.
+      matrix.setTranslationRaw(9.0, 9.0, 9.0);
+
+      expect(node.globalTransform.getTranslation(), Vector3(1.0, 2.0, 3.0));
+    });
+
+    test('the constructor copies its matrix', () {
+      final matrix = Matrix4.translation(Vector3(1.0, 2.0, 3.0));
+      final node = Node(localTransform: matrix);
+      matrix.setTranslationRaw(9.0, 9.0, 9.0);
+
+      expect(node.globalTransform.getTranslation(), Vector3(1.0, 2.0, 3.0));
+    });
+
+    test('assigning a node its own matrix still marks it stale', () {
+      final node = Node();
+      node.globalTransform;
+      node.localTransform.setTranslationRaw(1.0, 2.0, 3.0);
+      node.localTransform = node.localTransform;
+
+      expect(node.globalTransform.getTranslation(), Vector3(1.0, 2.0, 3.0));
     });
   });
 

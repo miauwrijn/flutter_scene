@@ -46,7 +46,45 @@ void main() {
       expect(plane.normal.length, closeTo(1.0, 1e-6));
       expect(plane.normal.z, closeTo(1.0, 1e-6));
     });
+
+    test('enableMsaa and mipmapFilter defaults and overrides', () {
+      final defaults = PlanarReflectorComponent();
+      expect(defaults.enableMsaa, isFalse);
+      expect(defaults.mipmapFilter, MipmapFilter.tent13);
+
+      final custom = PlanarReflectorComponent(
+        enableMsaa: true,
+        prefilterRoughness: true,
+        mipmapFilter: MipmapFilter.tent13Karis,
+      );
+      expect(custom.enableMsaa, isTrue);
+      expect(custom.mipmapFilter, MipmapFilter.tent13Karis);
+    });
   });
+
+  test(
+    'ShaderMaterial opts into planar color and depth separately from scene inputs',
+    () {
+      final defaults = ShaderMaterial();
+      expect(defaults.planarReflection, isNull);
+      expect(defaults.usesPlanarReflection, isFalse);
+      expect(defaults.usesPlanarReflectionDepth, isFalse);
+
+      final color = ShaderMaterial(
+        planarReflection: PlanarReflectionInput.color,
+      );
+      expect(color.usesPlanarReflection, isTrue);
+      expect(color.usesPlanarReflectionDepth, isFalse);
+      expect(color.sceneInputs, isEmpty);
+
+      final both = ShaderMaterial(
+        planarReflection: PlanarReflectionInput.colorAndDepth,
+      );
+      expect(both.usesPlanarReflection, isTrue);
+      expect(both.usesPlanarReflectionDepth, isTrue);
+      expect(both.sceneInputs, isEmpty);
+    },
+  );
 
   if (!gpuAvailable()) {
     test(
@@ -81,6 +119,8 @@ void main() {
 
   // Renders one 64x64 frame of [scene] from a camera above the mirror plane.
   void renderFrame(Scene scene, {Camera? camera}) {
+    // Consecutive draws must encode the new reflector state.
+    scene.maxGpuFramesInFlight = 0;
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
     scene.render(
@@ -90,6 +130,7 @@ void main() {
       pixelRatio: 1.0,
     );
     recorder.endRecording().dispose();
+    expect(scene.pacedFrameCount, 0);
   }
 
   test('mount and unmount register with the render scene', () async {
@@ -118,7 +159,7 @@ void main() {
       expect(scene.debugLastPlanarCapturePasses, hasLength(1));
       final pass = scene.debugLastPlanarCapturePasses.single;
       // Half resolution of the 64x64 view by default.
-      expect(pass.dimensions, const ui.Size(32, 32));
+      expect(pass.dimensions, const Size2D(32, 32));
       expect(pass.layerMask, kRenderLayerAll);
       // The recursion guard: the capture's own scene pass suppresses planar
       // sampling, so a capture never renders another capture.
@@ -264,13 +305,21 @@ void main() {
     final material = _MirrorProbeMaterial();
     final scene = Scene();
     final node = mirrorNode(material: material);
+    final childMaterial = _MirrorProbeMaterial();
+    final instances = InstancedMesh(
+      geometry: PlaneGeometry(width: 1, depth: 1),
+      material: childMaterial,
+    )..addInstance(Matrix4.identity());
+    node.add(Node()..addComponent(InstancedMeshComponent(instances)));
     scene.add(node);
 
     renderFrame(scene);
     final frame = material.planarReflectionFrame;
     expect(frame, isNotNull);
+    expect(childMaterial.planarReflectionFrame, same(frame));
     expect(frame!.texture.width, 32);
     expect(frame.texture.height, 32);
+    expect(frame.linearDepth, isNull);
     expect(
       frame.texture,
       same(scene.debugLastPlanarCapturePasses.single.output),
@@ -280,7 +329,54 @@ void main() {
     node.visible = false;
     renderFrame(scene);
     expect(material.planarReflectionFrame, isNull);
+    expect(childMaterial.planarReflectionFrame, isNull);
   });
+
+  test(
+    'a shared capture follows depth demand from active group members',
+    () async {
+      await Scene.initializeStaticResources();
+      final scene = Scene();
+      addTearDown(scene.dispose);
+      final color = _MirrorProbeMaterial();
+      final depth = _MirrorProbeMaterial(usesPlanarReflectionDepth: true);
+      scene.add(
+        mirrorNode(
+          material: color,
+          reflectionGroupId: 7,
+          position: Vector3(-2, 0, 0),
+        ),
+      );
+      final node = mirrorNode(reflectionGroupId: 7, position: Vector3(2, 0, 0));
+      final instances = InstancedMesh(
+        geometry: PlaneGeometry(width: 1, depth: 1),
+        material: depth,
+      )..addInstance(Matrix4.identity());
+      node.add(Node()..addComponent(InstancedMeshComponent(instances)));
+      scene.add(node);
+
+      renderFrame(scene);
+      final frame = depth.planarReflectionFrame!;
+      expect(color.planarReflectionFrame, same(frame));
+      expect(
+        frame.texture,
+        same(scene.debugLastPlanarCapturePasses.single.output),
+      );
+      final linearDepth = frame.linearDepth!;
+      expect(linearDepth, isNot(same(frame.texture)));
+      expect(linearDepth.width, frame.texture.width);
+      expect(linearDepth.height, frame.texture.height);
+
+      node.getComponent<PlanarReflectorComponent>()!.enabled = false;
+      renderFrame(scene);
+      expect(depth.planarReflectionFrame, isNull);
+      expect(color.planarReflectionFrame!.linearDepth, isNull);
+      expect(
+        color.planarReflectionFrame!.texture,
+        same(scene.debugLastPlanarCapturePasses.single.output),
+      );
+    },
+  );
 
   test('probe captures never build planar passes', () async {
     await Scene.initializeStaticResources();
@@ -295,11 +391,42 @@ void main() {
     scene.captureEnvironment(position: Vector3(0, 1, 0), faceResolution: 16);
     expect(identical(scene.debugLastPlanarCapturePasses, passes), isTrue);
   });
+
+  test('enableMsaa and mipmapFilter reach the capture pass', () async {
+    await Scene.initializeStaticResources();
+    final scene = Scene();
+    final mirror =
+        Node(mesh: Mesh(PlaneGeometry(width: 4, depth: 4), UnlitMaterial()))
+          ..addComponent(
+            PlanarReflectorComponent(
+              enableMsaa: true,
+              prefilterRoughness: true,
+              blurMipLevels: 4,
+              mipmapFilter: MipmapFilter.tent13Karis,
+            ),
+          );
+    scene.add(mirror);
+    scene.add(
+      Node(mesh: Mesh(CuboidGeometry(Vector3.all(1)), UnlitMaterial()))
+        ..position = Vector3(0, 1, 0),
+    );
+
+    renderFrame(scene);
+    expect(scene.debugLastPlanarCapturePasses, hasLength(1));
+    final pass = scene.debugLastPlanarCapturePasses.single;
+    expect(pass.scenePass.debugEnableMsaa, isTrue);
+    expect(pass.mipmapFilter, MipmapFilter.tent13Karis);
+    expect(pass.mipCount, greaterThan(1));
+  });
 }
 
-// An unlit material that opts into planar reflection routing, standing in
-// for a `.fmat` mirror material at the frame-distribution seam.
+// Probe frame routing without requiring a custom mirror shader.
 class _MirrorProbeMaterial extends UnlitMaterial {
+  _MirrorProbeMaterial({this.usesPlanarReflectionDepth = false});
+
   @override
   bool get usesPlanarReflection => true;
+
+  @override
+  final bool usesPlanarReflectionDepth;
 }

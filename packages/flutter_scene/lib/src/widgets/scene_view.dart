@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart'
     show PipelineOwner, RenderCustomPaint, SemanticsBuilderCallback;
@@ -6,20 +8,30 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/semantics.dart' show SemanticsBinding;
 import 'package:flutter/widgets.dart';
 
-import 'package:flutter_scene/src/camera.dart';
-import 'package:flutter_scene/src/hot_reload/hot_reload_coordinator.dart';
-import 'package:flutter_scene/src/material/environment.dart';
-import 'package:flutter_scene/src/material/physical_material_variant.dart'
+import 'package:flutter_scene/src/flutter/canvas_presenter.dart';
+import 'package:flutter_scene/src/flutter/geometry_conversions.dart';
+import 'package:flutter_scene/src/flutter/listenables.dart';
+import 'package:scene3d/src/camera.dart';
+import 'package:scene3d/src/hot_reload/hot_reload_coordinator.dart';
+import 'package:scene3d/src/material/environment.dart';
+import 'package:scene3d/src/canvas/canvas_shaders.dart'
+    show retryFailedCanvasShaderLibrary;
+import 'package:scene3d/src/material/physical_material_variant.dart'
     show retryFailedPhysicalMaterialResources;
-import 'package:flutter_scene/src/node.dart';
-import 'package:flutter_scene/src/tone_mapping.dart';
+import 'package:scene3d/src/material/parallax_shaders.dart'
+    show retryFailedParallaxShaderLibrary;
+import 'package:scene3d/src/node.dart';
+import 'package:scene3d/src/tone_mapping.dart';
 import 'package:flutter_scene/src/widgets/declarative.dart';
-import 'package:flutter_scene/src/render_view.dart';
+import 'package:scene3d/src/render_view.dart';
 import 'package:flutter_scene/src/components/widget_component.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter_scene/src/resource_group.dart';
-import 'package:flutter_scene/src/scene.dart';
+import 'package:scene3d/src/resource_group.dart';
+import 'package:scene3d/src/scene.dart';
+import 'package:scene3d/src/warm_up_progress.dart';
 import 'package:flutter_scene/src/scene_pointer.dart';
+import 'package:flutter_scene/src/widgets/scene_view_dom_canvas.dart';
+import 'package:flutter_scene/src/widgets/scene_view_pacing.dart';
 import 'package:flutter_scene/src/widgets/scene_view_semantics.dart';
 import 'package:flutter_scene/src/widgets/widget_component_host.dart';
 
@@ -64,6 +76,88 @@ typedef SceneLoadingBuilder =
 /// {@category Widgets}
 typedef SceneErrorBuilder =
     Widget Function(BuildContext context, Object error, VoidCallback retry);
+
+/// Where a [SceneView] on the web shows its frames. See
+/// [SceneView.webPresentation].
+/// {@category Widgets}
+enum ScenePresentation {
+  /// Each frame is drawn into Flutter's canvas as an image, composited with
+  /// the rest of the widget tree like any other paint.
+  flutterCanvas,
+
+  /// Each frame is handed to a `<canvas>` element behind the view's Flutter
+  /// content without a copy, skipping the per-frame upload into Flutter's
+  /// renderer and its full-view draw.
+  ///
+  /// The scene is a platform view, so ancestor transforms, clips and opacity
+  /// still apply but ancestor [ColorFiltered], [ImageFiltered], [ShaderMask]
+  /// and [BackdropFilter] do not, `RenderObject` captures such as
+  /// `RenderRepaintBoundary.toImage` and golden tests miss it, and widgets
+  /// painting both behind and above it cost Flutter an extra full-size
+  /// canvas. Views from [SceneView.viewsBuilder] still draw into Flutter's
+  /// canvas.
+  ///
+  /// In Chrome it saves GPU process time with Skwasm or the WebGPU backend,
+  /// most at high resolutions, but can cost more with CanvasKit on WebGL2,
+  /// whose extra canvases are copied each frame. Measure before opting in.
+  domCanvas,
+}
+
+/// Controls how [SceneView] schedules frame ticks.
+/// {@category Widgets}
+enum SceneRenderMode {
+  /// Ticks and renders every display frame while [SceneView.autoTick] is true.
+  /// The default.
+  continuous,
+
+  /// Renders only while settling after reveal, widget updates, pointer
+  /// interaction, scene repaint signals, or [SceneViewController.requestFrame],
+  /// then stops the ticker until the next change so idle views spend zero
+  /// CPU/GPU time.
+  onDemand,
+}
+
+/// How [SceneView] exposes platform reduced-motion preferences through
+/// [SceneScope.reducedMotion].
+/// {@category Widgets}
+enum ReducedMotionPolicy {
+  /// Reads `MediaQuery.disableAnimationsOf(context)` and exposes it via
+  /// [SceneScope.reducedMotion]. The default.
+  respectPlatform,
+
+  /// Always reports `false` for [SceneScope.reducedMotion].
+  ignore,
+}
+
+/// Imperative handle for waking an on-demand [SceneView] or requesting extra
+/// settle frames (for example after mutating scene state from outside the
+/// widget tree).
+/// {@category Widgets}
+class SceneViewController {
+  _SceneViewState? _state;
+
+  /// Whether this controller is currently attached to a mounted [SceneView].
+  bool get isAttached => _state != null;
+
+  /// Requests one or more frames on the attached [SceneView].
+  ///
+  /// In [SceneRenderMode.onDemand], wakes the view's ticker for
+  /// [settleFrames] frames (defaulting to [SceneView.settleFrames]) before
+  /// sleeping again. When `autoTick` is false, triggers an immediate repaint.
+  void requestFrame({int? settleFrames}) {
+    _state?._handleControllerRequestFrame(settleFrames: settleFrames);
+  }
+
+  void _attach(_SceneViewState state) {
+    _state = state;
+  }
+
+  void _detach(_SceneViewState state) {
+    if (identical(_state, state)) {
+      _state = null;
+    }
+  }
+}
 
 /// A widget that renders a [Scene] and drives its per-frame repaint.
 ///
@@ -115,6 +209,10 @@ class SceneView extends StatefulWidget {
     this.cameraBuilder,
     this.viewsBuilder,
     this.autoTick = true,
+    this.renderMode = SceneRenderMode.continuous,
+    this.settleFrames = 1,
+    this.controller,
+    this.reducedMotion = ReducedMotionPolicy.respectPlatform,
     this.pixelRatio,
     this.onTick,
     this.clock,
@@ -126,7 +224,9 @@ class SceneView extends StatefulWidget {
     this.warmUp = false,
     this.warmUpAllShadingTiers = false,
     this.warmUpExtraNodes = const [],
+    this.onWarmUpProgress,
     this.debugWidgetInput = false,
+    this.webPresentation = ScenePresentation.flutterCanvas,
     this.children = const [],
   }) : environment = null,
        environmentIntensity = 1.0,
@@ -164,6 +264,10 @@ class SceneView extends StatefulWidget {
     this.cameraBuilder,
     this.viewsBuilder,
     this.autoTick = true,
+    this.renderMode = SceneRenderMode.continuous,
+    this.settleFrames = 1,
+    this.controller,
+    this.reducedMotion = ReducedMotionPolicy.respectPlatform,
     this.pixelRatio,
     this.onTick,
     this.clock,
@@ -175,7 +279,9 @@ class SceneView extends StatefulWidget {
     this.warmUp = false,
     this.warmUpAllShadingTiers = false,
     this.warmUpExtraNodes = const [],
+    this.onWarmUpProgress,
     this.debugWidgetInput = false,
+    this.webPresentation = ScenePresentation.flutterCanvas,
     this.children = const [],
   }) : scene = null,
        assert(
@@ -241,9 +347,33 @@ class SceneView extends StatefulWidget {
   /// included, unless the app calls [Scene.update] itself.
   final bool autoTick;
 
+  /// Whether the view ticks continuously or settles and sleeps when idle.
+  /// Defaults to [SceneRenderMode.continuous].
+  final SceneRenderMode renderMode;
+
+  /// Number of frames rendered after each wake in [SceneRenderMode.onDemand]
+  /// before the ticker stops. Increase (for example to `8`) when temporal
+  /// anti-aliasing or ambient occlusion needs several frames to converge.
+  final int settleFrames;
+
+  /// Optional controller for waking an on-demand view from imperative code.
+  final SceneViewController? controller;
+
+  /// Whether [SceneScope.reducedMotion] reflects
+  /// `MediaQuery.disableAnimationsOf(context)`.
+  final ReducedMotionPolicy reducedMotion;
+
   /// Logical-to-physical pixel multiplier for the offscreen render target,
   /// forwarded to [Scene.render]. Defaults to the view's device pixel ratio.
   final double? pixelRatio;
+
+  /// Where the view shows its frames on the web. Ignored on other
+  /// platforms, which always draw into Flutter's canvas without a copy.
+  ///
+  /// Defaults to [ScenePresentation.flutterCanvas], which composes with every
+  /// widget effect. [ScenePresentation.domCanvas] saves a full-frame copy
+  /// each frame, at the cost of the trade-offs it lists.
+  final ScenePresentation webPresentation;
 
   /// Debug-only: overlays the automatic widget-input pointer's state (hit
   /// node, UV, distance, and a marker at the pointer position), the first
@@ -314,16 +444,20 @@ class SceneView extends StatefulWidget {
   /// scene before warm-up runs (loads tracked by [loading] are awaited first).
   final bool warmUp;
 
-  /// With [warmUp], also compile the lit shader tier the scene is not using
-  /// yet (see [Scene.warmUp]'s `allShadingTiers`), so turning ambient
-  /// occlusion or another tier-switching feature on or off later does not
-  /// stall a frame. Lengthens warm-up.
+  /// With [warmUp], also compile the lit shader variants the scene is not
+  /// using yet (see [Scene.warmUp]'s `allShadingTiers`), so turning ambient
+  /// occlusion or another feature that switches variants on or off later
+  /// does not stall a frame. Lengthens warm-up.
   final bool warmUpAllShadingTiers;
 
   /// With [warmUp], nodes the scene does not hold yet whose pipelines to
   /// compile too (see [Scene.warmUp]'s `extraNodes`), such as content the app
   /// adds after the reveal.
   final List<Node> warmUpExtraNodes;
+
+  /// With [warmUp], called with how far the warm-up has got, for a loading
+  /// screen that shows it (see [Scene.warmUp]'s `onProgress`).
+  final void Function(WarmUpProgress progress)? onWarmUpProgress;
 
   /// Resolves the camera for a single-view frame.
   ///
@@ -343,9 +477,9 @@ class SceneView extends StatefulWidget {
 }
 
 // Used when a scene has no camera set up at all, so a bare SceneView(scene)
-// still renders. The PerspectiveCamera default sits on -Z looking toward the
+// still renders. The PerspectiveCamera default sits on +Z looking toward the
 // origin, which frames the front of imported glTF content (whose front faces
-// -Z after the scene-root flip) and centers content placed near the origin.
+// +Z) and centers content placed near the origin.
 final Camera _defaultCamera = PerspectiveCamera();
 
 /// A [Listenable] that repaints the scene; its [notify] is called each frame so
@@ -378,9 +512,10 @@ class _SceneViewState extends State<SceneView>
   // deltas; null until the first revealed tick.
   DateTime? _lastTickTime;
 
-  // When the next frame is due under [SceneView.maxFrameRate], in ticker
-  // time; null renders the next tick.
+  // When the next frame is due under [SceneView.maxFrameRate], in scheduler
+  // frame-timestamp time; null renders the next tick.
   Duration? _frameDue;
+  final PacedTickerSleep _pace = PacedTickerSleep();
 
   Clock get _clock => widget.clock ?? clock;
 
@@ -420,9 +555,43 @@ class _SceneViewState extends State<SceneView>
   // widget surfaces; refreshed by the painter after each rendered frame.
   late SceneSemanticsCoordinator _sceneSemantics;
 
+  // Remaining frames to tick before sleeping in SceneRenderMode.onDemand.
+  int _remainingSettleFrames = 0;
+
+  bool get _isOnDemand => widget.renderMode == SceneRenderMode.onDemand;
+
+  void _wakeOnDemand({int? frames}) {
+    if (!mounted) return;
+    if (!widget.autoTick) {
+      _repaint.notify();
+      return;
+    }
+    final count = (frames ?? widget.settleFrames).clamp(1, 1000000);
+    if (_remainingSettleFrames < count) {
+      _remainingSettleFrames = count;
+    }
+    if (_revealed && !(_ticker?.isActive ?? false)) {
+      (_ticker ??= createTicker(_onTick)).start();
+      _resumed = true;
+    }
+  }
+
+  void _handleControllerRequestFrame({int? settleFrames}) {
+    if (_isOnDemand) {
+      _wakeOnDemand(frames: settleFrames);
+    } else if (!widget.autoTick) {
+      _repaint.notify();
+    } else if (_pace.isSleeping) {
+      _pace.cancelTimer();
+      _frameDue = null;
+      _resumePacedTicker();
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    widget.controller?._attach(this);
     if (widget.scene == null) {
       _ensureOwnedScene();
     }
@@ -433,6 +602,9 @@ class _SceneViewState extends State<SceneView>
     );
     _scene.repaintRequested.addListener(_onRepaintRequested);
     if (widget.autoTick) {
+      if (_isOnDemand) {
+        _remainingSettleFrames = widget.settleFrames.clamp(1, 1000000);
+      }
       _ticker = createTicker(_onTick)..start();
     }
     if (kDebugMode) {
@@ -448,14 +620,89 @@ class _SceneViewState extends State<SceneView>
     }
   }
 
-  void _onAssetsRefreshed() => _repaint.notify();
+  void _onAssetsRefreshed() {
+    if (_isOnDemand) {
+      _wakeOnDemand();
+    } else {
+      _repaint.notify();
+    }
+  }
 
-  // A paced frame's GPU work, or a deferred load, finished. A running ticker
-  // paints on its next vsync, with a tick, so only its rate limit is reset.
-  void _onRepaintRequested() {
-    if (widget.autoTick && (_ticker?.isTicking ?? false) && _revealed) {
-      _frameDue = null;
+  void _resumePacedTicker() {
+    _pace.wakeTimer = null;
+    if (!mounted || !widget.autoTick || !_revealed) return;
+    if (!(_ticker?.isActive ?? false)) {
+      _pace.lastVsyncElapsed = null;
+      (_ticker ??= createTicker(_onTick)).start();
+      _resumed = true;
+      _pace.sleptBeforeFrame = true;
+    }
+  }
+
+  void _resetPacing({required bool wakeIfSleeping}) {
+    final wasSleeping = _pace.isSleeping;
+    final sleepStart = _pace.sleepStartTimeStamp;
+    _pace.reset();
+    _frameDue = null;
+    if (wakeIfSleeping && sleepStart != null && widget.autoTick && _revealed) {
+      _pace.sleepStartTimeStamp = sleepStart;
+      if (wasSleeping) _resumePacedTicker();
+    }
+  }
+
+  void _afterFrameTick(
+    double? rate,
+    DateTime frameStartNow,
+    Duration frameTimeStamp,
+  ) {
+    if (!kIsWeb ||
+        widget.clock != null ||
+        rate == null ||
+        rate <= 0 ||
+        !widget.autoTick ||
+        !_revealed ||
+        !(_ticker?.isActive ?? false)) {
       return;
+    }
+    if (_pace.consumeReprobeDue()) return;
+    final due = _frameDue;
+    if (due == null) return;
+    final period = Duration(microseconds: (1e6 / rate).round());
+    final tickElapsed = _clock.now().difference(frameStartNow);
+    // Skip sleeping if the wall clock stepped backward mid-tick.
+    if (tickElapsed.isNegative) return;
+    final sleep = computePacedTickerSleep(
+      targetPeriod: period,
+      measuredVsyncInterval: _pace.vsyncInterval,
+      sawSkippedVsync: _pace.sawSkippedVsync,
+      remaining: (due - frameTimeStamp) - tickElapsed,
+    );
+    if (sleep == null) return;
+    assert(!_pace.isSleeping);
+    _pace.sleepStartTimeStamp = frameTimeStamp;
+    _pace.sleptSinceReprobe++;
+    _ticker?.stop();
+    _pace.lastVsyncElapsed = null;
+    _pace.wakeTimer = Timer(sleep, _resumePacedTicker);
+  }
+
+  // A paced frame's GPU work, or a deferred load, finished. A running or
+  // sleeping ticker paints on its next vsync with a tick.
+  void _onRepaintRequested() {
+    if (_isOnDemand) {
+      _wakeOnDemand();
+      return;
+    }
+    if (widget.autoTick && _revealed) {
+      if (_pace.isSleeping) {
+        _pace.cancelTimer();
+        _frameDue = null;
+        _resumePacedTicker();
+        if (_ticker?.isTicking ?? false) return;
+      } else if (_ticker?.isTicking ?? false) {
+        _frameDue = null;
+        return;
+      }
     }
     _repaint.notify();
   }
@@ -500,17 +747,38 @@ class _SceneViewState extends State<SceneView>
   @override
   void didUpdateWidget(SceneView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.maxFrameRate != oldWidget.maxFrameRate) _frameDue = null;
+    if (!identical(widget.controller, oldWidget.controller)) {
+      oldWidget.controller?._detach(this);
+      widget.controller?._attach(this);
+    }
+    if (widget.maxFrameRate != oldWidget.maxFrameRate ||
+        (widget.clock != null && _pace.isSleeping)) {
+      _resetPacing(wakeIfSleeping: true);
+    }
     if (widget.autoTick != oldWidget.autoTick) {
       // One ticker for the state's life, stopped and restarted: the
       // single-ticker mixin rejects a second.
+      _resetPacing(wakeIfSleeping: false);
       if (widget.autoTick) {
+        if (_isOnDemand) {
+          _remainingSettleFrames = widget.settleFrames.clamp(1, 1000000);
+        }
         (_ticker ??= createTicker(_onTick)).start();
         _resumed = true;
-        // The deadline was in the stopped ticker's time.
-        _frameDue = null;
       } else {
         _ticker?.stop();
+      }
+    } else if (widget.renderMode != oldWidget.renderMode && widget.autoTick) {
+      _resetPacing(wakeIfSleeping: false);
+      if (_isOnDemand) {
+        _remainingSettleFrames = widget.settleFrames.clamp(1, 1000000);
+        if (_revealed && !(_ticker?.isActive ?? false)) {
+          (_ticker ??= createTicker(_onTick)).start();
+          _resumed = true;
+        }
+      } else if (!(_ticker?.isActive ?? false)) {
+        (_ticker ??= createTicker(_onTick)).start();
+        _resumed = true;
       }
     }
     final oldScene = oldWidget.scene ?? _ownedScene;
@@ -549,12 +817,23 @@ class _SceneViewState extends State<SceneView>
         !identical(_scene, oldScene)) {
       _revealed = !_gated;
       if (_gated) {
+        final wasSleeping = _pace.isSleeping;
+        _resetPacing(wakeIfSleeping: false);
+        if (wasSleeping && widget.autoTick) {
+          (_ticker ??= createTicker(_onTick)).start();
+        }
         _startRevealWatch();
+      } else if (!identical(_scene, oldScene) && _pace.isSleeping) {
+        _resetPacing(wakeIfSleeping: true);
       }
     }
     // Repaint immediately so a changed camera / scene is reflected even when
-    // not auto-ticking.
-    _repaint.notify();
+    // not auto-ticking or sleeping on demand.
+    if (_isOnDemand && widget.autoTick) {
+      _wakeOnDemand();
+    } else {
+      _repaint.notify();
+    }
   }
 
   // Waits for the engine's shared static resources and the `loading` group,
@@ -612,6 +891,7 @@ class _SceneViewState extends State<SceneView>
         sliceBudget: const Duration(milliseconds: 50),
         allShadingTiers: widget.warmUpAllShadingTiers,
         extraNodes: widget.warmUpExtraNodes,
+        onProgress: widget.onWarmUpProgress,
       );
       if (!mounted || generation != _revealGeneration) return;
     }
@@ -622,6 +902,9 @@ class _SceneViewState extends State<SceneView>
     }
     if (!mounted || generation != _revealGeneration) return;
     setState(() => _revealed = true);
+    if (_isOnDemand && widget.autoTick) {
+      _wakeOnDemand();
+    }
   }
 
   // The errorBuilder's retry. A failed physical bundle loads again too, so
@@ -630,6 +913,8 @@ class _SceneViewState extends State<SceneView>
     if (!mounted || _loadError == null) return;
     setState(() => _loadError = null);
     retryFailedPhysicalMaterialResources();
+    retryFailedParallaxShaderLibrary();
+    retryFailedCanvasShaderLibrary();
     _startRevealWatch();
   }
 
@@ -640,6 +925,7 @@ class _SceneViewState extends State<SceneView>
 
   void _onTick(Duration elapsed) {
     final now = _clock.now();
+    final frameTimeStamp = SchedulerBinding.instance.currentFrameTimeStamp;
     if (!_revealed) {
       // Hold the origin at the latest tick so the first revealed frame's delta
       // is a single frame, not the whole time spent on the loading screen.
@@ -650,20 +936,36 @@ class _SceneViewState extends State<SceneView>
     }
     if (_resumed) {
       _resumed = false;
-      _tickOrigin = elapsed - _elapsed.value;
-      _lastTickTime = now;
+      final sleepStart = _pace.sleepStartTimeStamp;
+      _pace.sleepStartTimeStamp = null;
+      final fromPaceSleep = sleepStart != null;
+      var resumedElapsed = _elapsed.value;
+      // Preserve monotonic timestamp-based elapsed across adaptive sleeps.
+      if (fromPaceSleep) {
+        final slept = frameTimeStamp - sleepStart;
+        if (!slept.isNegative) resumedElapsed += slept;
+      }
+      _tickOrigin = elapsed - resumedElapsed;
+      if (!fromPaceSleep) _lastTickTime = now;
+      _pace.lastVsyncElapsed = elapsed;
+    } else {
+      _pace.recordVsync(elapsed);
     }
     final rate = widget.maxFrameRate;
     if (rate != null && rate > 0) {
       final period = Duration(microseconds: (1e6 / rate).round());
       final due = _frameDue;
       // A quarter period of slack picks the refresh nearest the deadline.
-      if (due != null && elapsed < due - period ~/ 4) return;
+      if (due != null && frameTimeStamp < due - period ~/ 4) {
+        _pace.noteSkip();
+        return;
+      }
       // Deadlines advance by whole periods to hold the average rate; one
       // missed by more than a period restarts from this frame.
-      _frameDue = due == null || elapsed - due > period
-          ? elapsed + period
+      _frameDue = due == null || frameTimeStamp - due > period
+          ? frameTimeStamp + period
           : due + period;
+      _pace.noteFrameStarted();
     }
     final revealElapsed = elapsed - _tickOrigin;
     final deltaSeconds = _lastTickTime == null
@@ -673,6 +975,23 @@ class _SceneViewState extends State<SceneView>
     _elapsed.value = revealElapsed;
     widget.onTick?.call(revealElapsed, deltaSeconds);
     _repaint.notify();
+    if (_isOnDemand) {
+      if (_scene.needsContinuousTick) {
+        if (_remainingSettleFrames < 1) {
+          _remainingSettleFrames = 1;
+        }
+      } else {
+        if (_remainingSettleFrames > 0) {
+          _remainingSettleFrames--;
+        }
+        if (_remainingSettleFrames <= 0) {
+          _resetPacing(wakeIfSleeping: false);
+          _ticker?.stop();
+          return;
+        }
+      }
+    }
+    _afterFrameTick(rate, now, frameTimeStamp);
   }
 
   Camera? _lastBuiltCamera;
@@ -690,6 +1009,19 @@ class _SceneViewState extends State<SceneView>
 
   ScenePointer? _autoPointer;
   int? _activePlatformPointer;
+
+  // The canvas frames present to with ScenePresentation.domCanvas.
+  SceneDomCanvas? _domCanvas;
+
+  SceneDomCanvas? _resolveDomCanvas() {
+    if (!sceneDomCanvasSupported ||
+        widget.webPresentation != ScenePresentation.domCanvas ||
+        widget.viewsBuilder != null) {
+      return _domCanvas = null;
+    }
+    return _domCanvas ??= SceneDomCanvas();
+  }
+
   Size _viewSize = Size.zero;
   Offset? _debugPosition;
 
@@ -709,6 +1041,7 @@ class _SceneViewState extends State<SceneView>
   }
 
   void _onPointerDown(PointerDownEvent event) {
+    if (_isOnDemand && widget.autoTick) _wakeOnDemand();
     if (!_autoInputAvailable || _activePlatformPointer != null) return;
     _autoPoint(event.localPosition);
     final hovered = _pointer.hoveredWidget;
@@ -719,11 +1052,13 @@ class _SceneViewState extends State<SceneView>
   }
 
   void _onPointerMove(PointerMoveEvent event) {
+    if (_isOnDemand && widget.autoTick) _wakeOnDemand();
     if (event.pointer != _activePlatformPointer) return;
     _autoPoint(event.localPosition);
   }
 
   void _onPointerUp(PointerUpEvent event) {
+    if (_isOnDemand && widget.autoTick) _wakeOnDemand();
     if (event.pointer != _activePlatformPointer) return;
     _activePlatformPointer = null;
     _autoPoint(event.localPosition);
@@ -731,12 +1066,14 @@ class _SceneViewState extends State<SceneView>
   }
 
   void _onPointerCancel(PointerCancelEvent event) {
+    if (_isOnDemand && widget.autoTick) _wakeOnDemand();
     if (event.pointer != _activePlatformPointer) return;
     _activePlatformPointer = null;
     _pointer.cancel();
   }
 
   void _onPointerSignal(PointerSignalEvent event) {
+    if (_isOnDemand && widget.autoTick) _wakeOnDemand();
     if (!_autoInputAvailable || event is! PointerScrollEvent) return;
     _autoPoint(event.localPosition);
     final hovered = _pointer.hoveredWidget;
@@ -751,12 +1088,14 @@ class _SceneViewState extends State<SceneView>
   Offset _panZoomLastPan = Offset.zero;
 
   void _onPointerPanZoomStart(PointerPanZoomStartEvent event) {
+    if (_isOnDemand && widget.autoTick) _wakeOnDemand();
     if (!_autoInputAvailable) return;
     _panZoomLastPan = Offset.zero;
     _autoPoint(event.localPosition);
   }
 
   void _onPointerPanZoomUpdate(PointerPanZoomUpdateEvent event) {
+    if (_isOnDemand && widget.autoTick) _wakeOnDemand();
     if (!_autoInputAvailable) return;
     _autoPoint(event.localPosition);
     final hovered = _pointer.hoveredWidget;
@@ -778,6 +1117,7 @@ class _SceneViewState extends State<SceneView>
 
   @override
   void dispose() {
+    widget.controller?._detach(this);
     if (kDebugMode) {
       HotReloadCoordinator.instance.assetsRefreshed.removeListener(
         _onAssetsRefreshed,
@@ -790,6 +1130,7 @@ class _SceneViewState extends State<SceneView>
       _onSemanticsChanged,
     );
     _scene.repaintRequested.removeListener(_onRepaintRequested);
+    _pace.cancelTimer();
     _ticker?.dispose();
     _repaint.dispose();
     _elapsed.dispose();
@@ -822,9 +1163,13 @@ class _SceneViewState extends State<SceneView>
         ],
       );
     }
+    final reducedMotion =
+        widget.reducedMotion == ReducedMotionPolicy.respectPlatform &&
+        MediaQuery.disableAnimationsOf(context);
     return SceneScope(
       scene: _scene,
       elapsed: _elapsed,
+      reducedMotion: reducedMotion,
       internalChildLoads: _childLoads,
       child: view,
     );
@@ -839,6 +1184,7 @@ class _SceneViewState extends State<SceneView>
       }
       return _buildLoading(context);
     }
+    final domCanvas = _resolveDomCanvas();
     return Listener(
       // Translucent: forwarded events still reach the app's own
       // gesture handlers; the scene never wins a gesture arena.
@@ -853,10 +1199,12 @@ class _SceneViewState extends State<SceneView>
       child: Stack(
         fit: StackFit.passthrough,
         children: [
+          if (domCanvas != null) Positioned.fill(child: domCanvas.build()),
           _SceneCustomPaint(
             semantics: _sceneSemantics,
             painter: _ScenePainter(
               scene: _scene,
+              domCanvas: domCanvas,
               cameraForFrame: widget.viewsBuilder == null
                   ? _cameraForFrame
                   : null,
@@ -900,7 +1248,7 @@ class _SceneViewState extends State<SceneView>
       return builder(context, 0.0);
     }
     return ValueListenableBuilder<double>(
-      valueListenable: progress,
+      valueListenable: progress.valueListenable,
       builder: (context, value, _) => builder(context, value),
     );
   }
@@ -969,6 +1317,7 @@ class _SceneViewState extends State<SceneView>
 class _ScenePainter extends CustomPainter {
   _ScenePainter({
     required this.scene,
+    required this.domCanvas,
     required this.cameraForFrame,
     required this.viewsForFrame,
     required this.pixelRatio,
@@ -977,6 +1326,7 @@ class _ScenePainter extends CustomPainter {
   }) : super(repaint: repaint);
 
   final Scene scene;
+  final SceneDomCanvas? domCanvas;
   final Camera Function()? cameraForFrame;
   final List<RenderView> Function()? viewsForFrame;
   final double? pixelRatio;
@@ -1004,7 +1354,7 @@ class _ScenePainter extends CustomPainter {
         for (final view in list) {
           if (view.target == null) {
             primary = view.camera;
-            area = _viewArea(size, view.viewport);
+            area = _viewArea(size, view.viewport?.toRect());
             break;
           }
         }
@@ -1012,13 +1362,23 @@ class _ScenePainter extends CustomPainter {
       }
     } else {
       final camera = cameraForFrame!();
+      final dom = domCanvas;
       try {
-        scene.render(
-          camera,
-          canvas,
-          viewport: Offset.zero & size,
-          pixelRatio: pixelRatio,
-        );
+        if (dom != null && dom.isAttached) {
+          scene.renderToPresenter(
+            camera,
+            dom.present,
+            viewport: (Offset.zero & size).toRect2D(),
+            pixelRatio: pixelRatio,
+          );
+        } else {
+          scene.render(
+            camera,
+            canvas,
+            viewport: Offset.zero & size,
+            pixelRatio: pixelRatio,
+          );
+        }
       } finally {
         semantics.refreshAfterRender(camera, Offset.zero & size);
       }
@@ -1043,6 +1403,7 @@ class _ScenePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _ScenePainter oldDelegate) =>
       scene != oldDelegate.scene ||
+      domCanvas != oldDelegate.domCanvas ||
       cameraForFrame != oldDelegate.cameraForFrame ||
       viewsForFrame != oldDelegate.viewsForFrame ||
       pixelRatio != oldDelegate.pixelRatio ||
@@ -1131,6 +1492,7 @@ class SceneScope extends InheritedWidget {
     super.key,
     required this.scene,
     required this.elapsed,
+    this.reducedMotion = false,
     this.internalChildLoads,
     required super.child,
   });
@@ -1145,6 +1507,11 @@ class SceneScope extends InheritedWidget {
   /// each frame.
   final ValueListenable<Duration> elapsed;
 
+  /// Whether reduced motion is active for the enclosing [SceneView] (true when
+  /// [SceneView.reducedMotion] is [ReducedMotionPolicy.respectPlatform] and
+  /// `MediaQuery.disableAnimationsOf(context)` is true).
+  final bool reducedMotion;
+
   /// The enclosing view's tracker for declarative child loads, so a gated
   /// view's reveal waits for them. Engine plumbing, not application surface.
   @internal
@@ -1153,6 +1520,11 @@ class SceneScope extends InheritedWidget {
   /// The nearest [SceneScope], or null if there is none.
   static SceneScope? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<SceneScope>();
+
+  /// Whether reduced motion is active in the nearest [SceneScope], or false if
+  /// none is present.
+  static bool reducedMotionOf(BuildContext context) =>
+      maybeOf(context)?.reducedMotion ?? false;
 
   /// The [Scene] of the nearest enclosing [SceneView].
   ///
@@ -1165,5 +1537,7 @@ class SceneScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(SceneScope oldWidget) =>
-      scene != oldWidget.scene || elapsed != oldWidget.elapsed;
+      scene != oldWidget.scene ||
+      elapsed != oldWidget.elapsed ||
+      reducedMotion != oldWidget.reducedMotion;
 }

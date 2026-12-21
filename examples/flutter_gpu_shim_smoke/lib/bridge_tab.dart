@@ -3,7 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 
 class BridgeTab extends StatefulWidget {
   const BridgeTab({super.key});
@@ -118,9 +118,9 @@ class _BridgeTabState extends State<BridgeTab>
       surface.clearToColor(c.r, c.g, c.b, 1.0);
 
       final snapSw = Stopwatch()..start();
-      final image = await surface.snapshot(
-        transferOwnership: _transferOwnership,
-      );
+      final image =
+          (await surface.snapshot(transferOwnership: _transferOwnership))
+              as ui.Image;
       snapSw.stop();
       _snapshotSamples.add(snapSw.elapsedMicroseconds);
 

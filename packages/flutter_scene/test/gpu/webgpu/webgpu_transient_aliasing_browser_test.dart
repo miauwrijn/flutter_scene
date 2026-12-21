@@ -10,11 +10,11 @@ library;
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
-import 'package:flutter_scene/src/gpu/shared/sidecar_hash.dart';
-import 'package:flutter_scene/src/gpu/web/_gpu.dart' as web_gpu;
-import 'package:flutter_scene/src/gpu/webgpu/webgpu_backend.dart';
-import 'package:flutter_scene/src/render/render_graph.dart';
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
+import 'package:scene_core/src/gpu/shared/sidecar_hash.dart';
+import 'package:scene_core/src/gpu/api/_gpu.dart' as web_gpu;
+import 'package:scene_core/src/gpu/webgpu/webgpu_backend.dart';
+import 'package:scene3d/src/render/render_graph.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
@@ -126,23 +126,20 @@ void main() {
     final cb = web_gpu.gpuContext.createCommandBuffer();
     final pass = cb.createRenderPass(
       web_gpu.RenderTarget.singleColor(
-        web_gpu.ColorAttachment(texture: target as web_gpu.Texture),
+        web_gpu.ColorAttachment(texture: target),
       ),
     );
     pass
       ..bindPipeline(copyPipeline)
       ..setPrimitiveType(web_gpu.PrimitiveType.triangleStrip)
       ..bindVertexBuffer(copyCorners)
-      ..bindTexture(
-        copyFragment.getUniformSlot('src'),
-        source as web_gpu.Texture,
-      )
+      ..bindTexture(copyFragment.getUniformSlot('src'), source)
       ..draw(4);
     cb.submit();
   }
 
   Future<List<int>> readPixel(gpu.Texture texture, int x, int y) async {
-    final bytes = await webGpuReadTexture(texture as web_gpu.Texture);
+    final bytes = await webGpuReadTexture(texture);
     final i = (y * texture.width + x) * 4;
     return bytes.sublist(i, i + 4);
   }

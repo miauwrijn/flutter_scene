@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
-import 'package:flutter_scene/src/render/frame_transients.dart';
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
+import 'package:scene3d/src/render/frame_transients.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../support/gpu_available.dart';
@@ -114,6 +115,56 @@ void main() {
       final a = tracker.record();
       final b = tracker.record();
       expect(seen, [a, b]);
+    });
+
+    test(
+      'nested flush uploads before inner submit and seals with outer id',
+      () {
+        final tracker = GpuSubmissionTracker();
+        final events = <String>[];
+        tracker.addBeforeUploadListener(() => events.add('upload'));
+        tracker.addBeforeSubmitListener((id) => events.add('seal:$id'));
+
+        late int innerId;
+        void flush(gpu.CommandBuffer? submitting) {
+          innerId = tracker.record();
+          events.add('inner-submitted:$innerId');
+        }
+
+        tracker.addBeforeFlushHook(flush);
+        final outerId = tracker.recordAfterFlushHooks();
+        tracker.removeBeforeFlushHook(flush);
+
+        expect(innerId, 1);
+        expect(outerId, 2);
+        expect(events, ['upload', 'inner-submitted:1', 'upload', 'seal:2']);
+
+        // If the flush hook throws after recording an inner submission, blocks
+        // still seal against the recorded inner id before unwinding.
+        events.clear();
+        void throwingFlush(gpu.CommandBuffer? submitting) {
+          final id = tracker.record();
+          events.add('inner-submitted:$id');
+          throw StateError('flush boom');
+        }
+
+        tracker.addBeforeFlushHook(throwingFlush);
+        expect(tracker.recordAfterFlushHooks, throwsStateError);
+        expect(events, ['upload', 'inner-submitted:3', 'seal:3']);
+      },
+    );
+
+    test('a command buffer split uploads without sealing', () {
+      final tracker = rendererSubmissions;
+      final events = <String>[];
+      tracker.addBeforeUploadListener(() => events.add('upload'));
+      tracker.addBeforeSubmitListener((id) => events.add('seal:$id'));
+      final before = tracker.latestSubmission;
+
+      gpu.beforeCommandBufferSplit!();
+
+      expect(events, ['upload']);
+      expect(tracker.latestSubmission, before);
     });
   });
 

@@ -1,8 +1,8 @@
 import 'package:flutter_scene/scene.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fscene/realize/realize.dart';
+import 'package:scene3d/src/fscene/realize/realize.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fscene/realize/resource_realizer.dart';
+import 'package:scene3d/src/fscene/realize/resource_realizer.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scene/scene.dart';
 import 'package:vector_math/vector_math.dart';
@@ -10,6 +10,8 @@ import 'package:vector_math/vector_math.dart';
 import '../support/gpu_available.dart';
 
 void main() {
+  // Loading the engine's assets needs a binding.
+  TestWidgetsFlutterBinding.ensureInitialized();
   if (!gpuAvailable()) {
     test(
       'material depth layer round trip',
@@ -35,9 +37,12 @@ void main() {
     final material = UnlitMaterial()..depthLayer = 40;
     expect(material.depthLayer, 8);
     material.depthLayer = 3;
+    // serializeScene writes the root's children, not the root itself.
     final root = Node()
-      ..addComponent(
-        MeshComponent(Mesh(CuboidGeometry(Vector3.all(1)), material)),
+      ..add(
+        Node()..addComponent(
+          MeshComponent(Mesh(CuboidGeometry(Vector3.all(1)), material)),
+        ),
       );
     final serialized = serializeScene(root);
     final restored = serialized.resources.values

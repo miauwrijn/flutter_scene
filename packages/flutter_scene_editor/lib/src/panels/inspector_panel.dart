@@ -4,7 +4,7 @@ import 'dart:math' as math;
 
 import 'package:scene/scene.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/fscene/realize/component_schema.dart';
+import 'package:scene3d/src/fscene/realize/component_schema.dart';
 import 'package:material_ui/material_ui.dart' hide Matrix4, Step;
 import 'package:flutter_scene/scene.dart' show Component;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
@@ -113,6 +113,12 @@ class _NodeInspector extends StatelessWidget {
     final uniformShadowCasting = nodes.every(
       (n) => n.shadowCastingMode == node.shadowCastingMode,
     );
+    final uniformReceivesShadows = nodes.every(
+      (n) => n.receivesShadows == node.receivesShadows,
+    );
+    final uniformRenderOrder = nodes.every(
+      (n) => n.renderOrder == node.renderOrder,
+    );
     // Whether every node's material ref matches, so the shared material can
     // be edited inline for the whole selection.
     bool uniformRef(String type, String key) {
@@ -179,6 +185,30 @@ class _NodeInspector extends StatelessWidget {
               onChanged: (v) {
                 for (final n in nodes) {
                   controller.setNodeShadowCastingRouted(n.id, v);
+                }
+              },
+            ),
+          if (sharedTypes.contains('mesh'))
+            _BoolRow(
+              label: 'Receives shadows',
+              value: node.receivesShadows,
+              mixed: !uniformReceivesShadows,
+              onChanged: (v) {
+                for (final n in nodes) {
+                  controller.setNodeReceivesShadowsRouted(n.id, v);
+                }
+              },
+            ),
+          // Where the node's meshes draw within their pass, lowest first.
+          if (sharedTypes.contains('mesh'))
+            _DoubleRow(
+              label: 'Render order',
+              value: node.renderOrder,
+              mixed: !uniformRenderOrder,
+              onSubmit: (v) {
+                if (!v.isFinite) return;
+                for (final n in nodes) {
+                  controller.setNodeRenderOrderRouted(n.id, v);
                 }
               },
             ),

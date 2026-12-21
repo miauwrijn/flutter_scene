@@ -29,13 +29,13 @@ dart run flutter_scene:init      # required: installs the build hook and asset s
 flutter run --enable-flutter-gpu # native; add -d chrome for web
 ```
 
-flutter_scene needs **Flutter 3.47 stable or newer**. Rendering is gated on `Scene.initializeStaticResources()`; until it completes the engine prints "Flutter Scene is not ready to render. Skipping frame", so build geometry and materials only after it resolves.
+flutter_scene needs **Flutter 3.47.6 stable or newer**. Rendering is gated on `Scene.initializeStaticResources()`; until it completes the engine prints "Flutter Scene is not ready to render. Skipping frame", so build geometry and materials only after it resolves.
 
 ## Do not reach for these
 
 They do not exist here, or they break the build.
 
-- **Not the master channel.** 3.47 stable works; `flutter channel master` resolves worse, not better.
+- **Not the master channel.** Stable from 3.47.6 works; `flutter channel master` resolves worse, not better.
 - **Not `--enable-impeller`, not `--enable-experiment=native-assets`.** The run flag is `--enable-flutter-gpu` alone. The native-assets experiment breaks the build on Dart 3.10+.
 - **Not `package:vector_math/vector_math_64.dart`.** Use `package:vector_math/vector_math.dart`. The `_64` `Vector3` is a different, incompatible type.
 - **Not `Node.fromAsset(...)` or `loadModel(...)`.** Load a preprocessed model with `loadScene('assets/x.glb')` (returns `Future<Node>`), or a runtime glTF with `Node.fromGlbAsset`/`Node.fromGlbBytes`.
@@ -60,6 +60,7 @@ This repo ships a set of on-demand skills under `packages/flutter_scene/skills/`
 - `flutter_scene-looks` copy-paste presets that make a scene look deliberate (lighting plus post).
 - `flutter_scene-procedural` building content from code (terrain, noise, instancing) instead of asset files.
 - `flutter_scene-performance` hitting frame budget (measure which thread is over, then a fixed remediation order).
+- `flutter_scene-audio` game audio with low latency first (which call for which kind of sound, buses, fades, effects, timing).
 
 Install them into a project:
 
@@ -86,5 +87,5 @@ Either path installs the same skills.
 
 - The skill above for correct-usage depth.
 - The package README under `packages/flutter_scene/` for the getting-started walkthrough.
-- `MATERIALS.md` for the custom-shader output contract.
+- `doc/materials.md` for the custom-shader output contract.
 - https://fscene.dev for guides and live demos.

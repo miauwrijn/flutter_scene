@@ -8,7 +8,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter_scene/scene.dart';
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -411,7 +411,7 @@ void main() {
       );
       expect(_windingNormal(data).dot(_firstNormal(data)), greaterThan(0));
 
-      // The handedness flip a glTF model carries at its root.
+      // A mirroring transform.
       final mirrored = data.transformed(Matrix4.diagonal3(Vector3(1, 1, -1)));
       expect(mirrored.indices, [0, 2, 1]);
       expect(

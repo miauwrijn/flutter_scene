@@ -1,7 +1,14 @@
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
+import 'dart:ui' as ui;
+import 'dart:typed_data';
+
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
+import 'package:scene3d/src/texture/encoded_image.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('fitWithin leaves an image inside the cap alone', () {
     expect(gpu.fitWithin(64, 32, 64), (64, 32));
     expect(gpu.fitWithin(1, 1, 1), (1, 1));
@@ -17,4 +24,22 @@ void main() {
   test('fitWithin never collapses a side below one texel', () {
     expect(gpu.fitWithin(4096, 1, 16), (16, 1));
   });
+
+  test(
+    'decodeEncodedImage decodes at full size and scaled to maxSize',
+    () async {
+      final png = Uint8List.fromList(
+        img.encodePng(img.Image(width: 4, height: 2)),
+      );
+      final full = await decodeEncodedImage(png);
+      addTearDown((full as ui.Image).dispose);
+      expect(full.width, 4);
+      expect(full.height, 2);
+
+      final scaled = await decodeEncodedImage(png, maxSize: 2);
+      addTearDown((scaled as ui.Image).dispose);
+      expect(scaled.width, 2);
+      expect(scaled.height, 1);
+    },
+  );
 }

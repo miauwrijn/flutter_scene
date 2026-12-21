@@ -190,6 +190,111 @@ void main() {
     expect((wheel.transform as TrsTransform).translation, Vector3(5, 0, 0));
   });
 
+  test('expansion keeps node render order and shadow casting', () {
+    final prefab = _prefab();
+    final body = prefab.rootNodes.single..renderOrder = -2;
+    prefab.node(body.children.single)!.shadowCastingMode = 'off';
+    final wheelId = body.children.single;
+
+    final host = SceneDocument();
+    host.createNode(root: true).instance = PrefabInstanceSpec(
+      source: const AssetRef('p'),
+      overrides: [
+        PropertyOverride(
+          target: wheelId,
+          path: 'renderOrder',
+          value: const DoubleValue(3),
+        ),
+      ],
+    );
+    expect(
+      prefabOverrideAspect('renderOrder'),
+      PrefabOverrideAspect.renderOrder,
+    );
+
+    final composed = composeScene(host, resolve: _resolveTo(prefab));
+    final node = composed.rootNodes.single;
+    // The merged root inherits the prefab root's order.
+    expect(node.renderOrder, -2);
+    final wheel = composed.node(node.children.single)!;
+    expect(wheel.renderOrder, 3);
+    expect(wheel.shadowCastingMode, 'off');
+  });
+
+  test('expansion keeps and overrides shadow receiving', () {
+    final prefab = _prefab();
+    final body = prefab.rootNodes.single..receivesShadows = false;
+    final wheelId = body.children.single;
+
+    final host = SceneDocument();
+    host.createNode(root: true).instance = PrefabInstanceSpec(
+      source: const AssetRef('p'),
+      overrides: [
+        PropertyOverride(
+          target: wheelId,
+          path: 'receivesShadows',
+          value: const BoolValue(false),
+        ),
+      ],
+    );
+    expect(
+      prefabOverrideAspect('receivesShadows'),
+      PrefabOverrideAspect.receivesShadows,
+    );
+
+    final composed = composeScene(host, resolve: _resolveTo(prefab));
+    final node = composed.rootNodes.single;
+    expect(node.receivesShadows, isFalse);
+    expect(composed.node(node.children.single)!.receivesShadows, isFalse);
+  });
+
+  test('expansion keeps each animation channel\'s interpolation', () {
+    final prefab = _prefab();
+    final wheel = prefab.rootNodes.single.children.single;
+    prefab.addAnimation(
+      AnimationSpec(
+        prefab.newId(),
+        name: 'spin',
+        channels: [
+          AnimationChannelSpec(
+            target: wheel,
+            property: AnimationProperty.rotation,
+            timeline: prefab.newId(),
+            keyframes: prefab.newId(),
+            interpolation: AnimationInterpolation.cubicSpline,
+            inTangents: prefab.newId(),
+            outTangents: prefab.newId(),
+          ),
+        ],
+        pathChannels: [
+          AnimationPathChannelSpec(
+            target: wheel,
+            path: 'visible',
+            timeline: prefab.newId(),
+            keyframes: prefab.newId(),
+            interpolation: AnimationInterpolation.step,
+          ),
+        ],
+      ),
+    );
+    final host = SceneDocument();
+    host.createNode(root: true).instance = PrefabInstanceSpec(
+      source: const AssetRef('p'),
+    );
+
+    final composed = composeScene(host, resolve: _resolveTo(prefab));
+    final animation = composed.animations.values.single;
+    final cubic = animation.channels.single;
+    expect(cubic.interpolation, AnimationInterpolation.cubicSpline);
+    expect(cubic.inTangents, isNotNull);
+    expect(cubic.outTangents, isNotNull);
+    expect(cubic.inTangents, isNot(cubic.outTangents));
+    expect(
+      animation.pathChannels.single.interpolation,
+      AnimationInterpolation.step,
+    );
+  });
+
   test('applies an override inside a component list and map', () {
     final prefab = SceneDocument();
     final original = prefab.addResource(

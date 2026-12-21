@@ -7,7 +7,7 @@
 //   1. Declare typed parameters and a small `Surface()` function in
 //      assets/toon.fmat (no hand-packed std140 uniform block).
 //   2. Compile it with the `buildMaterials` hook into managed DataAssets.
-//   3. Load it by source path as a PreprocessedMaterial.
+//   3. Load it by source path as a FmatMaterial.
 //   4. Set parameters by name through `material.parameters`; the setters are
 //      type-checked and the std140 offsets come from shader reflection, so
 //      there is no manual packing and a wrong-typed value throws.
@@ -48,7 +48,7 @@ class _ExampleToonFmatState extends State<ExampleToonFmat> {
   vm.Vector4 baseColor = vm.Vector4(0.32, 0.55, 0.95, 1.0);
   vm.Vector4 rimColor = vm.Vector4(0.55, 0.85, 1.0, 1.0);
 
-  PreprocessedMaterial? _toonMaterial;
+  FmatMaterial? _toonMaterial;
 
   @override
   void initState() {
@@ -129,8 +129,8 @@ class _ExampleToonFmatState extends State<ExampleToonFmat> {
     }
   }
 
-  void _refreshParameters(PreprocessedMaterial material) {
-    final light = vm.Vector3(0.4, 0.8, -0.5).normalized();
+  void _refreshParameters(FmatMaterial material) {
+    final light = vm.Vector3(0.4, 0.8, 0.5).normalized();
     // Set each parameter by its declared name. No std140 offsets, no padding:
     // the runtime resolves offsets from shader reflection and the setters
     // throw on a type mismatch. base_color/rim_color are written with setVec4
@@ -169,7 +169,7 @@ class _ExampleToonFmatState extends State<ExampleToonFmat> {
           child: SceneView(
             scene,
             camera: PerspectiveCamera(
-              position: vm.Vector3(0, 2, -6),
+              position: vm.Vector3(0, 2, 6),
               target: vm.Vector3(0, 1.5, 0),
             ),
             onTick: (elapsed, deltaSeconds) {

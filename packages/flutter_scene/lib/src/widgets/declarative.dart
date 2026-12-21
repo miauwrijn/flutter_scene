@@ -34,16 +34,16 @@ import 'package:flutter/widgets.dart'
         WidgetBuilder;
 import 'package:vector_math/vector_math.dart' show Matrix4, Quaternion, Vector3;
 
-import 'package:flutter_scene/src/animation.dart'
+import 'package:scene3d/src/animation.dart'
     show AnimationClip, DecomposedTransform;
-import 'package:flutter_scene/src/components/component.dart';
-import 'package:flutter_scene/src/components/materials_variants_component.dart';
-import 'package:flutter_scene/src/geometry/geometry.dart';
-import 'package:flutter_scene/src/hot_reload/hot_reload_coordinator.dart';
-import 'package:flutter_scene/src/material/material.dart';
-import 'package:flutter_scene/src/mesh.dart';
-import 'package:flutter_scene/src/node.dart';
-import 'package:flutter_scene/src/resource_group.dart';
+import 'package:scene3d/src/components/component.dart';
+import 'package:scene3d/src/components/materials_variants_component.dart';
+import 'package:scene3d/src/geometry/geometry.dart';
+import 'package:scene3d/src/hot_reload/hot_reload_coordinator.dart';
+import 'package:scene3d/src/material/material.dart';
+import 'package:scene3d/src/mesh.dart';
+import 'package:scene3d/src/node.dart';
+import 'package:scene3d/src/resource_group.dart';
 import 'package:flutter_scene/src/widgets/scene_view.dart';
 
 /// The declarative scene layer, widgets that own and reconcile [Node]s in a
@@ -654,8 +654,8 @@ class SceneAnimationSpec {
   /// Whether the clip wraps at the end instead of pausing.
   final bool loop;
 
-  /// Blend weight in `[0, 1]`; overlapping clips are weight-blended and
-  /// normalized by the engine when the sum exceeds one.
+  /// Blend weight in `[0, 1]`; clips driving the same node property are
+  /// weight-blended and normalized by the engine when their sum exceeds one.
   final double weight;
 
   /// Playback rate multiplier (negative plays in reverse).

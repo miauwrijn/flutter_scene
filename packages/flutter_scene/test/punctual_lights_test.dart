@@ -7,11 +7,11 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_scene/scene.dart';
-import 'package:flutter_scene/src/render/point_shadow.dart';
-import 'package:flutter_scene/src/render/punctual_lights.dart';
-import 'package:flutter_scene/src/render/render_scene.dart';
-import 'package:flutter_scene/src/render/shadow_atlas_layout.dart';
-import 'package:flutter_scene/src/render/spot_shadow.dart';
+import 'package:scene3d/src/render/point_shadow.dart';
+import 'package:scene3d/src/render/punctual_lights.dart';
+import 'package:scene3d/src/render/render_scene.dart';
+import 'package:scene3d/src/render/shadow_atlas_layout.dart';
+import 'package:scene3d/src/render/spot_shadow.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -130,7 +130,7 @@ void main() {
     });
 
     test(
-      'a photometric profile rides after the lights, named by texel 8.x',
+      'a photometric profile rides after the lights, named by texel 11.x',
       () {
         final profile = Float32List.fromList([1, 0.5, 0]);
         final a = Node(localTransform: Matrix4.translationValues(0, 2, 0))
@@ -159,15 +159,15 @@ void main() {
         expect(count, 3);
         // Three light rows, then one shared profile of two rows.
         expect(params.length, (3 + 2) * row);
-        expect(params[40], 3.0, reason: 'the first light names row 3');
-        expect(params[row + 40], 3.0, reason: 'a shared list is packed once');
-        expect(params[2 * row + 40], -1.0, reason: 'no profile');
+        expect(params[44], 3.0, reason: 'the first light names row 3');
+        expect(params[row + 44], 3.0, reason: 'a shared list is packed once');
+        expect(params[2 * row + 44], -1.0, reason: 'no profile');
         // The source radius keeps texel 3.w.
         expect(params[15], closeTo(0.25, 1e-6));
-        // The point's axis, normalized, in texel 10.yzw.
-        expect(params[41], closeTo(0, 1e-6));
-        expect(params[42], closeTo(-1, 1e-6));
-        expect(params[43], closeTo(0, 1e-6));
+        // The point's axis, normalized, in texel 11.yzw.
+        expect(params[45], closeTo(0, 1e-6));
+        expect(params[46], closeTo(-1, 1e-6));
+        expect(params[47], closeTo(0, 1e-6));
         // Resampled to 64 samples, 32 to a row: first 1, middle about 0.5,
         // last 0.
         final p0 = 3 * row;
@@ -194,8 +194,8 @@ void main() {
         spots: const [],
       );
       // -Y turned a quarter about Z is +X.
-      expect(params[41], closeTo(1, 1e-6));
-      expect(params[42], closeTo(0, 1e-6));
+      expect(params[45], closeTo(1, 1e-6));
+      expect(params[46], closeTo(0, 1e-6));
     });
 
     test('a spot names its profile; directional and area rows have none', () {
@@ -217,9 +217,9 @@ void main() {
       // area light, then the profile.
       expect(count, 3);
       expect(params.length, (3 + 2) * row);
-      expect(params[40], -1.0, reason: 'directional');
-      expect(params[row + 40], 3.0, reason: 'spot');
-      expect(params[2 * row + 40], -1.0, reason: 'area');
+      expect(params[44], -1.0, reason: 'directional');
+      expect(params[row + 44], 3.0, reason: 'spot');
+      expect(params[2 * row + 44], -1.0, reason: 'area');
     });
 
     test('an infinite-range point light encodes inverse range 0', () {
@@ -277,7 +277,7 @@ void main() {
       expect(floats[3], 0.0);
       expect(floats[4], closeTo(3.0, 1e-6));
       expect(floats[8], closeTo(0.0, 1e-6));
-      expect(floats[10], closeTo(1.0, 1e-6));
+      expect(floats[10], closeTo(-1.0, 1e-6));
     });
 
     test('a lone directional light packs nothing', () {
@@ -347,7 +347,7 @@ void main() {
       final component = DirectionalLightComponent(DirectionalLight());
       node.addComponent(component);
 
-      expect(component.worldDirection.x, closeTo(1, 1e-6));
+      expect(component.worldDirection.x, closeTo(-1, 1e-6));
       expect(component.worldDirection.y, closeTo(0, 1e-6));
       expect(component.worldDirection.z, closeTo(0, 1e-6));
     });

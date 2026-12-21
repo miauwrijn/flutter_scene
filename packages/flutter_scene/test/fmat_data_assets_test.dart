@@ -1,13 +1,14 @@
 @TestOn('vm')
 library;
 
+import 'package:flutter_scene/src/flutter/asset_bundle_source.dart';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:data_assets/data_assets.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_scene/src/fmat/build_materials.dart';
-import 'package:flutter_scene/src/fmat/material_registry.dart';
+import 'package:scene3d/src/fmat/build_materials.dart';
+import 'package:scene3d/src/fmat/material_registry.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks/hooks.dart';
 
@@ -93,10 +94,10 @@ void main() {
   group('FmatMaterialRegistry', () {
     test('resolves a material by source path, ignoring extension', () async {
       final registry = await FmatMaterialRegistry.load(
-        bundle: _JsonAssetBundle({
+        bundle: (_JsonAssetBundle({
           'packages/example_app/flutter_scene/fmat/materials/materials.index.json':
               _indexJson(package: 'example_app', bundleName: 'materials'),
-        }),
+        })).assetSource,
         assetKeys: const [
           'packages/example_app/flutter_scene/fmat/materials/materials.index.json',
           'assets/other.txt',
@@ -125,10 +126,10 @@ void main() {
 
     test('same material name in different directories does not collide', () async {
       final registry = await FmatMaterialRegistry.load(
-        bundle: _JsonAssetBundle({
+        bundle: (_JsonAssetBundle({
           'packages/example_app/flutter_scene/fmat/materials/materials.index.json':
               _twoMaterialIndexJson(),
-        }),
+        })).assetSource,
         assetKeys: const [
           'packages/example_app/flutter_scene/fmat/materials/materials.index.json',
         ],
@@ -142,12 +143,12 @@ void main() {
       'requires package or bundle disambiguation for duplicate source paths',
       () async {
         final registry = await FmatMaterialRegistry.load(
-          bundle: _JsonAssetBundle({
+          bundle: (_JsonAssetBundle({
             'packages/a/flutter_scene/fmat/materials/materials.index.json':
                 _indexJson(package: 'a', bundleName: 'materials'),
             'packages/b/flutter_scene/fmat/materials/materials.index.json':
                 _indexJson(package: 'b', bundleName: 'materials'),
-          }),
+          })).assetSource,
           assetKeys: const [
             'packages/a/flutter_scene/fmat/materials/materials.index.json',
             'packages/b/flutter_scene/fmat/materials/materials.index.json',

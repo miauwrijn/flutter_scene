@@ -2,7 +2,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:vector_math/vector_math.dart' as vm;
 
 const String _vertSource = '''
@@ -128,7 +128,7 @@ class _HdrTabState extends State<HdrTab> {
       pass.clearBindings();
       cmd.submit();
 
-      final image = await gpu.presentTextureAsImage(resolveTex);
+      final image = await gpu.presentTextureAsImage(resolveTex) as ui.Image;
       if (!mounted) {
         image.dispose();
         return;

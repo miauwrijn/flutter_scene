@@ -1,7 +1,7 @@
 // ignore_for_file: implementation_imports
 import 'dart:typed_data';
 
-import 'package:flutter_scene/src/gpu/shared/gpu_pass_cache.dart';
+import 'package:scene_core/src/gpu/shared/gpu_pass_cache.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -96,6 +96,26 @@ void main() {
         expect(table.hasVertexBuffer(9), isFalse);
       },
     );
+
+    test('resetForPool clears bindings and accepts reuse cleanly', () {
+      final table = PassBindingTable<String, String, String>();
+      table.bindUniform(3, 'u3', 64, 32, explicit: true);
+      table.bindTexture(5, 't5', 's5', explicit: true);
+      table.bindVertexBuffer(1, 'vb1', 16);
+
+      table.resetForPool();
+      expect(table.hasUniform(3), isFalse);
+      expect(table.hasTexture(5), isFalse);
+      expect(table.hasVertexBuffer(1), isFalse);
+
+      table.bindUniform(3, 'u3_new', 128, 16, explicit: false);
+      table.bindTexture(5, 't5_new', null, explicit: false);
+      table.bindVertexBuffer(1, 'vb1_new', 32);
+      expect(table.uniformBuffer(3), 'u3_new');
+      expect(table.texture(5), 't5_new');
+      expect(table.sampler(5), isNull);
+      expect(table.vertexBuffer(1), 'vb1_new');
+    });
   });
 
   group('IntTupleCache', () {

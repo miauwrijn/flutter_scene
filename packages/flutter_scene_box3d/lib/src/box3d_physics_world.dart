@@ -37,11 +37,16 @@ class Box3dPhysicsWorld extends PhysicsSimulation {
 
   // Tracks each body so interpolatePoses can write back dynamic poses.
   final Map<int, _BodyRecord> _bodies = {};
+  final List<_BodyRecord> _dynamicBodies = [];
+  final Vector3 _syncedGravity = Vector3(double.nan, double.nan, double.nan);
+  final Vector3 _interpTranslation = Vector3.zero();
+  final Quaternion _interpRotation = Quaternion.identity();
 
   // Maps a collider handle to its box3d shape for mutation and teardown,
   // and to its owning body handle.
   final Map<int, b3.Box3dShape> _shapes = {};
   final Map<int, int> _shapeOwners = {};
+  final Set<int> _triggerShapes = {};
 
   final Map<int, b3.Box3dJoint> _joints = {};
   int _nextJointHandle = 1;
@@ -87,8 +92,12 @@ class Box3dPhysicsWorld extends PhysicsSimulation {
     // TODO(box3d-mass-override): additionalMass is stored but not pushed;
     // box3d derives mass from shape densities and the package exposes no
     // explicit mass setter.
-    _bodies[body.handle] = _BodyRecord(body, target, type)
+    final record = _BodyRecord(body, target, type)
       ..additionalMass = additionalMass;
+    _bodies[body.handle] = record;
+    if (type == BodyType.dynamic_) {
+      _dynamicBodies.add(record);
+    }
     return body.handle;
   }
 
@@ -96,10 +105,14 @@ class Box3dPhysicsWorld extends PhysicsSimulation {
   void destroyBody(int bodyHandle) {
     final record = _bodies.remove(bodyHandle);
     if (record == null) return;
+    if (record.type == BodyType.dynamic_) {
+      _dynamicBodies.remove(record);
+    }
     // box3d cascades body destruction to its shapes.
     for (final shapeHandle in record.shapeHandles) {
       _shapes.remove(shapeHandle);
       _shapeOwners.remove(shapeHandle);
+      _triggerShapes.remove(shapeHandle);
     }
     record.body.destroy();
   }
@@ -107,7 +120,14 @@ class Box3dPhysicsWorld extends PhysicsSimulation {
   @override
   void setBodyKind(int bodyHandle, BodyType type) {
     final record = _record(bodyHandle);
+    final wasDynamic = record.type == BodyType.dynamic_;
+    final isDynamic = type == BodyType.dynamic_;
     record.type = type;
+    if (wasDynamic && !isDynamic) {
+      _dynamicBodies.remove(record);
+    } else if (!wasDynamic && isDynamic) {
+      _dynamicBodies.add(record);
+    }
     record.body.type = _kind(type);
     // Resync so a body becoming dynamic does not interpolate from a pose
     // captured at creation.
@@ -191,6 +211,14 @@ class Box3dPhysicsWorld extends PhysicsSimulation {
   ) => _body(bodyHandle).setTransform(translation, rotation);
 
   @override
+  void setBodyPose(int bodyHandle, Vector3 translation, Quaternion rotation) {
+    final record = _record(bodyHandle);
+    record.body.setTransform(translation, rotation);
+    record.body.wakeUp();
+    record.resyncPoses();
+  }
+
+  @override
   void applyForce(int bodyHandle, Vector3 force, {Vector3? atWorldPoint}) =>
       _body(bodyHandle).applyForce(force, point: atWorldPoint);
 
@@ -250,6 +278,7 @@ class Box3dPhysicsWorld extends PhysicsSimulation {
       b3Shape.sensorEventsEnabled = true;
       _shapes[b3Shape.handle] = b3Shape;
       _shapeOwners[b3Shape.handle] = bodyHandle;
+      if (isTrigger) _triggerShapes.add(b3Shape.handle);
       record.shapeHandles.add(b3Shape.handle);
       handles.add(b3Shape.handle);
     }
@@ -260,14 +289,25 @@ class Box3dPhysicsWorld extends PhysicsSimulation {
   void destroyCollider(int colliderHandle) {
     final shape = _shapes.remove(colliderHandle);
     if (shape == null) return;
+    _triggerShapes.remove(colliderHandle);
     final owner = _shapeOwners.remove(colliderHandle);
-    _bodies[owner]?.shapeHandles.remove(colliderHandle);
+    final ownerRecord = owner == null ? null : _bodies[owner];
+    ownerRecord?.shapeHandles.remove(colliderHandle);
     shape.destroy();
+    if (ownerRecord != null && ownerRecord.type == BodyType.dynamic_) {
+      ownerRecord.body.recomputeMass();
+    }
   }
 
   @override
-  void setColliderMaterial(int colliderHandle, PhysicsMaterial material) =>
-      _shape(colliderHandle).setMaterial(_b3Material(material));
+  void setColliderMaterial(int colliderHandle, PhysicsMaterial material) {
+    _shape(colliderHandle).setMaterial(_b3Material(material));
+    final owner = _shapeOwners[colliderHandle];
+    final ownerRecord = owner == null ? null : _bodies[owner];
+    if (ownerRecord != null && ownerRecord.type == BodyType.dynamic_) {
+      ownerRecord.body.recomputeMass();
+    }
+  }
 
   @override
   void setColliderFilter(int colliderHandle, int layer, int mask) =>
@@ -366,17 +406,13 @@ class Box3dPhysicsWorld extends PhysicsSimulation {
         );
         return mesh == null ? const [] : [mesh];
       case HeightFieldShape():
-        if (!pose.isIdentity()) {
-          throw UnsupportedError(
-            'Box3dPhysicsWorld does not support a non-identity localPose on '
-            'a HeightFieldShape yet.',
-          );
-        }
-        final field = body.addHeightField(
-          countX: shape.width,
-          countZ: shape.depth,
-          heights: shape.heights,
-          scale: shape.scale,
+        // box3d's height field anchors at a corner and takes no local
+        // offset, so the grid cooks as triangles, centered and split the
+        // way the other backends split it.
+        final mesh = _heightFieldMesh(shape);
+        final field = body.addTriMesh(
+          _transformPoints(mesh.vertices, pose),
+          mesh.indices,
           material: material,
           isSensor: isTrigger,
         );
@@ -414,6 +450,35 @@ class Box3dPhysicsWorld extends PhysicsSimulation {
   }
 
   // Copies [src] (packed xyz) transformed by [pose].
+  // [shape]'s surface as counter-clockwise (upward facing) triangles over
+  // its centered footprint, each cell split from (column 1, row 0) to
+  // (column 0, row 1).
+  static TriMeshShape _heightFieldMesh(HeightFieldShape shape) {
+    final width = shape.width, depth = shape.depth;
+    final vertices = Float32List(width * depth * 3);
+    for (var r = 0; r < depth; r++) {
+      for (var c = 0; c < width; c++) {
+        final v = (r * width + c) * 3;
+        vertices[v] = (-0.5 + c / (width - 1)) * shape.size.x;
+        vertices[v + 1] = shape.heights[r * width + c] * shape.heightScale;
+        vertices[v + 2] = (-0.5 + r / (depth - 1)) * shape.size.y;
+      }
+    }
+    final indices = Uint32List((width - 1) * (depth - 1) * 6);
+    var i = 0;
+    for (var r = 0; r + 1 < depth; r++) {
+      for (var c = 0; c + 1 < width; c++) {
+        final p00 = r * width + c;
+        final p01 = p00 + 1;
+        final p10 = p00 + width;
+        final p11 = p10 + 1;
+        indices.setAll(i, [p00, p10, p01, p10, p11, p01]);
+        i += 6;
+      }
+    }
+    return TriMeshShape(vertices: vertices, indices: indices);
+  }
+
   static Float32List _transformPoints(Float32List src, Matrix4 pose) {
     if (pose.isIdentity()) return src;
     final out = Float32List(src.length);
@@ -470,6 +535,28 @@ class Box3dPhysicsWorld extends PhysicsSimulation {
             rotation: Quaternion.fromRotation(relative.getRotation()),
           ),
           collideConnected: desc.collisionsEnabled,
+          linearHertz: desc.linearHertz,
+          angularHertz: desc.angularHertz,
+          linearDampingRatio: desc.linearDampingRatio,
+          angularDampingRatio: desc.angularDampingRatio,
+        );
+      case DistanceJointDesc():
+        final hasLimit = desc.minLength != null || desc.maxLength != null;
+        final hasMotor =
+            desc.motorTargetVelocity != null || desc.motorMaxForce != null;
+        return _world.createDistanceJoint(
+          bodyA,
+          bodyB,
+          length: desc.length,
+          frameA: b3.Box3dFrame(position: desc.localAnchorA),
+          frameB: b3.Box3dFrame(position: desc.localAnchorB),
+          collideConnected: desc.collisionsEnabled,
+          minLength: hasLimit ? (desc.minLength ?? 0.0) : null,
+          maxLength: hasLimit ? (desc.maxLength ?? 1e6) : null,
+          springHertz: desc.springHertz,
+          springDampingRatio: desc.springDampingRatio,
+          motorSpeed: hasMotor ? (desc.motorTargetVelocity ?? 0.0) : null,
+          maxMotorForce: hasMotor ? (desc.motorMaxForce ?? 1e6) : null,
         );
       case SphericalJointDesc():
         return _world.createSphericalJoint(
@@ -536,9 +623,31 @@ class Box3dPhysicsWorld extends PhysicsSimulation {
   // --- Queries ---------------------------------------------------------------
   //
   // box3d's category/mask filter matches the contract's layer/mask
-  // semantics. The include* body-type flags are not part of box3d's query
-  // filter; TODO(box3d-query-typefilter) apply them by post-filtering hits
-  // on the owning body type once bodies expose it here.
+  // semantics; body-type and trigger flags are post-filtered against the
+  // tracked owner records and trigger set.
+  // TODO(box3d-ffi): expose contactHertz, joint constraint force queries,
+  // world inverse rotational inertia, and hit-event approach speed once the
+  // box3d C/WASM package exports those symbols.
+
+  bool _matchesQueryFilter(
+    int shapeHandle, {
+    required bool includeFixed,
+    required bool includeKinematic,
+    required bool includeDynamic,
+    required bool includeTriggers,
+  }) {
+    if (!includeTriggers && _triggerShapes.contains(shapeHandle)) {
+      return false;
+    }
+    final owner = _shapeOwners[shapeHandle];
+    final record = owner == null ? null : _bodies[owner];
+    if (record == null) return true;
+    return switch (record.type) {
+      BodyType.fixed => includeFixed,
+      BodyType.kinematic => includeKinematic,
+      BodyType.dynamic_ => includeDynamic,
+    };
+  }
 
   @override
   SimRaycastHit? raycast(
@@ -550,13 +659,31 @@ class Box3dPhysicsWorld extends PhysicsSimulation {
     bool includeDynamic = true,
     bool includeTriggers = false,
   }) {
-    final hit = _world.raycast(
-      ray.origin,
-      ray.direction,
-      maxDistance: maxDistance.isFinite ? maxDistance : 1e6,
-      mask: layerMask,
+    final allTypes = includeFixed && includeKinematic && includeDynamic;
+    if (allTypes && (includeTriggers || _triggerShapes.isEmpty)) {
+      final hit = _world.raycast(
+        ray.origin,
+        ray.direction,
+        maxDistance: maxDistance.isFinite ? maxDistance : 1e6,
+        mask: layerMask,
+      );
+      return hit == null ? null : _raycastHit(hit);
+    }
+    final hits = raycastAll(
+      ray,
+      maxDistance: maxDistance,
+      layerMask: layerMask,
+      includeFixed: includeFixed,
+      includeKinematic: includeKinematic,
+      includeDynamic: includeDynamic,
+      includeTriggers: includeTriggers,
     );
-    return hit == null ? null : _raycastHit(hit);
+    if (hits.isEmpty) return null;
+    SimRaycastHit best = hits.first;
+    for (var i = 1; i < hits.length; i++) {
+      if (hits[i].distance < best.distance) best = hits[i];
+    }
+    return best;
   }
 
   @override
@@ -575,7 +702,17 @@ class Box3dPhysicsWorld extends PhysicsSimulation {
       maxDistance: maxDistance.isFinite ? maxDistance : 1e6,
       mask: layerMask,
     );
-    return [for (final h in hits) _raycastHit(h)];
+    return [
+      for (final h in hits)
+        if (_matchesQueryFilter(
+          h.shape,
+          includeFixed: includeFixed,
+          includeKinematic: includeKinematic,
+          includeDynamic: includeDynamic,
+          includeTriggers: includeTriggers,
+        ))
+          _raycastHit(h),
+    ];
   }
 
   @override
@@ -589,7 +726,14 @@ class Box3dPhysicsWorld extends PhysicsSimulation {
     bool includeTriggers = false,
   }) => [
     for (final handle in _world.overlapSphere(center, radius, mask: layerMask))
-      SimOverlapHit(colliderHandle: handle),
+      if (_matchesQueryFilter(
+        handle,
+        includeFixed: includeFixed,
+        includeKinematic: includeKinematic,
+        includeDynamic: includeDynamic,
+        includeTriggers: includeTriggers,
+      ))
+        SimOverlapHit(colliderHandle: handle),
   ];
 
   @override
@@ -609,7 +753,14 @@ class Box3dPhysicsWorld extends PhysicsSimulation {
       rotation: rotation,
       mask: layerMask,
     ))
-      SimOverlapHit(colliderHandle: handle),
+      if (_matchesQueryFilter(
+        handle,
+        includeFixed: includeFixed,
+        includeKinematic: includeKinematic,
+        includeDynamic: includeDynamic,
+        includeTriggers: includeTriggers,
+      ))
+        SimOverlapHit(colliderHandle: handle),
   ];
 
   @override
@@ -673,10 +824,31 @@ class Box3dPhysicsWorld extends PhysicsSimulation {
 
   @override
   void step(double fixedDt) {
-    _world.gravity = gravity;
+    final g = gravity;
+    if (g.x != _syncedGravity.x ||
+        g.y != _syncedGravity.y ||
+        g.z != _syncedGravity.z) {
+      _world.gravity = g;
+      _syncedGravity.setFrom(g);
+    }
     _world.step(fixedDt);
-    for (final record in _bodies.values) {
-      if (record.type != BodyType.dynamic_) continue;
+    // TODO(box3d-batch-poses): package:box3d 0.1.2 only exposes per-body
+    // getters; once it offers a bulk dynamic-pose buffer read, pull all
+    // awake bodies in one Wasm/FFI crossing instead of per-body calls.
+    for (var i = 0; i < _dynamicBodies.length; i++) {
+      final record = _dynamicBodies[i];
+      if (!record.body.isAwake) {
+        if (record.settled) continue;
+        record.prevTranslation.setFrom(record.currTranslation);
+        record.prevRotation.setFrom(record.currRotation);
+        record.currTranslation.setFrom(record.body.position);
+        record.currRotation.setFrom(record.body.rotation);
+        record.settled = true;
+        record.needsFinalSync = true;
+        continue;
+      }
+      record.settled = false;
+      record.needsFinalSync = false;
       record.prevTranslation.setFrom(record.currTranslation);
       record.prevRotation.setFrom(record.currRotation);
       record.currTranslation.setFrom(record.body.position);
@@ -687,18 +859,23 @@ class Box3dPhysicsWorld extends PhysicsSimulation {
 
   @override
   void interpolatePoses(double alpha) {
-    final t = Vector3.zero();
-    for (final record in _bodies.values) {
-      if (record.type != BodyType.dynamic_) continue;
+    final t = _interpTranslation;
+    final q = _interpRotation;
+    for (var i = 0; i < _dynamicBodies.length; i++) {
+      final record = _dynamicBodies[i];
+      if (record.settled) {
+        if (!record.needsFinalSync) continue;
+        record.needsFinalSync = false;
+        record.target.setWorldPose(record.currTranslation, record.currRotation);
+        continue;
+      }
       t
         ..setFrom(record.currTranslation)
         ..sub(record.prevTranslation)
         ..scale(alpha)
         ..add(record.prevTranslation);
-      record.target.setWorldPose(
-        t,
-        _slerp(record.prevRotation, record.currRotation, alpha),
-      );
+      _slerpInto(record.prevRotation, record.currRotation, alpha, q);
+      record.target.setWorldPose(t, q);
     }
   }
 
@@ -751,24 +928,46 @@ class Box3dPhysicsWorld extends PhysicsSimulation {
   void dispose() {
     _events.close();
     _bodies.clear();
+    _dynamicBodies.clear();
     _shapes.clear();
     _shapeOwners.clear();
+    _triggerShapes.clear();
     _joints.clear();
     _world.dispose();
   }
 }
 
 class _BodyRecord {
-  _BodyRecord(this.body, this.target, this.type)
-    : prevTranslation = body.position,
-      currTranslation = body.position,
-      prevRotation = body.rotation,
-      currRotation = body.rotation;
+  factory _BodyRecord(b3.Box3dBody body, PoseTarget target, BodyType type) {
+    final pos = body.position;
+    final rot = body.rotation;
+    return _BodyRecord._(
+      body,
+      target,
+      type,
+      pos.clone(),
+      pos,
+      rot.clone(),
+      rot,
+    );
+  }
+
+  _BodyRecord._(
+    this.body,
+    this.target,
+    this.type,
+    this.prevTranslation,
+    this.currTranslation,
+    this.prevRotation,
+    this.currRotation,
+  );
 
   final b3.Box3dBody body;
   final PoseTarget target;
   BodyType type;
   double? additionalMass;
+  bool settled = false;
+  bool needsFinalSync = false;
   final List<int> shapeHandles = [];
   final Vector3 prevTranslation;
   final Vector3 currTranslation;
@@ -777,16 +976,20 @@ class _BodyRecord {
 
   // Snaps the interpolation window to the body's current pose.
   void resyncPoses() {
-    prevTranslation.setFrom(body.position);
-    currTranslation.setFrom(body.position);
-    prevRotation.setFrom(body.rotation);
-    currRotation.setFrom(body.rotation);
+    final pos = body.position;
+    final rot = body.rotation;
+    prevTranslation.setFrom(pos);
+    currTranslation.setFrom(pos);
+    prevRotation.setFrom(rot);
+    currRotation.setFrom(rot);
+    settled = false;
+    needsFinalSync = false;
   }
 }
 
-/// Shortest-arc quaternion slerp between [a] and [b] by [t], falling back
-/// to normalized-lerp when the rotations are nearly identical.
-Quaternion _slerp(Quaternion a, Quaternion b, double t) {
+/// Shortest-arc quaternion slerp between [a] and [b] by [t], written into
+/// [out] to avoid per-body allocations on the hot path.
+void _slerpInto(Quaternion a, Quaternion b, double t, Quaternion out) {
   var bx = b.x, by = b.y, bz = b.z, bw = b.w;
   var dot = a.x * bx + a.y * by + a.z * bz + a.w * bw;
   if (dot < 0) {
@@ -797,12 +1000,15 @@ Quaternion _slerp(Quaternion a, Quaternion b, double t) {
     dot = -dot;
   }
   if (dot > 0.9995) {
-    return Quaternion(
-      a.x + t * (bx - a.x),
-      a.y + t * (by - a.y),
-      a.z + t * (bz - a.z),
-      a.w + t * (bw - a.w),
-    )..normalize();
+    out
+      ..setValues(
+        a.x + t * (bx - a.x),
+        a.y + t * (by - a.y),
+        a.z + t * (bz - a.z),
+        a.w + t * (bw - a.w),
+      )
+      ..normalize();
+    return;
   }
   final theta0 = math.acos(dot.clamp(-1.0, 1.0));
   final theta = theta0 * t;
@@ -810,7 +1016,7 @@ Quaternion _slerp(Quaternion a, Quaternion b, double t) {
   final sinTheta0 = math.sin(theta0);
   final s0 = math.cos(theta) - dot * sinTheta / sinTheta0;
   final s1 = sinTheta / sinTheta0;
-  return Quaternion(
+  out.setValues(
     a.x * s0 + bx * s1,
     a.y * s0 + by * s1,
     a.z * s0 + bz * s1,

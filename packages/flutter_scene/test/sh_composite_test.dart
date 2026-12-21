@@ -10,9 +10,9 @@ import 'package:flutter_scene/scene.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 // ignore: implementation_imports
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 // ignore: implementation_imports
-import 'package:flutter_scene/src/render/sh_composite.dart';
+import 'package:scene3d/src/render/sh_composite.dart';
 
 import 'support/gpu_available.dart';
 
@@ -46,6 +46,8 @@ gpu.Texture _shSource(double red) {
 }
 
 void main() {
+  // Loading the engine's assets needs a binding.
+  TestWidgetsFlutterBinding.ensureInitialized();
   if (!gpuAvailable()) {
     test(
       'sh composite (skipped: no GPU device)',
