@@ -19,6 +19,7 @@ import 'package:scene3d/src/render/point_shadow.dart';
 import 'package:scene3d/src/render/render_scene.dart';
 import 'package:scene3d/src/render/shadow_atlas_layout.dart';
 import 'package:scene3d/src/render/spot_shadow.dart';
+import 'package:scene3d/src/virtual_shadow/virtual_shadow_local_lights.dart';
 
 /// The per-object punctual light budget: how many lights the per-object
 /// culling path lists for a single item (the fallback for light-channel-mask
@@ -350,6 +351,8 @@ class PunctualLightBuffer {
     PointShadowFrame? pointShadows,
     // Where the shadow tiles went. Required when either frame is set.
     ShadowAtlasLayout? shadowAtlas,
+    // The maps the lights have instead of tiles.
+    VirtualShadowLocalMaps? virtualShadowMaps,
     bool enableFroxels = true,
   }) {
     // One build per frame, so this is where the rings roll over.
@@ -400,8 +403,10 @@ class PunctualLightBuffer {
       points: points,
       spots: spots,
       spotShadows: spotShadows,
+      areas: areas,
       pointShadows: pointShadows,
       shadowAtlas: shadowAtlas,
+      virtualShadowMaps: virtualShadowMaps,
     );
     final spotTileCount = spotShadows?.matrices.length ?? 0;
     final pointTileCount =
@@ -982,7 +987,8 @@ class PunctualLightBuffer {
 
   /// Stamps each shadow-casting spot and point light's shadow data into its
   /// row of [params], packed by [packLights] from the same lights. Requires
-  /// [shadowAtlas] when either frame is set.
+  /// [shadowAtlas] or [virtualShadowMaps] when either frame is set. A light in
+  /// a virtual shadow map has its map's index, negated, in place of a tile.
   @visibleForTesting
   static void stampShadowRows(
     Float32List params, {
@@ -993,14 +999,34 @@ class PunctualLightBuffer {
     SpotShadowFrame? spotShadows,
     PointShadowFrame? pointShadows,
     ShadowAtlasLayout? shadowAtlas,
+    VirtualShadowLocalMaps? virtualShadowMaps,
+    List<RectAreaLightComponent> areas = const [],
   }) {
     // Stamp each shadow-casting spot's slot (texel 3.y), world -> spot-clip
     // matrix (texels 4-7), atlas tile (texel 8), and shadow parameters (texel
     // 9) into its parameters row, so the shader needs no separate texture.
     final atlasWidth = shadowAtlas?.width ?? 1;
     final atlasHeight = shadowAtlas?.height ?? 1;
+    if (virtualShadowMaps != null && virtualShadowMaps.suns.isNotEmpty) {
+      var row = 0;
+      for (final component in directionals) {
+        if (identical(component, primaryDirectional)) continue;
+        final base = row++ * _floatsPerLight;
+        final map = virtualShadowMaps.suns[component];
+        if (map == null) continue;
+        final light = component.light;
+        params[base + 16] = light.shadowDepthBias;
+        params[base + 17] = light.shadowNormalBias;
+        params[base + 18] = light.shadowSoftness;
+        params[base + 19] = math.tan(light.angularRadius);
+        params[base + 20] = light.shadowStrength.clamp(0.0, 1.0);
+        params[base + 21] = light.shadowFadeRange;
+        params[base + 22] = light.shadowMaxDistance;
+        params[base + 32] = -map.toDouble();
+      }
+    }
     if (spotShadows != null) {
-      final atlas = shadowAtlas!;
+      final atlas = shadowAtlas;
       final spotRowStart =
           directionals.where((d) => !identical(d, primaryDirectional)).length +
           points.length;
@@ -1008,7 +1034,6 @@ class PunctualLightBuffer {
         final slot = spotShadows.slotOf(spots[si]);
         if (slot < 0) continue;
         final light = spots[si].light;
-        final tile = atlas.spotTiles[slot];
         final base = (spotRowStart + si) * _floatsPerLight;
         params[base + 13] = slot.toDouble();
         params.setRange(
@@ -1016,15 +1041,20 @@ class PunctualLightBuffer {
           base + 32,
           spotShadows.matrices[slot].storage,
         );
-        params.setRange(
-          base + 32,
-          base + 36,
-          tile.uvRect(atlasWidth, atlasHeight).storage,
-        );
+        if (virtualShadowMaps != null) {
+          params[base + 32] = -virtualShadowMaps.spots[slot].toDouble();
+        } else {
+          final tile = atlas!.spotTiles[slot];
+          params.setRange(
+            base + 32,
+            base + 36,
+            tile.uvRect(atlasWidth, atlasHeight).storage,
+          );
+          params[base + 39] = 1.0 / tile.size;
+        }
         params[base + 36] = light.shadowDepthBias;
         params[base + 37] = light.shadowNormalBias;
         params[base + 38] = light.shadowSoftness;
-        params[base + 39] = 1.0 / tile.size;
       }
     }
 
@@ -1035,7 +1065,7 @@ class PunctualLightBuffer {
     // matrices are needed: window depth is scale - offset / faceDepth, the
     // standard perspective mapping.
     if (pointShadows != null) {
-      final atlas = shadowAtlas!;
+      final atlas = shadowAtlas;
       final pointRowStart = directionals
           .where((d) => !identical(d, primaryDirectional))
           .length;
@@ -1045,10 +1075,6 @@ class PunctualLightBuffer {
         final light = points[pi].light;
         final near = light.shadowNear;
         final far = math.max(light.shadowFar, near * (1.0 + 1e-4));
-        final first = atlas.pointTiles[slot * kPointShadowTilesPerLight];
-        final second = atlas.pointTiles[slot * kPointShadowTilesPerLight + 1];
-        final firstRect = first.uvRect(atlasWidth, atlasHeight);
-        final secondRect = second.uvRect(atlasWidth, atlasHeight);
         final base = (pointRowStart + pi) * _floatsPerLight;
         params[base + 13] = slot.toDouble();
         params[base + 16] = far / (far - near);
@@ -1056,6 +1082,14 @@ class PunctualLightBuffer {
         params[base + 18] = light.shadowNormalBias;
         params[base + 19] = light.shadowSoftness;
         params[base + 20] = light.shadowDepthBias;
+        if (virtualShadowMaps != null) {
+          params[base + 32] = -virtualShadowMaps.points[slot].toDouble();
+          continue;
+        }
+        final first = atlas!.pointTiles[slot * kPointShadowTilesPerLight];
+        final second = atlas.pointTiles[slot * kPointShadowTilesPerLight + 1];
+        final firstRect = first.uvRect(atlasWidth, atlasHeight);
+        final secondRect = second.uvRect(atlasWidth, atlasHeight);
         // Faces render at half the tile edge.
         params[base + 21] = 2.0 / first.size;
         params[base + 32] = firstRect.x;
@@ -1064,6 +1098,25 @@ class PunctualLightBuffer {
         params[base + 35] = secondRect.y;
         params[base + 36] = firstRect.z;
         params[base + 37] = firstRect.w;
+      }
+      // Rect area lights cast like point lights, but only from a virtual shadow
+      // map, and their rows have no room for a slot.
+      if (virtualShadowMaps == null) return;
+      final areaRowStart = pointRowStart + points.length + spots.length;
+      for (var i = 0; i < areas.length; i++) {
+        final caster = areas[i].internalShadowCaster;
+        final slot = pointShadows.slotOf(caster);
+        if (slot < 0) continue;
+        final light = caster.light;
+        final near = light.shadowNear;
+        final far = math.max(light.shadowFar, near * (1.0 + 1e-4));
+        final base = (areaRowStart + i) * _floatsPerLight;
+        params[base + 16] = far / (far - near);
+        params[base + 17] = far * near / (far - near);
+        params[base + 18] = light.shadowNormalBias;
+        params[base + 19] = light.shadowSoftness;
+        params[base + 20] = light.shadowDepthBias;
+        params[base + 32] = -virtualShadowMaps.points[slot].toDouble();
       }
     }
   }

@@ -37,6 +37,7 @@ import 'package:scene3d/src/skybox.dart';
 import 'package:scene3d/src/render/frame_transients.dart';
 import 'package:scene3d/src/shaders.dart';
 import 'package:scene3d/src/render/uniform_slots.dart';
+import 'package:scene3d/src/virtual_shadow/virtual_shadow_frame.dart';
 
 /// Render-graph blackboard key for the current scene-color texture.
 ///
@@ -92,6 +93,7 @@ class ScenePass extends RenderGraphPass {
     Vector3? directionalLightDirection,
     PunctualLighting punctualLighting = const PunctualLighting.empty(),
     List<ShadowCascade> cascades = const [],
+    VirtualShadowFrame? virtualShadow,
     double specularOcclusionMode = 0.0,
     double ssaoDirectLightAffect = 0.0,
     double ssaoMultiBounce = 0.0,
@@ -162,6 +164,7 @@ class ScenePass extends RenderGraphPass {
        _directionalLightDirection = directionalLightDirection,
        _punctualLighting = punctualLighting,
        _cascades = cascades,
+       _virtualShadow = virtualShadow,
        _specularOcclusionMode = specularOcclusionMode,
        _ssaoDirectLightAffect = ssaoDirectLightAffect,
        _ssaoMultiBounce = ssaoMultiBounce,
@@ -203,6 +206,7 @@ class ScenePass extends RenderGraphPass {
   final PunctualLighting _punctualLighting;
   final int _layerMask;
   final List<ShadowCascade> _cascades;
+  final VirtualShadowFrame? _virtualShadow;
   // The sun's shadow is paused; see shadowMapForShading.
   final bool _holdShadowVariant;
   final bool _hasColoredShadowTransmission;
@@ -502,6 +506,7 @@ class ScenePass extends RenderGraphPass {
               kShadowAtlasLayoutBlackboardKey,
             ),
       cascades: shadowAtlasTexture == null ? const [] : _cascades,
+      virtualShadow: shadowAtlasTexture == null ? null : _virtualShadow,
       hasColoredShadowTransmission:
           shadowAtlasTexture != null && _hasColoredShadowTransmission,
       ssaoMap: ssaoMap,

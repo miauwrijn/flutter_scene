@@ -67,18 +67,21 @@ class ShadowAtlasLayout {
   /// [pointFaceResolutions]. When [includeTransmissionTiles] is true, reserves
   /// an additional companion tile per cascade (indices `cascadeCount` to
   /// `2 * cascadeCount - 1` in the cascade grid) for colored translucent
-  /// transmittance and nearest translucent depth. Returns null when nothing
-  /// casts.
+  /// transmittance and nearest translucent depth. [reservedBlock] takes the
+  /// cascades' corner for something else, a virtual shadow map's pages. Returns
+  /// null when nothing casts.
   static ShadowAtlasLayout? plan({
     int cascadeCount = 0,
     int cascadeResolution = 0,
     bool includeTransmissionTiles = false,
     List<int> spotResolutions = const [],
     List<int> pointFaceResolutions = const [],
+    (int width, int height)? reservedBlock,
     int maxDimension = kShadowAtlasMaxDimension,
   }) {
-    if (cascadeResolution <= 0) cascadeCount = 0;
+    if (cascadeResolution <= 0 || reservedBlock != null) cascadeCount = 0;
     if (cascadeCount == 0 &&
+        reservedBlock == null &&
         spotResolutions.isEmpty &&
         pointFaceResolutions.isEmpty) {
       return null;
@@ -119,6 +122,7 @@ class ShadowAtlasLayout {
           // The caster budgets keep the minimum from overflowing; if it ever
           // does, the layout grows past the limit rather than failing.
           atMinimum ? 1 << 30 : maxDimension,
+          reservedBlock,
         );
         if (layout != null) return layout;
         if (itemsAtMinimum) break;
@@ -133,6 +137,7 @@ class ShadowAtlasLayout {
     List<int> sizes,
     int spotCount,
     int maxDimension,
+    (int, int)? reservedBlock,
   ) {
     final columns = totalCascadeSlots == 0
         ? 0
@@ -140,8 +145,8 @@ class ShadowAtlasLayout {
     final rows = totalCascadeSlots == 0
         ? 0
         : (totalCascadeSlots + columns - 1) ~/ columns;
-    final blockWidth = columns * cascadeEdge;
-    final blockHeight = rows * cascadeEdge;
+    final (blockWidth, blockHeight) =
+        reservedBlock ?? (columns * cascadeEdge, rows * cascadeEdge);
     final largest = sizes.fold(0, math.max);
     final minWidth = math.max(blockWidth, largest);
     if (minWidth > maxDimension || blockHeight > maxDimension) return null;

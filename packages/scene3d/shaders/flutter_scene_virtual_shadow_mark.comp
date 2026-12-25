@@ -1,0 +1,92 @@
+// Marks every virtual shadow page the view needs, a bit for each, from samples
+// of the depth prepass. Unlike the fragment shader that stands in for it, a
+// sample asks for the pages of all the lights that reach it.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(std430) buffer;
+
+// The primary directional light's levels, [kVirtualShadowPagesPerSide] squared
+// bits each, then every local map's block of the page table, the small ones
+// after the others, and then the levels of the other directional lights.
+layout(binding = 0) buffer PageMarks {
+  uint words[];
+}
+page_marks;
+
+uniform highp sampler2D linear_depth;
+
+#include <virtual_shadow_requests.glsl>
+
+void Mark(uint bit) {
+  atomicOr(page_marks.words[bit >> 5u], 1u << (bit & 31u));
+}
+
+void MarkAt(VirtualShadowRequest request, vec2 position) {
+  uint level_bits =
+      uint(kVirtualShadowPagesPerSide * kVirtualShadowPagesPerSide);
+  uint sun_bits = uint(info.grid.x) * level_bits;
+  uint width = uint(kVirtualShadowLocalTableWidth);
+  uint block = width * uint(kVirtualShadowPagesPerSide);
+  uint small_width = uint(kVirtualShadowSmallTableWidth);
+  uint small_block = small_width * uint(kVirtualShadowSmallTableHeight);
+  uint first_small = sun_bits + uint(info.maps.x) * block;
+  if (VirtualShadowIsSun(request.map)) {
+    uint first = request.map < 0.5
+        ? 0u
+        : first_small + uint(info.maps.y) * small_block +
+            uint(request.map - kVirtualShadowFirstSunMap) * sun_bits;
+    float size = VirtualShadowPageSize(request.level, info.grid.y);
+    vec2 cell = mod(floor(position / size), kVirtualShadowPagesPerSide);
+    Mark(first + uint(request.level) * level_bits +
+         uint(cell.y) * uint(kVirtualShadowPagesPerSide) + uint(cell.x));
+  } else {
+    uvec2 cell = uvec2(
+        VirtualShadowLocalCell(request.map, position, request.level));
+    if (VirtualShadowIsSmall(request.map)) {
+      Mark(first_small +
+           uint(request.map - kVirtualShadowFirstSmallMap) * small_block +
+           cell.y * small_width + cell.x);
+    } else {
+      Mark(sun_bits + (uint(request.map) - 1u) * block + cell.y * width +
+           cell.x);
+    }
+  }
+}
+
+// Marks the page at the point and those its filter reaches into. The filter is
+// never wider than a page.
+void MarkRequest(VirtualShadowRequest request) {
+  if (request.wanted) {
+    MarkAt(request, request.position + vec2(-request.reach, -request.reach));
+    MarkAt(request, request.position + vec2(request.reach, -request.reach));
+    MarkAt(request, request.position + vec2(-request.reach, request.reach));
+    MarkAt(request, request.position + vec2(request.reach, request.reach));
+    MarkAt(request, request.position);
+  }
+}
+
+void MarkSurface(vec2 uv, float depth) {
+  if (RequestIsVisible(depth)) {
+    vec3 view = RequestViewPosition(uv, depth);
+    vec3 world = (info.view_to_world * vec4(view, 1.0)).xyz;
+    float pixel_width = VirtualShadowPixelWidth(info.pixel, info.eye, depth);
+    for (int i = 0; i < kVirtualShadowMaxSuns; i++) {
+      MarkRequest(RequestSun(i, view));
+    }
+    for (int i = 0; i < int(info.lights.x + 0.5); i++) {
+      MarkRequest(RequestLight(i, world, pixel_width));
+    }
+  }
+}
+
+void main() {
+  vec2 block = vec2(gl_GlobalInvocationID.xy);
+  vec2 block_uv = (block + 0.5) / info.blocks.xy;
+  vec2 uv = block_uv + info.projection.zw;
+  float depth = textureLod(linear_depth, uv, 0.0).r;
+  if (all(lessThan(block, info.blocks.xy))) {
+    MarkSurface(uv, depth);
+    MarkSurface(uv, RequestTranslucentDepth(block_uv, depth));
+  }
+}

@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:scene3d/src/render/depth_raster.dart';
@@ -13,6 +14,7 @@ import 'package:scene3d/src/render/instance_batching.dart';
 import 'package:scene3d/src/fmat/fmat_ast.dart' show DepthSurfaceKind;
 import 'package:scene3d/src/mesh_draw.dart';
 import 'package:scene3d/src/render/instance_packing.dart';
+import 'package:scene3d/src/render/lod.dart';
 import 'package:scene3d/src/render/mesh_draw_selection.dart';
 import 'package:scene3d/src/render/pass_camera.dart';
 import 'package:vector_math/vector_math.dart';
@@ -83,7 +85,9 @@ class ShadowEncoder {
     int casterChannelMask = 0xFF,
     this.receiverPlanes = const [],
     bool coloredTransmissionOnly = false,
-  }) : _filter = filter,
+    double? lodScale,
+  }) : _lodScale = lodScale,
+       _filter = filter,
        _casterChannelMask = casterChannelMask,
        _coloredTransmissionOnly = coloredTransmissionOnly {
     frustum = Frustum.matrix(_lightSpaceMatrix);
@@ -113,6 +117,10 @@ class ShadowEncoder {
   final Matrix4 _lightSpaceMatrix;
   final ShadowCasterFilter _filter;
   final bool _coloredTransmissionOnly;
+
+  // Turns a caster's share of this map's height into a share of a view's, to
+  // pick its level of detail by. Null draws the finest level.
+  final double? _lodScale;
 
   // The light's shadow-caster channels. An item casts only when its node's
   // light channels intersect these, independently of whether the light
@@ -167,6 +175,7 @@ class ShadowEncoder {
   gpu.BufferView? _passFrameInfoView;
   gpu.Shader? _boundFrameInfoShader;
   final List<RenderItem> _records = [];
+  final List<(RenderItem, LodLevel)> _lodRecords = [];
   // See SceneEncoder._batchPool: refilled per group, read-only downstream.
   final InstanceDataBatchPool _batchPool = InstanceDataBatchPool();
 
@@ -203,10 +212,39 @@ class ShadowEncoder {
         }
       }
     }
+    final level = _lodLevelOf(item);
+    if (level != null && !materialCastsDepthShadow(level.material)) return;
     // Select instances for this light's volume, not the camera's. The
     // selection lives on the item, so this encoder's flush must consume it.
     if (!item.cullVisibleInstances(frustum, receiverPlanes)) return;
-    _records.add(item);
+    if (level == null) {
+      _records.add(item);
+    } else {
+      _lodRecords.add((item, level));
+    }
+  }
+
+  // The level [item] has at its size in this map, or null for the item's own
+  // mesh. A caster too small for any level takes the last.
+  LodLevel? _lodLevelOf(RenderItem item) {
+    final scale = _lodScale;
+    final lod = item.lod;
+    final bounds = item.worldBounds;
+    if (scale == null || lod == null || bounds == null) return null;
+    final m = _lightSpaceMatrix.storage;
+    final center = bounds.center;
+    final w = m[3] * center.x + m[7] * center.y + m[11] * center.z + m[15];
+    final radius = bounds.max.distanceTo(bounds.min) * 0.5;
+    final along = math.sqrt(m[3] * m[3] + m[7] * m[7] + m[11] * m[11]);
+    // The light is inside the caster.
+    if (w <= radius * along) return null;
+    final across = math.sqrt(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);
+    final level = selectLodLevel(radius * across / w * scale * lod.lodBias, [
+      for (final level in lod.levels) level.screenSize,
+    ], hysteresis: 0.0);
+    return level == 0
+        ? null
+        : lod.levels[level < 0 ? lod.levels.length - 1 : level];
   }
 
   // Matches the Bvh's plane test: outside when the corner farthest along the
@@ -246,6 +284,10 @@ class ShadowEncoder {
       index++;
     }
     _records.clear();
+    for (final (item, level) in _lodRecords) {
+      _encodeBody(item, level: level);
+    }
+    _lodRecords.clear();
   }
 
   void _encode(RenderItem item, {List<InstanceDataBatch>? batches}) {
@@ -273,8 +315,10 @@ class ShadowEncoder {
     RenderItem item, {
     List<InstanceDataBatch>? batches,
     int? instanceLimit,
+    LodLevel? level,
   }) {
-    final geometry = item.geometry;
+    final geometry = level?.geometry ?? item.geometry;
+    final material = level?.material ?? item.material;
     // Skinned casters bind their joints texture through the full-vertex
     // path below; apply this item's skeleton to the (possibly shared)
     // geometry first.
@@ -288,13 +332,12 @@ class ShadowEncoder {
     // A cutout `.fmat` casts through its own depth fragment, cut by its
     // surface alpha; it culls like a masked caster.
     // An explicitly configured mask wins over the automatic surface variant.
-    final surfaceShader =
-        _coloredTransmissionOnly || item.material.depthAlphaMasked
+    final surfaceShader = _coloredTransmissionOnly || material.depthAlphaMasked
         ? null
-        : item.material.depthSurfaceShader(DepthSurfaceKind.shadow);
+        : material.depthSurfaceShader(DepthSurfaceKind.shadow);
     final masked =
         !_coloredTransmissionOnly &&
-        (surfaceShader != null || item.material.depthAlphaMasked);
+        (surfaceShader != null || material.depthAlphaMasked);
     final fragmentShader = _coloredTransmissionOnly
         ? _transmissionShader
         : (surfaceShader ?? (masked ? _maskedDepthShader : _depthShader));
@@ -303,7 +346,7 @@ class ShadowEncoder {
     // light leak through single-sided geometry. A double-sided material casts
     // from both faces too: it has no inside for the caster-face mode to pick
     // against, and culling one side of a card drops half of it from the map.
-    final materialCull = item.material.renderCullMode;
+    final materialCull = material.renderCullMode;
     final cullMode =
         item.shadowDoubleSided ||
             geometry.castsShadowFromBothFaces ||
@@ -318,11 +361,10 @@ class ShadowEncoder {
     // skinned geometry falls back to its full vertex shader and bind.
     // A `vertex { }` material displaces geometry in the color pass, so run its
     // vertex variant here too or the shadow detaches from the visible surface.
-    final depthVertex =
-        masked || item.material.needsFullVertexForDepth(geometry)
+    final depthVertex = masked || material.needsFullVertexForDepth(geometry)
         ? null
         : geometry.depthOnlyVertex;
-    final materialVertex = item.material.vertexShaderForGeometry(
+    final materialVertex = material.vertexShaderForGeometry(
       geometry,
       depth: depthVertex != null,
     );
@@ -337,13 +379,13 @@ class ShadowEncoder {
     // its per-instance attribute inputs, so the instance record has to be as
     // wide here as in the color pass.
     final instanceSchema = depthVertex == null
-        ? item.material.instanceAttributes
+        ? material.instanceAttributes
         : null;
     final attributeFloats = instanceSchema?.floatCount ?? 0;
     // The full-vertex path supplies the custom attributes its vertex shader
     // reads; the position-only path fetches none.
     final attributes = depthVertex == null
-        ? item.material.vertexAttributesFor(materialVertex)
+        ? material.vertexAttributesFor(materialVertex)
         : VertexAttributeSchema.none;
     geometry.useVertexAttributes(attributes);
     // A caster whose pipeline cannot build skips its own draw rather than
@@ -368,7 +410,7 @@ class ShadowEncoder {
         phase: DrawPhase.shadow,
         item: item,
         geometry: geometry,
-        material: item.material,
+        material: material,
         vertexShader: activeVertex,
         fragmentShader: fragmentShader,
         pipeline: pipeline,
@@ -379,7 +421,7 @@ class ShadowEncoder {
     // Shadow maps take no depth layers or tie-break offsets.
     clearCurrentDrawDepthOffset();
 
-    _drawItem = item;
+    _drawMaterial = material;
     _drawGeometry = geometry;
     _drawDepthPath = depthVertex != null;
     _drawVertex = activeVertex;
@@ -544,7 +586,7 @@ class ShadowEncoder {
 
   // Per-draw state for [_bindDraw], set by the encode path. Fields rather
   // than a local closure, which would allocate on every draw.
-  RenderItem? _drawItem;
+  Material? _drawMaterial;
   Geometry? _drawGeometry;
   bool _drawDepthPath = false;
   gpu.Shader? _drawVertex;
@@ -558,7 +600,7 @@ class ShadowEncoder {
   // fragment shader ignores camera_position, but a material's Vertex() hook
   // reads it, so the real camera position is bound).
   void _bindDraw(Matrix4 worldTransform) {
-    final item = _drawItem!;
+    final material = _drawMaterial!;
     final geometry = _drawGeometry!;
     final activeVertex = _drawVertex!;
     final materialVertex = _drawMaterialVertex;
@@ -598,14 +640,10 @@ class ShadowEncoder {
       _boundFrameInfoShader = null;
     }
     if (materialVertex != null) {
-      item.material.bindVertexStage(
-        _renderPass,
-        materialVertex,
-        _transientsBuffer,
-      );
+      material.bindVertexStage(_renderPass, materialVertex, _transientsBuffer);
     }
     if (_coloredTransmissionOnly) {
-      final tint = item.material.shadowTransmissionColor!;
+      final tint = material.shadowTransmissionColor!;
       _transmissionScratch[0] = tint.x;
       _transmissionScratch[1] = tint.y;
       _transmissionScratch[2] = tint.z;
@@ -615,7 +653,7 @@ class ShadowEncoder {
         _transientsBuffer.emplace(ByteData.sublistView(_transmissionScratch)),
       );
     } else if (surfaceShader != null) {
-      item.material.bindDepthSurface(
+      material.bindDepthSurface(
         _renderPass,
         fragmentShader,
         _transientsBuffer,
@@ -627,7 +665,7 @@ class ShadowEncoder {
         viewProjection: _lightSpaceMatrix,
       );
     } else if (masked) {
-      item.material.bindDepthAlphaMask(
+      material.bindDepthAlphaMask(
         _renderPass,
         fragmentShader,
         _transientsBuffer,

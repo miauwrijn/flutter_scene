@@ -210,6 +210,7 @@ void main() {
         'FLUTTER_SCENE_NO_RECT_AREA_LIGHTS',
         'FLUTTER_SCENE_NO_ENVIRONMENT_BLEND',
         'FLUTTER_SCENE_NO_PARALLAX_REFLECTION',
+        'FLUTTER_SCENE_NO_VIRTUAL_SHADOWS',
       ],
     );
     // Without the loop over the punctual lights.

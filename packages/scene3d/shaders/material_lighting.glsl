@@ -11,12 +11,12 @@
 // MaterialInputs struct (material_inputs.glsl), and pbr.glsl + texture.glsl.
 //
 // FLUTTER_SCENE_LEAN_LIGHTING compiles out the features a scene can leave off
-// (irradiance field, rect area lights, environment cross-fade, parallax
-// box reflections, screen-space occlusion and its bent-cone specular term,
-// point-light shadows). Even unused, they size the register allocation, and
-// on mobile GPUs the full program spills. The engine selects the lean entries
-// only when every compiled-out feature is off for the draw (see
-// Lighting.lightingShaderFeatureBits). Every sampler and block stays
+// (irradiance field, rect area lights, environment cross-fade, parallax box
+// reflections, screen-space occlusion and its bent-cone specular term,
+// point-light shadows, virtual shadow maps). Even unused, they size the
+// register allocation, and on mobile GPUs the full program spills. The engine
+// selects the lean entries only when every compiled-out feature is off for the
+// draw (see Lighting.lightingShaderFeatureBits). Every sampler and block stays
 // declared, through never-taken reads where the code that used it is gone, so
 // both tiers keep one binding interface.
 
@@ -41,6 +41,9 @@
 #endif
 #ifndef FLUTTER_SCENE_NO_POINT_SHADOWS
 #define FLUTTER_SCENE_NO_POINT_SHADOWS
+#endif
+#ifndef FLUTTER_SCENE_NO_VIRTUAL_SHADOWS
+#define FLUTTER_SCENE_NO_VIRTUAL_SHADOWS
 #endif
 #endif
 
@@ -956,6 +959,28 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
     // lobe by its apparent half-angle, so a glossy surface reflects a bulb
     // rather than a point of unbounded radiance.
     float light_roughness = roughness;
+    // In a virtual shadow map texel 8 holds the light's first map, negated.
+    bool has_virtual_shadow = false;
+    float virtual_shadow = 1.0;
+#if !defined(FLUTTER_SCENE_SKIP_SHADOWS) && \
+    !defined(FLUTTER_SCENE_NO_VIRTUAL_SHADOWS)
+    has_virtual_shadow = frag_info.shadow_atlas_params.x > 0.5 &&
+        FetchPunctualTexel(light_row, 8).x < -0.5;
+    highp vec3 virtual_offset = l0.xyz - v_position;
+    if (has_virtual_shadow &&
+        dot(virtual_offset, virtual_offset) * l1.w * l1.w < 1.0) {
+      float virtual_softness_scale = 1.0;
+#ifdef FLUTTER_SCENE_PHYSICAL_DIFFUSE_TRANSMISSION
+      if (type > 1.5 && type < 2.5) {
+        virtual_softness_scale +=
+            clamp(material.diffuse_transmission, 0.0, 1.0) * 5.0;
+      }
+#endif
+      virtual_shadow = SampleVirtualPunctualShadow(
+          light_row, type, v_position, GetWorldNormal(),
+          virtual_softness_scale);
+    }
+#endif
 #ifndef FLUTTER_SCENE_NO_RECT_AREA_LIGHTS
     if (type > 3.5 && type < 4.5) {
 #ifdef FLUTTER_SCENE_CUSTOM_AMBIENT
@@ -1180,7 +1205,8 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
           normal, camera_normal, v_position, ltc_inv_m, c0, c1, c2, c3);
       float diff_shape = LtcIntegrate(
           normal, camera_normal, v_position, mat3(1.0), c0, c1, c2, c3);
-      highp vec3 rect_rad = radiance * (window * window) * facing;
+      highp vec3 rect_rad =
+          radiance * (window * window) * facing * virtual_shadow;
       highp vec3 rect_diff = rect_rad * albedo * (1.0 - metallic) * diff_shape;
       highp vec3 rect_spec =
           rect_rad * ltc_spec_color * spec_shape * material.specular;
@@ -1194,7 +1220,7 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
           to_center * inversesqrt(max(dist_sq, 1e-8));
       light_context.distance_attenuation = window * window;
       light_context.cone_attenuation = facing;
-      light_context.shadow = 1.0;
+      light_context.shadow = virtual_shadow;
       light_context.contact_shadow = 1.0;
       light_context.type = type;
       light_context.light_row = float(light_row);
@@ -1251,7 +1277,9 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
     if (type < 0.5) {
       // Directional: the travel direction is in texel 2; no attenuation.
       punctual_light_vector = -normalize(FetchPunctualTexel(light_row, 2).xyz);
+      radiance *= virtual_shadow;
 #ifdef FLUTTER_SCENE_LIGHTING_HOOKS
+      light_context.shadow = virtual_shadow;
       light_context.direction = -punctual_light_vector;
 #endif
     } else {
@@ -1295,6 +1323,10 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
 #ifdef FLUTTER_SCENE_LIGHTING_HOOKS
       light_context.distance_attenuation = distance_attenuation;
 #endif
+      radiance *= virtual_shadow;
+#ifdef FLUTTER_SCENE_LIGHTING_HOOKS
+      light_context.shadow = virtual_shadow;
+#endif
       if (type > 1.5) {
         // Spot cone: a squared linear ramp on the cosine between the inner and
         // outer cone, using the precomputed scale (texel 2 w) and offset.
@@ -1317,7 +1349,7 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
         // the geometric normal (the shadow is a geometric property).
 #if !defined(FLUTTER_SCENE_SKIP_SHADOWS) && \
     !defined(FLUTTER_SCENE_NO_SPOT_SHADOWS)
-        if (cone > 0.0 && l3.y > -0.5 &&
+        if (cone > 0.0 && l3.y > -0.5 && !has_virtual_shadow &&
             frag_info.shadow_atlas_params.x > 0.5) {
           float spot_softness_scale = 1.0;
 #ifdef FLUTTER_SCENE_PHYSICAL_DIFFUSE_TRANSMISSION
@@ -1335,7 +1367,7 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
 #endif
       }
 #if !defined(FLUTTER_SCENE_SKIP_SHADOWS) && !defined(FLUTTER_SCENE_NO_POINT_SHADOWS)
-      else if (type > 0.5 && l3.y > -0.5 &&
+      else if (type > 0.5 && l3.y > -0.5 && !has_virtual_shadow &&
                frag_info.shadow_atlas_params.x > 0.5) {
         // Point shadow, when this light's cube faces ride the shared atlas
         // (l3.y is its shadow slot).

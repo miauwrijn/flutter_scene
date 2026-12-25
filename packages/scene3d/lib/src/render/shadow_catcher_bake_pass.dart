@@ -21,6 +21,7 @@ import 'package:scene3d/src/render/shadow_pass.dart';
 import 'package:scene3d/src/scene_encoder.dart' show resolvePipeline;
 import 'package:scene3d/src/shaders.dart';
 import 'package:scene3d/src/render/uniform_slots.dart';
+import 'package:scene3d/src/virtual_shadow/virtual_shadow_frame.dart';
 
 /// Refreshes the footprint shadow caches of baked-mode [ShadowCatcherMaterial]
 /// items, right after the shadow atlas renders so the scene pass samples a
@@ -41,6 +42,7 @@ class ShadowCatcherBakePass extends RenderGraphPass {
     Vector3? directionalLightDirection,
     PunctualLighting punctualLighting = const PunctualLighting.empty(),
     List<ShadowCascade> cascades = const [],
+    VirtualShadowFrame? virtualShadow,
     bool holdShadowVariant = false,
   }) : _items = items,
        _holdShadowVariant = holdShadowVariant,
@@ -48,7 +50,8 @@ class ShadowCatcherBakePass extends RenderGraphPass {
        _directionalLight = directionalLight,
        _directionalLightDirection = directionalLightDirection,
        _punctualLighting = punctualLighting,
-       _cascades = cascades;
+       _cascades = cascades,
+       _virtualShadow = virtualShadow;
 
   final List<RenderItem> _items;
   final EnvironmentMap _environmentMap;
@@ -56,6 +59,7 @@ class ShadowCatcherBakePass extends RenderGraphPass {
   final Vector3? _directionalLightDirection;
   final PunctualLighting _punctualLighting;
   final List<ShadowCascade> _cascades;
+  final VirtualShadowFrame? _virtualShadow;
   // The sun's shadow is paused; see shadowMapForShading.
   final bool _holdShadowVariant;
 
@@ -185,6 +189,7 @@ class ShadowCatcherBakePass extends RenderGraphPass {
               kShadowAtlasLayoutBlackboardKey,
             ),
       cascades: shadowMap == null ? const [] : _cascades,
+      virtualShadow: shadowMap == null ? null : _virtualShadow,
       viewportSize: Size2D(resolution.toDouble(), resolution.toDouble()),
     );
 

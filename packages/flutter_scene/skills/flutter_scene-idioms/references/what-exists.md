@@ -380,7 +380,15 @@ the node's meshes (sun cascades and contact shadow, spot, point) while they stil
 `Node.lightChannelMask`, to drop casters from one light's map.
 
 `ShadowCasterFaces` = `front` | `back` | `both`. `DirectionalShadowFilter` = `rotatedPoisson` |
-`fixedPcf` | `pcss`. `ShadowCascade`, `Lighting` (per-draw state) are exported.
+`fixedPcf` | `pcss`. `Scene.virtualShadowMap = VirtualShadowMap(texelSize = 0.004,
+maxPages = 1024, pageBudget = 64, requestLifetime = 12, pixelSpacing = 8,
+maxDirectionalShadows = 2, maxSpotShadows = 16, maxPointShadows = 8, detailedSpotShadows = 16,
+detailedPointShadows = 8, lodBias = 0)` draws the directional (up to 4), spot (256), point (64) and `RectAreaLight.castsShadow` shadows
+in cached pages in place of cascades and tiles, for a large scene. `predictsPages` draws what a moving
+view is about to need in the same frame. `Node.shadowInvalidation` (`ShadowInvalidation` = `auto` |
+`always` | `rigid` | `never`) and `VirtualShadowMap.vertexAnimationDistance` limit what redraws them,
+and `VirtualShadowMap.debugView` with `debugLight` shows how it works.
+`ShadowCascade`, `Lighting` (per-draw state) are exported.
 
 Scene lighting: `Scene.directionalLight` (`DirectionalLight?`, null = IBL only; honors `direction`;
 highest-priority one gets cascaded shadows), `Scene.sunLight`, `Scene.environment` (`EnvironmentMap?`,

@@ -207,6 +207,16 @@ enum ShaderFeature3D implements ShaderFeature {
     ShaderFeatureKind.optional,
     define: 'FLUTTER_SCENE_NO_PHYSICAL_ANISOTROPY',
     defineWhenOff: true,
+  ),
+
+  // Lighting again, last so the features above keep their bits.
+
+  /// The sun's virtual shadow map lookup.
+  virtualShadows(
+    ShaderFeatureGroup.scene,
+    ShaderFeatureKind.optional,
+    define: 'FLUTTER_SCENE_NO_VIRTUAL_SHADOWS',
+    defineWhenOff: true,
   );
 
   const ShaderFeature3D(
@@ -267,6 +277,7 @@ enum ShaderFeature3D implements ShaderFeature {
     LightingFeature.pcssShadows => pcssShadows,
     LightingFeature.varianceShadows => varianceShadows,
     LightingFeature.shadowTransmission => shadowTransmission,
+    LightingFeature.virtualShadows => virtualShadows,
     LightingFeature.bilinearShadows ||
     LightingFeature.advancedAmbientOcclusion => null,
   };
@@ -301,7 +312,8 @@ final int leanLightingFeatureBits =
     ShaderFeature3D.environmentBlending.bit |
     ShaderFeature3D.parallaxReflection.bit |
     ShaderFeature3D.ambientOcclusion.bit |
-    ShaderFeature3D.pointShadows.bit;
+    ShaderFeature3D.pointShadows.bit |
+    ShaderFeature3D.virtualShadows.bit;
 
 /// The parts of shadow sampling a variant can be built without, as
 /// first-lane bits. A shader that samples no shadow atlas holds none of
@@ -371,7 +383,7 @@ int neededShaderFeatureBits({
     bits |= ShaderFeature3D.shadows.bit;
   } else {
     // With no atlas to sample, no part of its sampling runs.
-    bits &= ~shadowPathFeatureBits;
+    bits &= ~(shadowPathFeatureBits | ShaderFeature3D.virtualShadows.bit);
   }
   if (radianceCube) bits |= ShaderFeature3D.radianceCube.bit;
   if (debugViews) bits |= ShaderFeature3D.debugViews.bit;

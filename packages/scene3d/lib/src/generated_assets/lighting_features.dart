@@ -51,6 +51,10 @@ enum LightingFeature {
   /// it draws with the default filter. PCSS keeps its own bilinear taps.
   bilinearShadows('bilinear_shadows', 'FLUTTER_SCENE_NO_BILINEAR_SHADOWS'),
 
+  /// The lookup for a scene with a `VirtualShadowMap`. Such a scene draws
+  /// cascades and tiles without it.
+  virtualShadows('virtual_shadows', 'FLUTTER_SCENE_NO_VIRTUAL_SHADOWS'),
+
   /// Bent normals, bent-cone specular occlusion and screen-space indirect
   /// light. Diffuse AO, multi-bounce tint, contact shadows and the simple
   /// specular occlusion stay. A scene asking for them draws without them.

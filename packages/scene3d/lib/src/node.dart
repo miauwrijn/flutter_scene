@@ -13,7 +13,8 @@ import 'package:scene3d/src/components/mesh_component.dart';
 import 'package:scene3d/src/geometry/mesh_data.dart';
 import 'package:scene3d/src/geometry/morph_targets.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
-import 'package:scene3d/src/light.dart' show ShadowCastingMode;
+import 'package:scene3d/src/light.dart'
+    show ShadowCastingMode, ShadowInvalidation;
 import 'package:scene3d/src/runtime_importer/runtime_importer.dart';
 import 'package:scene3d/src/scene.dart';
 import 'package:scene3d/src/animation.dart';
@@ -225,6 +226,10 @@ base class Node implements SceneGraph {
   /// should stay dynamic, since their cached shadows would not follow a
   /// camera-dependent displacement.
   bool shadowStatic = false;
+
+  /// When this node's meshes have the pages of a `Scene.virtualShadowMap` drawn
+  /// again. Not inherited by children, and without effect on other shadow maps.
+  ShadowInvalidation shadowInvalidation = ShadowInvalidation.auto;
 
   /// How this node's meshes cast shadows. Defaults to [ShadowCastingMode.on].
   ///
@@ -1624,6 +1629,7 @@ base class Node implements SceneGraph {
     // TODO(node-clone): copy the other per-node render settings (visible,
     // layers, lightChannelMask, renderOrder, shadowStatic) too.
     result.shadowCastingMode = shadowCastingMode;
+    result.shadowInvalidation = shadowInvalidation;
     result.receivesShadows = receivesShadows;
     result._localTransformTrs = _localTransformTrs?.clone();
     result._morphWeights = _morphWeights == null

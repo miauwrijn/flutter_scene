@@ -70,6 +70,7 @@ import 'example_raw_shader.dart';
 import 'example_toon.dart';
 import 'example_toon_fmat.dart';
 import 'example_vertex_curve.dart';
+import 'example_virtual_shadows.dart';
 import 'example_xr.dart';
 
 void main() {
@@ -293,6 +294,7 @@ class _MyAppState extends State<MyApp> {
       'Reflection Probes': (context) => const ExampleReflectionProbes(),
       'Planar Mirror': (context) => const ExamplePlanarMirror(),
       'Spot Shadow': (context) => const ExampleSpotShadow(),
+      'Virtual Shadow Map': (context) => const ExampleVirtualShadows(),
       'Cloth': (context) => const ExampleCloth(),
       'Gameplay Kit': (context) => const ExampleKit(),
       'Particles': (context) => const ExampleParticles(),

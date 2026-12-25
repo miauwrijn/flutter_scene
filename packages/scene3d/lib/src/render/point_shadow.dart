@@ -50,7 +50,7 @@ class PointShadowFrame {
   int slotOf(PointLightComponent component) => casters.indexOf(component);
 }
 
-/// Selects up to [kMaxPointShadows] shadow-casting point lights from [points]
+/// Selects up to [budget] shadow-casting point lights from [points]
 /// (see [selectShadowCasters] for how [views] and [previous] pick them), or
 /// null when none cast a shadow.
 ///
@@ -62,6 +62,7 @@ PointShadowFrame? collectPointShadows(
   ShadowViewVolumes? views,
   Set<Object>? previous,
   Set<LightingFeature>? compiledOut,
+  int budget = kMaxPointShadows,
 }) {
   final off = compiledOut ?? compiledOutLightingFeatures;
   if (off.contains(LightingFeature.pointShadows)) {
@@ -72,7 +73,7 @@ PointShadowFrame? collectPointShadows(
   }
   final selection = selectShadowCasters(
     points,
-    budget: kMaxPointShadows,
+    budget: budget,
     castsShadow: (point) => point.light.castsShadow,
     bounds: (point) =>
         Sphere.centerRadius(point.worldPosition, point.light.range),

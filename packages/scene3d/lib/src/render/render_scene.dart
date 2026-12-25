@@ -23,7 +23,13 @@ import 'package:scene3d/src/components/spot_light_component.dart';
 import 'package:scene3d/src/geometry/geometry.dart';
 import 'package:scene3d/src/geometry/joint_palette.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
-import 'package:scene3d/src/light.dart' show ShadowCastingMode;
+import 'package:scene3d/src/light.dart'
+    show
+        DirectionalLight,
+        DirectionalShadowState,
+        directionalShadowStateOf,
+        ShadowCastingMode,
+        ShadowInvalidation;
 import 'package:scene3d/src/material/material.dart';
 import 'package:scene3d/src/render/bvh.dart';
 import 'package:scene3d/src/render/custom_render_pass.dart';
@@ -34,6 +40,7 @@ import 'package:scene3d/src/render/lod.dart';
 import 'package:scene3d/src/render/render_layers.dart';
 import 'package:scene3d/src/render_view.dart';
 import 'package:scene3d/src/canvas/canvas_order.dart' show CanvasRegistry;
+import 'package:scene3d/src/virtual_shadow/virtual_shadow_page_caster.dart';
 
 /// One drawable primitive in the flat render layer.
 ///
@@ -148,6 +155,9 @@ class RenderItem {
   /// Static casters render into cached shadow tiles; dynamic casters render
   /// every frame (see the shadow cache).
   bool shadowStatic = false;
+
+  /// Mirrors the owning node's `shadowInvalidation`, refreshed each frame.
+  ShadowInvalidation shadowInvalidation = ShadowInvalidation.auto;
 
   /// Mirrors the owning node's `shadowCastingMode`, refreshed each frame.
   ShadowCastingMode shadowCastingMode = ShadowCastingMode.on;
@@ -724,6 +734,9 @@ class RenderItem {
 /// [Bvh]; unbounded items (no [RenderItem.worldBounds], or
 /// [RenderItem.frustumCulled] off) are always visited.
 class RenderScene {
+  /// Draws casters into virtual shadow pages beside the render items.
+  final List<VirtualShadowPageCaster> virtualShadowPageCasters = [];
+
   /// Every registered render item, in no particular order.
   final List<RenderItem> items = [];
 
@@ -756,29 +769,50 @@ class RenderScene {
   /// matching the usual dominant-light fallback. Registration order is only
   /// the final tie breaker for otherwise equivalent lights.
   // TODO(directional-shadows): allocate cascade atlas slots per light so more
-  // than one directional light can cast shadows in the same view.
+  // than one directional light can cast cascaded shadows in the same view. A
+  // virtual shadow map takes several already.
   DirectionalLightComponent? get primaryDirectionalLight {
     DirectionalLightComponent? best;
-    var bestPriority = 0;
-    var bestStrength = 0.0;
     for (final component in directionalLights) {
       // A hidden node's light does not contribute.
       if (!component.node.internalEffectiveVisible) continue;
-      final light = component.light;
-      final strength =
-          light.intensity *
-          (light.color.x * 0.2126 +
-              light.color.y * 0.7152 +
-              light.color.z * 0.0722);
       if (best == null ||
-          light.priority > bestPriority ||
-          (light.priority == bestPriority && strength > bestStrength)) {
+          _compareDirectional(component.light, best.light) > 0) {
         best = component;
-        bestPriority = light.priority;
-        bestStrength = strength;
       }
     }
     return best;
+  }
+
+  static int _compareDirectional(DirectionalLight a, DirectionalLight b) {
+    double strength(DirectionalLight light) =>
+        light.intensity *
+        (light.color.x * 0.2126 +
+            light.color.y * 0.7152 +
+            light.color.z * 0.0722);
+    final byPriority = a.priority.compareTo(b.priority);
+    return byPriority != 0 ? byPriority : strength(a).compareTo(strength(b));
+  }
+
+  /// The visible directional lights besides [primary] that cast a shadow, the
+  /// dominant ones first as in [primaryDirectionalLight].
+  List<DirectionalLightComponent> otherDirectionalShadowCasters(
+    DirectionalLightComponent? primary,
+  ) {
+    final casters = [
+      for (final component in directionalLights)
+        if (!identical(component, primary) &&
+            component.node.internalEffectiveVisible &&
+            directionalShadowStateOf(component.light) ==
+                DirectionalShadowState.active)
+          component,
+    ];
+    // Registration order breaks ties, which a plain sort would not keep.
+    final order = {for (final (i, caster) in casters.indexed) caster: i};
+    return casters..sort((a, b) {
+      final byRank = _compareDirectional(b.light, a.light);
+      return byRank != 0 ? byRank : order[a]!.compareTo(order[b]!);
+    });
   }
 
   /// Registers [light] as an active directional light. Called by a

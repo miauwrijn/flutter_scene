@@ -259,6 +259,7 @@ export 'src/light.dart'
         ShadowCascade,
         ShadowCasterFaces,
         ShadowCastingMode,
+        ShadowInvalidation,
         ShadowRefreshMode,
         SphereAreaLight,
         SpotCookiePattern,
@@ -405,3 +406,5 @@ export 'src/skybox.dart'
 export 'src/sun_light.dart' show SunLight;
 export 'src/surface.dart' show Surface;
 export 'src/tone_mapping.dart' show ToneMappingMode;
+export 'src/virtual_shadow/virtual_shadow_map.dart'
+    show VirtualShadowDebugView, VirtualShadowMap, VirtualShadowStatistics;

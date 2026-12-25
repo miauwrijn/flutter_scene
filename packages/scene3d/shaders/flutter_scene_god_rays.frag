@@ -117,6 +117,27 @@ float DitherNoise(vec2 frag) {
   return fract(magic.z * fract(dot(frag + post_frame.frame.x, magic.xy)));
 }
 
+// A virtual shadow map in place of the cascades, marked by a negative count.
+#define frag_info shadow
+#define shadow_map input_shadow
+#include <virtual_shadow_page.glsl>
+#undef frag_info
+#undef shadow_map
+
+// Whether the sun reaches light-space [position].
+float VirtualShadowVisibility(highp vec3 position) {
+  highp vec4 grid = shadow.light_space_matrix[1][0];
+  highp float depth_scale = shadow.light_space_matrix[1][1].z;
+  // Shafts are soft, so they do with texels a twentieth of a unit wide.
+  highp float level = VirtualShadowLevel(
+      0.05, position.xy - shadow.light_space_matrix[1][3].xy, grid.y, grid.x);
+  VirtualShadowPage page = FindVirtualShadowPage(position.xy, level);
+  highp float caster = VirtualShadowDepthAt(page, position.xy);
+  highp float receiver =
+      min(position.z - (0.05 + page.texel) * depth_scale, 1.0);
+  return page.found && caster < receiver ? 0.0 : 1.0;
+}
+
 void main() {
   vec4 scene = texture(input_color, v_uv);
 
@@ -156,7 +177,8 @@ void main() {
   // Beer-Lambert extinction) keeps the shafts long instead of collapsing all
   // the in-scatter into the first step near the camera; density scales the
   // overall thickness.
-  int count = int(shadow.light_direction.w + 0.5);
+  bool is_virtual = shadow.light_direction.w < -0.5;
+  int count = is_virtual ? 0 : int(shadow.light_direction.w + 0.5);
   // Steps are affine, so each cascade's light-clip position is lc0 + i * dlc.
   vec3 start_pos = ray_origin + ray_dir * offset;
   vec3 step_vec = ray_dir * step_len;
@@ -184,12 +206,17 @@ void main() {
     lc0_3 = shadow.light_space_matrix[3] * vec4(start_pos, 1.0);
     dlc_3 = shadow.light_space_matrix[3] * vec4(step_vec, 0.0);
   }
+  highp vec3 virtual_start =
+      (shadow.light_space_matrix[0] * vec4(start_pos, 1.0)).xyz;
+  highp vec3 virtual_step =
+      (shadow.light_space_matrix[0] * vec4(step_vec, 0.0)).xyz;
   float lit_sum = 0.0;
   for (int i = 0; i < kMaxSteps; i++) {
     if (i >= steps) break;
-    lit_sum += ShadowVisibilityStep(
-        lc0_0, dlc_0, lc0_1, dlc_1, lc0_2, dlc_2, lc0_3, dlc_3,
-        float(i), count);
+    lit_sum += is_virtual
+        ? VirtualShadowVisibility(virtual_start + float(i) * virtual_step)
+        : ShadowVisibilityStep(lc0_0, dlc_0, lc0_1, dlc_1, lc0_2, dlc_2, lc0_3,
+                               dlc_3, float(i), count);
   }
   float avg_lit = lit_sum / float(steps);
 

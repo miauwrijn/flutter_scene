@@ -781,6 +781,64 @@ class TranslucentDepthPatchPass extends RenderGraphPass {
   }
 }
 
+/// Collects the translucent surfaces in view that shadows fall on, which
+/// [DepthPrepass] leaves out.
+List<RenderItem> cullTranslucentReceivers({
+  required RenderScene renderScene,
+  required Frustum frustum,
+  required int layerMask,
+  required List<Plane> cullingPlanes,
+}) {
+  final items = <RenderItem>[];
+  renderScene.cull(frustum, (item) {
+    if (!item.drawsColor || !item.receivesShadows) return;
+    if ((item.layers & layerMask) == 0) return;
+    final material = item.material;
+    if (material.drawsOpaque ||
+        material.depthPrepassParticipates ||
+        material.displayReferred) {
+      return;
+    }
+    if (!item.cullVisibleInstances(frustum, cullingPlanes)) return;
+    items.add(item);
+  }, additionalPlanes: cullingPlanes);
+  return items;
+}
+
+/// Draws the planar view-space depth of [items], culled already, into
+/// [renderPass].
+void encodeLinearDepth(
+  gpu.RenderPass renderPass, {
+  required TransientWriter transientsBuffer,
+  required List<RenderItem> items,
+  required Matrix4 cameraTransform,
+  required Frustum frustum,
+  required DepthRaster raster,
+  required Vector3 cameraPosition,
+  required Vector3 cameraForward,
+  required int layerMask,
+  List<Plane> cullingPlanes = const [],
+  bool primaryView = false,
+}) {
+  _DepthPrepassEncoder(
+      renderPass,
+      transientsBuffer,
+      cameraTransform,
+      frustum,
+      raster,
+      cameraPosition,
+      cameraForward,
+      layerMask,
+      cullingPlanes,
+      writeNormals: false,
+      cameraRight: Vector3.zero(),
+      cameraUp: Vector3.zero(),
+      primaryView: primaryView,
+    )
+    ..addPreculled(items)
+    ..flush();
+}
+
 /// Records each opaque object's planar view-space depth into the prepass
 /// render pass, from the camera's point of view.
 ///

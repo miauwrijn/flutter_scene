@@ -44,7 +44,7 @@ class SpotShadowFrame {
   int slotOf(SpotLightComponent component) => casters.indexOf(component);
 }
 
-/// Selects up to [kMaxSpotShadows] shadow-casting spots from [spots] (see
+/// Selects up to [budget] shadow-casting spots from [spots] (see
 /// [selectShadowCasters] for how [views] and [previous] pick them) and
 /// computes their world -> spot-clip matrices, or null when none cast a shadow.
 ///
@@ -56,6 +56,7 @@ SpotShadowFrame? collectSpotShadows(
   ShadowViewVolumes? views,
   Set<Object>? previous,
   Set<LightingFeature>? compiledOut,
+  int budget = kMaxSpotShadows,
 }) {
   final off = compiledOut ?? compiledOutLightingFeatures;
   if (off.contains(LightingFeature.spotShadows)) {
@@ -66,7 +67,7 @@ SpotShadowFrame? collectSpotShadows(
   }
   final selection = selectShadowCasters(
     spots,
-    budget: kMaxSpotShadows,
+    budget: budget,
     castsShadow: (spot) => spot.light.castsShadow,
     bounds: spotInfluenceBounds,
     views: views,

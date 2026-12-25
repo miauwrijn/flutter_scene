@@ -1,0 +1,462 @@
+import 'dart:typed_data';
+
+import 'package:vector_math/vector_math.dart';
+
+import 'package:scene3d/src/virtual_shadow/virtual_shadow_clipmap.dart';
+import 'package:scene3d/src/virtual_shadow/virtual_shadow_local_map.dart';
+
+/// What became of a page this frame.
+enum VirtualShadowPageState {
+  /// The slot holds no page.
+  empty,
+
+  /// The page was kept as it was.
+  cached,
+
+  /// The page was drawn again over its still casters, which were kept.
+  staticCached,
+
+  /// The whole page was drawn.
+  drawn,
+}
+
+/// A page kept in one square of the page pool.
+class VirtualShadowSlot {
+  VirtualShadowSlot._(this.index, this.page);
+
+  /// Where the page lies in the pool.
+  final int index;
+
+  /// The page this slot holds.
+  VirtualShadowPage page;
+
+  /// Whether the slot holds the page's depths yet.
+  bool isDrawn = false;
+
+  /// Whether a caster in the page changed since it was drawn. It is still
+  /// read until it is drawn again.
+  bool isStale = false;
+
+  /// Whether the static pool holds the page's still casters.
+  bool hasStatic = false;
+
+  VirtualShadowPageState state = VirtualShadowPageState.cached;
+
+  int _wantedFrame = 0;
+}
+
+/// Decides which pages are kept and drawn, for every directional light's
+/// [VirtualShadowClipmap] and every [VirtualShadowLocalMap] in one pool.
+///
+/// Holds no GPU state, so its choices can be tested on their own.
+class VirtualShadowPageCache {
+  VirtualShadowPageCache(this.clipmap, {required this.capacity});
+
+  /// The primary directional light's clipmap.
+  final VirtualShadowClipmap clipmap;
+
+  /// Whether the primary directional light has a shadow. Its pages are dropped
+  /// otherwise.
+  bool usesClipmap = true;
+
+  /// The other directional lights' clipmaps, by their index.
+  final Map<int, VirtualShadowClipmap> sunMaps = {};
+
+  /// Every clipmap that has a shadow.
+  Iterable<VirtualShadowClipmap> get usedClipmaps => [
+    if (usesClipmap) clipmap,
+    ...sunMaps.values,
+  ];
+
+  /// The maps whose pages keep their depths when casters change, for lights
+  /// that draw their shadow on demand.
+  final Set<int> frozenMaps = {};
+
+  final Map<int, VirtualShadowLocalMap> _localMaps = {};
+
+  /// The spot and point lights' maps, by their index.
+  Map<int, VirtualShadowLocalMap> get localMaps => _localMaps;
+
+  /// The slots in the pool.
+  final int capacity;
+
+  final Map<VirtualShadowPage, int> _requests = {};
+  final Map<VirtualShadowPage, VirtualShadowSlot> _slots = {};
+  final List<int> _free = [];
+  int _used = 0;
+  int _frame = 0;
+  // The maps whose page table changed.
+  final Set<int> _changedTables = {kVirtualShadowClipmapIndex};
+  final Map<int, (int, int)> _tableEyes = {};
+
+  /// The finest level kept this frame. Above 0 when the pool cannot hold all
+  /// that was asked for.
+  int get finestLevel => _finestLevel;
+  int _finestLevel = 0;
+
+  /// The pages held, by page.
+  Map<VirtualShadowPage, VirtualShadowSlot> get slots => _slots;
+
+  /// The pages asked for within their lifetime.
+  int get requestCount => _requests.length;
+
+  /// The drawn pages that a changed caster made stale since the last frame.
+  int invalidatedCount = 0;
+
+  /// The space with index [map], or null when nothing uses it now.
+  VirtualShadowSpace? spaceOf(int map) =>
+      isVirtualShadowSunMap(map) ? clipmapOf(map) : _localMaps[map];
+
+  /// The clipmap with index [map], or null when nothing uses it now.
+  VirtualShadowClipmap? clipmapOf(int map) => map == kVirtualShadowClipmapIndex
+      ? (usesClipmap ? clipmap : null)
+      : sunMaps[map];
+
+  bool _isUsed(VirtualShadowPage page) =>
+      spaceOf(page.map)?.contains(page) ?? false;
+
+  /// Puts [map] in use. Its pages are drawn again when the light moved.
+  void setLocalMap(VirtualShadowLocalMap map) {
+    final old = _localMaps[map.index];
+    if (old != null && old.worldToClip == map.worldToClip) return;
+    _localMaps[map.index] = map;
+    _changedTables.add(map.index);
+    // So a small map starts with a page as well.
+    request(map.coarsestPage);
+    // The old pages show the shadow from where the light was, so a coarse page
+    // drawn now is the better one to read.
+    for (final slot in _slots.values) {
+      if (slot.page.map != map.index) continue;
+      slot
+        ..isDrawn = false
+        ..hasStatic = false;
+    }
+  }
+
+  /// Drops the pages of the local map with [index].
+  void removeLocalMap(int index) => _localMaps.remove(index);
+
+  /// Asks for [page] and every coarser page over it.
+  void request(VirtualShadowPage page) {
+    final space = spaceOf(page.map);
+    if (space == null) return;
+    var current = page;
+    while (space.contains(current) && _requests[current] != _frame) {
+      _requests[current] = _frame;
+      current = current.parent;
+    }
+  }
+
+  /// Asks for the pages of a clipmap's [level] within [reach] of a light-space
+  /// point.
+  void requestAround(
+    int level,
+    double x,
+    double y,
+    double reach, {
+    int map = kVirtualShadowClipmapIndex,
+  }) {
+    final first = clipmap.pageAt(level, x - reach, y - reach);
+    final last = clipmap.pageAt(level, x + reach, y + reach);
+    for (var pageY = first.y; pageY <= last.y; pageY++) {
+      for (var pageX = first.x; pageX <= last.x; pageX++) {
+        request(VirtualShadowPage(level, pageX, pageY, map: map));
+      }
+    }
+  }
+
+  /// Asks for the pages of a local map's [level] within [reach] of ([u], [v]),
+  /// both as fractions of the map.
+  void requestLocal(int map, int level, double u, double v, double reach) {
+    final side = VirtualShadowLocalMap.pagesPerSide(level);
+    int page(double at) => (at * side).floor().clamp(0, side - 1);
+    for (var y = page(v - reach); y <= page(v + reach); y++) {
+      for (var x = page(u - reach); x <= page(u + reach); x++) {
+        request(VirtualShadowPage(level, x, y, map: map));
+      }
+    }
+  }
+
+  /// Marks the drawn pages under [bounds] to be drawn again. Null marks all,
+  /// or only those of [map] when that is given. Without it [frozenMaps] keep
+  /// theirs.
+  ///
+  /// With [keepStatic] only moving casters changed, so what the static pool
+  /// holds of the pages stays good.
+  void invalidate(Aabb3? bounds, {bool keepStatic = false, int? map}) {
+    void mark(VirtualShadowSlot slot) {
+      if (map == null && frozenMaps.contains(slot.page.map)) return;
+      if (!slot.isStale) invalidatedCount++;
+      slot.isStale = true;
+      if (!keepStatic) slot.hasStatic = false;
+    }
+
+    if (bounds == null) {
+      for (final slot in _slots.values) {
+        if (map == null || slot.page.map == map) mark(slot);
+      }
+      return;
+    }
+    final tests = <int, bool Function(VirtualShadowPage)?>{};
+    for (final slot in _slots.values) {
+      if (slot.isStale && (keepStatic || !slot.hasStatic)) continue;
+      final page = slot.page;
+      if (map != null && page.map != map) continue;
+      final test = tests.putIfAbsent(
+        page.map,
+        () => spaceOf(page.map)?.overlapTest(bounds),
+      );
+      if (test != null && test(page)) mark(slot);
+    }
+  }
+
+  /// Carries the requests over to a new layout of the clipmap with index [map]
+  /// and drops its pages, since none was drawn for it.
+  void relocate(
+    VirtualShadowPage Function(VirtualShadowPage) moved, {
+    int map = kVirtualShadowClipmapIndex,
+  }) {
+    final requests = Map.of(_requests);
+    _requests.clear();
+    requests.forEach((page, frame) {
+      _requests[page.map == map ? moved(page) : page] = frame;
+    });
+    _dropSlots((page) => page.map != map);
+  }
+
+  /// Drops every page.
+  void clear() {
+    _slots.clear();
+    _free.clear();
+    _used = 0;
+    _changedTables
+      ..add(kVirtualShadowClipmapIndex)
+      ..addAll(sunMaps.keys)
+      ..addAll(_localMaps.keys);
+  }
+
+  void _dropSlots(bool Function(VirtualShadowPage) keeps) {
+    _slots.removeWhere((page, slot) {
+      if (keeps(page)) return false;
+      _free.add(slot.index);
+      _changedTables.add(page.map);
+      return true;
+    });
+  }
+
+  /// Starts a frame and returns the slots to draw in it, at most [budget].
+  ///
+  /// Pages wanted within [lifetime] frames get a slot, taking the longest
+  /// unwanted ones when the pool is full.
+  List<VirtualShadowSlot> update({required int budget, required int lifetime}) {
+    _frame++;
+    for (final clipmap in usedClipmaps) {
+      clipmap.fallbackPages.forEach(request);
+    }
+    for (final map in _localMaps.values) {
+      map.fallbackPages.forEach(request);
+    }
+    _requests.removeWhere(
+      (page, frame) => _frame - frame > lifetime || !_isUsed(page),
+    );
+
+    // Leave out the finest levels until the rest fits. Every map keeps its
+    // coarsest.
+    int coarsestOf(VirtualShadowPage page) => spaceOf(page.map)!.levelCount - 1;
+    final counts = List.filled(kVirtualShadowMaxLevels, 0);
+    var total = _requests.length;
+    for (final page in _requests.keys) {
+      if (page.level < coarsestOf(page)) counts[page.level]++;
+    }
+    _finestLevel = 0;
+    while (total > capacity && _finestLevel < counts.length - 1) {
+      total -= counts[_finestLevel++];
+    }
+
+    _dropSlots(_isUsed);
+
+    // Coarse pages first, so a new area gets a rough shadow right away.
+    final wanted = [
+      for (final page in _requests.keys)
+        if (page.level >= _finestLevel || page.level == coarsestOf(page)) page,
+    ];
+    // Counted from each map's coarsest, so no map waits for another's.
+    int rank(VirtualShadowPage page) => coarsestOf(page) - page.level;
+    wanted.sort((a, b) => rank(a).compareTo(rank(b)));
+    final missing = <VirtualShadowPage>[];
+    for (final page in wanted) {
+      final slot = _slots[page];
+      if (slot == null) {
+        missing.add(page);
+      } else {
+        slot._wantedFrame = _frame;
+      }
+    }
+
+    // Pages with moved casters, and pages with none yet, share the budget, so
+    // neither can hold up the other for good.
+    final stale = [
+      for (final page in wanted)
+        if (_slots[page] case final slot? when slot.isStale || !slot.isDrawn)
+          slot,
+    ];
+    final forMissing = missing.length.clamp(
+      0,
+      stale.length < budget - budget ~/ 2
+          ? budget - stale.length
+          : (budget + 1) ~/ 2,
+    );
+    for (final slot in _slots.values) {
+      slot.state = VirtualShadowPageState.cached;
+    }
+    final drawn = <VirtualShadowSlot>[
+      for (final page in missing.take(forMissing))
+        if (_allocate(page) case final slot?) slot,
+    ];
+    drawn.addAll(stale.take(budget - drawn.length));
+    for (final slot in drawn) {
+      if (!slot.isDrawn) _changedTables.add(slot.page.map);
+      slot
+        ..isDrawn = true
+        ..isStale = false
+        ..state = VirtualShadowPageState.drawn;
+    }
+    return drawn;
+  }
+
+  VirtualShadowSlot? _allocate(VirtualShadowPage page) {
+    final int index;
+    if (_free.isNotEmpty) {
+      index = _free.removeLast();
+    } else if (_used < capacity) {
+      index = _used++;
+    } else {
+      VirtualShadowSlot? oldest;
+      for (final slot in _slots.values) {
+        if (slot._wantedFrame == _frame) continue;
+        if (oldest == null || slot._wantedFrame < oldest._wantedFrame) {
+          oldest = slot;
+        }
+      }
+      if (oldest == null) return null;
+      _slots.remove(oldest.page);
+      _changedTables.add(oldest.page.map);
+      index = oldest.index;
+    }
+    return _slots[page] = VirtualShadowSlot._(index, page)
+      .._wantedFrame = _frame;
+  }
+
+  /// Multiplies the level in a table entry.
+  static const int entryLevelScale = 65536;
+
+  /// The page table of the clipmap with index [map], or null while it equals the
+  /// last one returned.
+  ///
+  /// One square of [kVirtualShadowPagesPerSide] entries per level, side by
+  /// side, where a page sits at its coordinates modulo the square's side. An
+  /// entry names the page's slot, or that of the finest drawn page over it, as
+  /// `1 + slot + level * entryLevelScale`, and is 0 where none is drawn.
+  Float32List? takeTable([int map = kVirtualShadowClipmapIndex]) {
+    final clipmap = clipmapOf(map);
+    if (clipmap == null) return null;
+    // The windows move with the finest page under the eye.
+    final eye = clipmap.windowOrigin(0);
+    final isChanged = _changedTables.remove(map);
+    if (!isChanged && eye == _tableEyes[map]) return null;
+    _tableEyes[map] = eye;
+    const side = kVirtualShadowPagesPerSide;
+    final levels = clipmap.levelCount;
+    final width = side * levels;
+    final table = Float32List(width * side);
+    for (var level = levels - 1; level >= 0; level--) {
+      final (firstX, firstY) = clipmap.windowOrigin(level);
+      final hasParent = level + 1 < levels;
+      final (parentFirstX, parentFirstY) = hasParent
+          ? clipmap.windowOrigin(level + 1)
+          : (0, 0);
+      for (var y = firstY; y < firstY + side; y++) {
+        final row = (y % side) * width;
+        final parentY = (y / 2).floor();
+        final parentRow = (parentY % side) * width + (level + 1) * side;
+        final rowInParent =
+            hasParent &&
+            parentY >= parentFirstY &&
+            parentY < parentFirstY + side;
+        for (var x = firstX; x < firstX + side; x++) {
+          if (!rowInParent) continue;
+          final parentX = (x / 2).floor();
+          if (parentX < parentFirstX || parentX >= parentFirstX + side) {
+            continue;
+          }
+          table[row + level * side + x % side] =
+              table[parentRow + parentX % side];
+        }
+      }
+      for (final slot in _slots.values) {
+        final page = slot.page;
+        if (page.map != map || page.level != level || !slot.isDrawn) {
+          continue;
+        }
+        table[(page.y % side) * width + level * side + page.x % side] =
+            1.0 + slot.index + level * entryLevelScale;
+      }
+    }
+    return table;
+  }
+
+  /// The page tables of the local maps that changed since the last call, by
+  /// index.
+  ///
+  /// A block of [VirtualShadowLocalMap.tableSize] entries, with each level at
+  /// its [VirtualShadowLocalMap.tableOffset]. The entries read as in
+  /// [takeTable].
+  Map<int, Float32List> takeLocalTables() {
+    Float32List emptyTable(int map) {
+      final (width, height) = VirtualShadowLocalMap.tableSize(map);
+      return Float32List(width * height);
+    }
+
+    final tables = <int, Float32List>{
+      for (final map in _changedTables)
+        if (_localMaps.containsKey(map)) map: emptyTable(map),
+    };
+    _changedTables.removeWhere((map) => !isVirtualShadowSunMap(map));
+    if (tables.isEmpty) return tables;
+    final slots = <(int, int), List<VirtualShadowSlot>>{};
+    for (final slot in _slots.values) {
+      final page = slot.page;
+      if (!slot.isDrawn || !tables.containsKey(page.map)) continue;
+      (slots[(page.map, page.level)] ??= []).add(slot);
+    }
+    tables.forEach((map, table) {
+      final (width, _) = VirtualShadowLocalMap.tableSize(map);
+      final finest = VirtualShadowLocalMap.firstLevelOf(map);
+      for (
+        var level = kVirtualShadowLocalLevels - 1;
+        level >= finest;
+        level--
+      ) {
+        final (firstX, firstY) = VirtualShadowLocalMap.tableOffset(map, level);
+        if (level + 1 < kVirtualShadowLocalLevels) {
+          final (parentFirstX, parentFirstY) =
+              VirtualShadowLocalMap.tableOffset(map, level + 1);
+          final side = VirtualShadowLocalMap.pagesPerSide(level);
+          for (var y = 0; y < side; y++) {
+            for (var x = 0; x < side; x++) {
+              table[(firstY + y) * width + firstX + x] =
+                  table[(parentFirstY + y ~/ 2) * width +
+                      parentFirstX +
+                      x ~/ 2];
+            }
+          }
+        }
+        for (final slot in slots[(map, level)] ?? const <VirtualShadowSlot>[]) {
+          table[(firstY + slot.page.y) * width + firstX + slot.page.x] =
+              1.0 + slot.index + level * entryLevelScale;
+        }
+      }
+    });
+    return tables;
+  }
+}

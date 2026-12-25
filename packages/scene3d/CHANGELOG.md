@@ -10,6 +10,7 @@
 * Shadows draw on devices whose texture size limit is below 8192, such as a Raspberry Pi 5, where a large shadow atlas failed to allocate.
 * `scaledResolutionDimension`, `createTransientTarget`, and `getHistoryTarget` accept an optional `minSize` (default `1`) so tiny glow chains can keep at least 2 px levels.
 * `RenderView.reversedDepth` and `RenderView.fitNearPlane` override the scene depth settings for one view, so a custom offscreen view can use the standard depth range and its camera's own near plane while the main view stays fitted and reversed.
+* `Scene.virtualShadowMap` takes a `VirtualShadowMap`, which splits the shadows of the directional, spot, point and rect area lights into small pages, draws the ones a view needs at the detail each pixel can show, and keeps them until a caster over them moves. Up to 4 directional, 256 spot, and 64 point or rect area lights cast at once, with soft edges as wide as the light. `RectAreaLight.castsShadow` turns a panel's shadow on. `Node.shadowInvalidation` says when a node's shadow is drawn again, and `VirtualShadowMap.debugView` shows how the map serves the view. The `virtual_shadows` key of `lighting_features` compiles it out.
 
 ## 0.25.0
 
