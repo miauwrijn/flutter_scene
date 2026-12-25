@@ -754,6 +754,183 @@ backend without further care.
 
 ---
 
+# Runtime virtual textures, `#include <virtual_texture.glsl>`
+
+A surface that blends many layers (painted terrain, paths, decals) repeats the
+same expensive blend in every pixel of every frame. A `RuntimeVirtualTexture`
+runs that blend once per texel, in a bake shader you write, and the material
+only reads the result.
+
+The surface is divided into pages at several levels of detail. Every frame the
+GPU writes down which pages the visible pixels want, the CPU reads that back a
+few frames later without waiting for it, and the missing pages are baked into a
+pool of fixed size. The least recently used ones make room. A pixel whose page
+is not in yet reads a coarser one. The cost follows what is on screen, whatever
+the size of the surface or the number of cameras.
+
+It works for any surface, because the texture knows nothing of the world. The
+material picks the coordinates: `GetWorldPosition().xz` for a landscape, the
+mesh's own texture coordinates for a wall or a rock. Several materials can read
+one texture, and one material several textures.
+
+**The bake shader** returns the surface at one position, once per layer.
+Compile it with `buildTargetShaderBundleJson`, like any raw shader:
+
+```glsl
+#include <virtual_texture_bake.glsl>
+
+out vec4 frag_color;
+
+void main() {
+  highp vec2 p = VirtualTexturePosition();
+  frag_color = VirtualTextureLayer() == 0 ? Albedo(p) : Normal(p);
+}
+```
+
+Read tiling textures with
+`textureLod(map, p / tiling, VirtualTextureLod(tiling, map_size))`, and leave
+out procedural detail finer than `VirtualTextureTexelSize()`. Layers are RGBA8
+by default, so store linear colors gamma encoded, or give a layer another
+format with `layers: [VirtualTextureLayer(format: ...), ...]`.
+
+**The app** creates it and binds it to materials. The scene updates it from
+there:
+
+```dart
+final ground = RuntimeVirtualTexture(
+  bakeShader: library['GroundBake']!,
+  layout: VirtualTextureLayout(extent: 400),
+)..setTexture('splat', splatMap);
+
+ground.bind(
+  material.parameters,
+  name: 'ground',
+  samplers: {'ground_albedo': 0, 'ground_normal': 1},
+);
+```
+
+`extent` and `center` are in the coordinates the material looks up, so a
+surface read by texture coordinates from 0 to 1 takes an extent of 1 around
+(0.5, 0.5). After painting, call `invalidateRect` with what changed, or
+`invalidate` for all of it. The old look shows until the new one is baked. Call
+`dispose` when the surface is gone.
+
+**Meshes and decals** are drawn into the pages on top of the bake, so they cost
+nothing per frame however many there are:
+
+```dart
+ground.add(
+  VirtualTextureDraw.decal(
+    center: Vector2(12, 40),
+    size: Vector2(3, 3),
+    rotation: 0.4,
+    layerTextures: [crackColor, crackNormal],
+  ),
+);
+
+// A road mesh in world space, flattened onto the ground.
+ground.add(
+  VirtualTextureDraw(
+    mesh: roadMesh,
+    transform: VirtualTexturePlane.xz().transform * road.globalTransform,
+    layerTextures: [asphaltColor, asphaltNormal],
+    order: 1,
+  ),
+);
+```
+
+`layerTextures` holds a `Texture2D` for each layer, cut by the alpha of the
+first, and the vertex colors and `tint` multiply it. Moving, tinting, adding, or
+removing a draw bakes the pages it touches again. For anything else, give it a
+`shader` that defines `FLUTTER_SCENE_VIRTUAL_TEXTURE_DRAW` before including
+`virtual_texture_bake.glsl`. It can then also read `VirtualTextureDrawUv()`,
+`VirtualTextureDrawColor()`, and `VirtualTextureDrawHeight()`, and it writes
+premultiplied alpha.
+
+**The material** declares its layer samplers and four parameters, named by the
+`name` given to `bind`:
+
+```glsl
+parameters: [
+  { type: sampler2d, name: ground_albedo },
+  { type: sampler2d, name: ground_normal },
+  { type: sampler2d, name: ground_pages },
+  { type: vec4, name: ground_area },
+  { type: vec4, name: ground_pool },
+  { type: vec4, name: ground_sampling },
+],
+```
+
+```glsl
+#include <virtual_texture.glsl>
+
+void Surface(inout MaterialInputs material) {
+  VirtualTexture ground = MakeVirtualTexture(
+      material_params.ground_area, material_params.ground_pool,
+      material_params.ground_sampling);
+  highp vec2 p = GetWorldPosition().xz;
+  VirtualTextureLookup at =
+      LookupVirtualTexture(ground, ground_pages, p, dFdx(p), dFdy(p));
+  vec4 albedo = SampleVirtualTexture(ground_albedo, at);
+  ...
+}
+```
+
+Including the file gives the material one more shader variant, which runs the
+same `Surface()` and writes the page `LookupVirtualTexture` wants. That is all
+the feedback needs, so displacement, instancing, skinning, and cutouts work as
+they do on screen. A material that also declares `engine_inputs`, and a raw
+`ShaderMaterial`, get no such variant. They can still read a texture, but ask
+for no pages.
+
+`VirtualTextureReady(ground)` is false until the coarsest page is baked, so
+fall back to a plain color. A layer of values that must not blend, such as
+material indices, takes `VirtualTextureLayer(filter: gpu.MinMagFilter.nearest)`
+and is read with `SampleVirtualTextureNearest`. A `vertex` block reads a baked
+height with `LookupVirtualTextureTexel`, passing the spacing of the vertices,
+and `SampleVirtualTextureLod`. It needs samplers of its own declared with
+`stage: vertex`, with the page table's listed in `bind`'s `pageTableSamplers`.
+`VirtualTextureLevelColor(at)` and `VirtualTextureResidencyColor(at)` show
+which level a pixel reads and what is still missing.
+
+**Settings.** `VirtualTextureLayout` is fixed at creation and sets the memory.
+The default pool is 64 MB per RGBA8 layer.
+
+| Layout | Default | What it does |
+| --- | --- | --- |
+| `extent` | required | The side of the covered area. |
+| `finestTexelSize` | 0.005 | The texel size to reach, at most 1024 pages a side. |
+| `pageSize` | 128 | Texels a side of a page. |
+| `borderSize` | 4 | Texels around a page for filtering to reach into. |
+| `poolColumns`, `poolRows` | 30 | How many pages are kept. |
+
+The rest can change at any time:
+
+| Texture | Default | What it does |
+| --- | --- | --- |
+| `pageBudget` | 32 | Pages baked per update, in every layer. |
+| `lodBias` | 0 | Negative is sharper and may shimmer, positive is softer. |
+| `maxAnisotropy` | 4 | Higher keeps shallow angles sharper, for more pages. |
+| `requestLifetime` | 12 | Updates a page stays wanted after a pixel asked for it. |
+
+| `scene.virtualTextureFeedback` | Default | What it does |
+| --- | --- | --- |
+| `enabled` | true | Whether views ask for pages. |
+| `pixelSpacing` | 8 | Screen pixels a side per feedback pixel. |
+| `frameInterval` | 1 | Frames between feedback passes. |
+| `maxInFlight` | 3 | Readbacks waited for at once. |
+| `occlusion` | true | Draws the rest of the scene too, so hidden surfaces ask for nothing. |
+
+When the pool cannot hold every page asked for, the finest levels are left out
+until the rest fits, and `residencyBias` says how many. Give it more pages, or
+raise `lodBias`. `requestRegion` asks for an area ahead of the camera, and
+`pool` lists what is in for a debug view.
+
+The Virtual Texture example in `examples/flutter_app` has all of it in one
+place.
+
+---
+
 # Surface debug views
 
 `Scene.debug.view` replaces every surface's lit result with one channel of

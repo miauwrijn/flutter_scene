@@ -145,7 +145,7 @@ void main() {
       'linear_depth_normal': 'CutoutDepthNormalSurface',
       'shadow': 'CutoutShadowSurface',
     });
-    for (final kind in DepthSurfaceKind.values) {
+    for (final kind in DepthSurfaceKind.depthPasses) {
       final source = emitFragmentGlsl(compiled.material, depthSurface: kind);
       expect(source, contains('if (material.base_color.a < 0.5)'));
       expect(source, isNot(contains('EvaluateLighting(material)')));
@@ -162,7 +162,7 @@ void main() {
         emitFragmentGlsl(material),
         contains('#include <material_lighting.glsl>'),
       );
-      for (final kind in DepthSurfaceKind.values) {
+      for (final kind in DepthSurfaceKind.depthPasses) {
         final source = emitFragmentGlsl(material, depthSurface: kind);
         expect(source, isNot(contains('material_lighting.glsl')));
         expect(source, isNot(contains('material_engine_lighting.glsl')));
@@ -253,16 +253,16 @@ void main() {
       final helper = compileFmat(_helperCutout, fileName: 'helper.fmat');
       final sources = {
         'color': emitFragmentGlsl(compiled.material),
-        for (final kind in DepthSurfaceKind.values)
+        for (final kind in DepthSurfaceKind.depthPasses)
           kind.name: emitFragmentGlsl(compiled.material, depthSurface: kind),
         'hooked_color': emitFragmentGlsl(hooked.material),
-        for (final kind in DepthSurfaceKind.values)
+        for (final kind in DepthSurfaceKind.depthPasses)
           'hooked_${kind.name}': emitFragmentGlsl(
             hooked.material,
             depthSurface: kind,
           ),
         'helper_color': emitFragmentGlsl(helper.material),
-        for (final kind in DepthSurfaceKind.values)
+        for (final kind in DepthSurfaceKind.depthPasses)
           'helper_${kind.name}': emitFragmentGlsl(
             helper.material,
             depthSurface: kind,

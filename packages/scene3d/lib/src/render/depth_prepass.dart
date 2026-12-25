@@ -781,6 +781,62 @@ class TranslucentDepthPatchPass extends RenderGraphPass {
   }
 }
 
+/// Draws the pages of runtime virtual textures that the camera sees into
+/// [renderPass], hidden by whatever is in front of them. [feedback] is the
+/// `VirtualTextureFeedbackInfo` block of `virtual_texture.glsl`.
+///
+/// With [occlusion] off only the surfaces that read a virtual texture are
+/// drawn.
+void encodeVirtualTextureFeedback(
+  gpu.RenderPass renderPass, {
+  required TransientWriter transientsBuffer,
+  required RenderScene renderScene,
+  required Matrix4 cameraTransform,
+  required Frustum frustum,
+  required DepthRaster raster,
+  required Vector3 cameraPosition,
+  required Vector3 cameraForward,
+  required Float32List feedback,
+  int layerMask = kRenderLayerAll,
+  List<Plane> cullingPlanes = const [],
+  bool occlusion = true,
+  bool primaryView = false,
+}) {
+  final opaque = <RenderItem>[];
+  final translucent = <RenderItem>[];
+  renderScene.cull(frustum, (item) {
+    if (!item.drawsColor || (item.layers & layerMask) == 0) return;
+    final material = item.material;
+    final reads =
+        material.depthSurfaceShader(DepthSurfaceKind.virtualTexture) != null;
+    if (!reads && !(occlusion && material.depthPrepassParticipates)) return;
+    if (!item.cullVisibleInstances(frustum, cullingPlanes)) return;
+    (material.drawsOpaque ? opaque : translucent).add(item);
+  }, additionalPlanes: cullingPlanes);
+  final encoder = _DepthPrepassEncoder(
+    renderPass,
+    transientsBuffer,
+    cameraTransform,
+    frustum,
+    raster,
+    cameraPosition,
+    cameraForward,
+    layerMask,
+    cullingPlanes,
+    writeNormals: false,
+    cameraRight: Vector3.zero(),
+    cameraUp: Vector3.zero(),
+    primaryView: primaryView,
+    virtualTextureFeedback: feedback,
+  );
+  encoder.addPreculled(opaque);
+  encoder.flush();
+  if (translucent.isEmpty) return;
+  renderPass.setDepthWriteEnable(false);
+  encoder.addPreculled(translucent);
+  encoder.flush();
+}
+
 /// Records each opaque object's planar view-space depth into the prepass
 /// render pass, from the camera's point of view.
 ///
@@ -804,7 +860,9 @@ class _DepthPrepassEncoder {
     required Vector3 cameraUp,
     bool translucentPatch = false,
     bool primaryView = false,
+    Float32List? virtualTextureFeedback,
   }) : _writeNormals = writeNormals,
+       _virtualTextureFeedback = virtualTextureFeedback,
        _translucentPatch = translucentPatch,
        _primaryView = primaryView {
     _renderPass.setDepthWriteEnable(true);
@@ -832,10 +890,13 @@ class _DepthPrepassEncoder {
         ..[9] = cameraUp.y
         ..[10] = cameraUp.z;
     } else {
-      _depthInfo = Float32List(4)
-        ..[0] = _cameraForward.x
-        ..[1] = _cameraForward.y
-        ..[2] = _cameraForward.z;
+      _depthInfo = Float32List(4);
+      if (virtualTextureFeedback == null) {
+        _depthInfo
+          ..[0] = _cameraForward.x
+          ..[1] = _cameraForward.y
+          ..[2] = _cameraForward.z;
+      }
     }
   }
 
@@ -860,6 +921,12 @@ class _DepthPrepassEncoder {
   // depth-carrying set drawn by [TranslucentDepthPatchPass].
   final bool _translucentPatch;
   late final Float32List _depthInfo;
+
+  // The feedback block when this encodes the feedback pass of runtime virtual
+  // textures. Materials that read one draw their feedback fragment, and the
+  // rest their depth fragment with a zero camera, which writes "no page".
+  final Float32List? _virtualTextureFeedback;
+  gpu.BufferView? _virtualTextureFeedbackView;
 
   static final gpu.Shader _depthShader =
       baseShaderLibrary['LinearDepthFragment']!;
@@ -1002,13 +1069,18 @@ class _DepthPrepassEncoder {
     // alpha. That and an alpha-masked material both read the full-vertex
     // varyings, so they skip the position-only path.
     // An explicitly configured mask wins over the automatic surface variant.
-    final surfaceShader = item.material.depthAlphaMasked
+    final feedbackShader = _virtualTextureFeedback == null
         ? null
-        : item.material.depthSurfaceShader(
-            _writeNormals
-                ? DepthSurfaceKind.linearDepthNormal
-                : DepthSurfaceKind.linearDepth,
-          );
+        : item.material.depthSurfaceShader(DepthSurfaceKind.virtualTexture);
+    final surfaceShader =
+        feedbackShader ??
+        (item.material.depthAlphaMasked
+            ? null
+            : item.material.depthSurfaceShader(
+                _writeNormals
+                    ? DepthSurfaceKind.linearDepthNormal
+                    : DepthSurfaceKind.linearDepth,
+              ));
     final masked = surfaceShader != null || item.material.depthAlphaMasked;
     final fragmentShader = surfaceShader ?? _fragmentShaderFor(masked);
     // Unskinned geometry draws depth through a position-only shader and layout
@@ -1179,6 +1251,14 @@ class _DepthPrepassEncoder {
         }
       }
     }
+    if (feedbackShader != null) {
+      _renderPass.bindUniform(
+        feedbackShader.cachedUniformSlot('VirtualTextureFeedbackInfo'),
+        _virtualTextureFeedbackView ??= _transientsBuffer.emplace(
+          ByteData.sublistView(_virtualTextureFeedback!),
+        ),
+      );
+    }
     final depthInfoChanged =
         _depthInfoView == null || (_writeNormals && !_depthInfoEqualsLast());
     if (depthInfoChanged) {
@@ -1189,7 +1269,9 @@ class _DepthPrepassEncoder {
       }
       _depthInfoView = _transientsBuffer.emplace(scratchBytesOf(_depthInfo));
     }
-    if (depthInfoChanged || !identical(_boundDepthInfoShader, fragmentShader)) {
+    if (feedbackShader == null &&
+        (depthInfoChanged ||
+            !identical(_boundDepthInfoShader, fragmentShader))) {
       _renderPass.bindUniform(
         fragmentShader.cachedUniformSlot(_infoBlockName),
         _depthInfoView!,

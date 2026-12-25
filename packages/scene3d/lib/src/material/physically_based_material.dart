@@ -2347,11 +2347,13 @@ class PhysicallyBasedMaterial extends Material {
   @override
   gpu.Shader? depthSurfaceShader(DepthSurfaceKind kind) {
     if (!_usesParallaxSilhouette) return null;
-    return _silhouetteShader(switch (kind) {
+    final entry = switch (kind) {
       DepthSurfaceKind.linearDepth => 'ParallaxLinearDepthFragment',
       DepthSurfaceKind.linearDepthNormal => 'ParallaxLinearDepthNormalFragment',
       DepthSurfaceKind.shadow => 'ParallaxDepthOnlyFragment',
-    });
+      DepthSurfaceKind.virtualTexture => null,
+    };
+    return entry == null ? null : _silhouetteShader(entry);
   }
 
   @internal

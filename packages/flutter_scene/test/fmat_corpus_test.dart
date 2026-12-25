@@ -187,7 +187,7 @@ Future<void> _buildAndLint(
   compiled.vertexGlsl.forEach((entry, source) => add(entry, 'vertex', source));
   final depthSurfaceOwners = {
     if (materialHasDepthSurface(material))
-      for (final kind in DepthSurfaceKind.values)
+      for (final kind in DepthSurfaceKind.depthPasses)
         depthSurfaceEntryName(material, kind): material.name,
   };
 
