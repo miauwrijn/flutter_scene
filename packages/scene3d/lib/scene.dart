@@ -276,7 +276,11 @@ export 'src/render/custom_render_pass.dart'
         SubSceneDepthMode;
 export 'src/render/render_graph.dart' show RenderTargetFormat;
 export 'src/virtual_texture/runtime_virtual_texture.dart'
-    show RuntimeVirtualTexture, VirtualTextureBake, VirtualTextureLayer;
+    show RuntimeVirtualTexture, VirtualTextureBake;
+export 'src/virtual_texture/streamed_virtual_texture.dart'
+    show StreamedVirtualTexture, loadVirtualTexture;
+export 'src/virtual_texture/virtual_texture.dart'
+    show VirtualTexture, VirtualTextureLayer;
 export 'src/virtual_texture/virtual_texture_draw.dart' show VirtualTextureDraw;
 export 'src/virtual_texture/virtual_texture_feedback.dart'
     show VirtualTextureFeedback;
@@ -286,6 +290,8 @@ export 'src/virtual_texture/virtual_texture_page_pool.dart'
     show VirtualTexturePagePool, VirtualTexturePoolEntry;
 export 'src/virtual_texture/virtual_texture_plane.dart'
     show VirtualTexturePlane;
+export 'src/virtual_texture/virtual_texture_source.dart'
+    show ChunkedVirtualTextureSource, VirtualTextureSource;
 export 'src/render/frame_transients.dart' show TransientWriter;
 export 'src/render/shadow_pass.dart' show SpotShadowInfo;
 export 'src/render/draw_recorder.dart'

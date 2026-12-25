@@ -340,6 +340,16 @@ samplers: {'ground_albedo': 0})` and the scene updates it. `setTexture`, `setUni
 Feedback settings: `scene.virtualTextureFeedback`. The bake shader includes
 `<virtual_texture_bake.glsl>`, the material `<virtual_texture.glsl>`; see `doc/materials.md`.
 
+### Streamed virtual texture (images too large for memory)
+
+`buildVirtualTextures(buildInput:, buildOutput:, textures: [VirtualTextureInput(name: 'wall', layers:
+{'images/wall.png': TextureContent.color}, repeat: false)])` in `hook/build.dart` cuts images into pages,
+and `await loadVirtualTexture('wall')` returns a `StreamedVirtualTexture` that loads the ones on screen.
+Same `bind`, feedback, and `<virtual_texture.glsl>` as the runtime kind (both extend `VirtualTexture`).
+From a server: `ChunkedVirtualTextureSource.open((name) => bytes)`, files from `encodeVirtualTexture`.
+Custom tiles: extend `VirtualTextureSource`. Settings: `poolColumns`, `poolRows`, `pageBudget`,
+`maxConcurrentLoads`, `retryDelay`, `onLoadError`; `imageExtent` scales UVs of an image that is not square.
+
 ### Textures
 
 `TextureSource` (interface): implementers are `Texture2D`, `RenderTexture`, `GpuTextureSource`. Every

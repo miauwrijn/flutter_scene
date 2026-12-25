@@ -71,6 +71,8 @@ highp float virtual_texture_request_count = 0.0;
 // equal chance.
 void RequestVirtualTexturePage(VirtualTexture source, highp vec2 at,
                                highp float level) {
+  // Before the coarsest page is in, the level to ask for is not known.
+  if (source.sampling.z < 0.0) return;
   virtual_texture_request_count += 1.0;
   highp float noise =
       fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233)) +

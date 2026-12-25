@@ -11,6 +11,7 @@
 * `scaledResolutionDimension`, `createTransientTarget`, and `getHistoryTarget` accept an optional `minSize` (default `1`) so tiny glow chains can keep at least 2 px levels.
 * `RenderView.reversedDepth` and `RenderView.fitNearPlane` override the scene depth settings for one view, so a custom offscreen view can use the standard depth range and its camera's own near plane while the main view stays fitted and reversed.
 * `RuntimeVirtualTexture` bakes a surface's finished look once per texel instead of once per pixel per frame, for the pages the GPU reports on screen. Materials read it back with `#include <virtual_texture.glsl>`, and `VirtualTextureDraw` draws meshes and decals into it. `Scene.virtualTextureFeedback` tunes the reports.
+* `StreamedVirtualTexture` draws images too large for GPU memory by loading only the pages on screen. `buildVirtualTextures` cuts an image into pages in the build hook, `loadVirtualTexture` opens it, and `VirtualTextureSource` streams from a server or any other place.
 
 ## 0.25.1
 

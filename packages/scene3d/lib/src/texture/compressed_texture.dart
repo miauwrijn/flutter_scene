@@ -25,6 +25,7 @@ import 'package:scene3d/src/texture/block/transcode_astc.dart';
 import 'package:scene3d/src/texture/block/transcode_bc1.dart';
 import 'package:scene3d/src/texture/block/transcode_bc3.dart';
 import 'package:scene3d/src/texture/block/transcode_etc2.dart';
+import 'package:scene3d/src/texture/block/universal_block.dart';
 import 'package:scene3d/src/texture/ktx2/ktx2.dart';
 import 'package:scene3d/src/texture/ktx2_image.dart';
 import 'package:scene3d/src/texture/web_time_slicer.dart';
@@ -116,6 +117,58 @@ int _selectMode() {
   return _modeRgba8;
 }
 
+int _withAlpha(int mode) => switch (mode) {
+  _modeBc1 => _modeBc3,
+  _modeEtc2 => _modeEtc2Rgba,
+  _ => mode,
+};
+
+gpu.PixelFormat _formatOf(int mode) => switch (mode) {
+  _modeRgba8 => gpu.PixelFormat.r8g8b8a8UNormInt,
+  _modeBc1 => gpu.PixelFormat.bc1RGBAUNormInt,
+  _modeBc3 => gpu.PixelFormat.bc3RGBAUNormInt,
+  _modeEtc2 => gpu.PixelFormat.etc2RGB8UNormInt,
+  _modeEtc2Rgba => gpu.PixelFormat.etc2RGBA8UNormInt,
+  _ => gpu.PixelFormat.astc4x4LDR,
+};
+
+Uint8List _transcode(Uint8List blocks, int blockCount, int mode) =>
+    switch (mode) {
+      _modeBc1 => transcodeUniversalToBc1(blocks, blockCount),
+      _modeBc3 => transcodeUniversalToBc3(blocks, blockCount),
+      _modeEtc2 => transcodeUniversalToEtc2Rgb(blocks, blockCount),
+      _modeEtc2Rgba => transcodeUniversalToEtc2Rgba(blocks, blockCount),
+      _ => transcodeUniversalToAstc4x4(blocks, blockCount),
+    };
+
+/// What the engine's 4x4 blocks are turned into on this GPU, for a texture
+/// that is uploaded a region at a time.
+///
+/// WebGL, WebGPU, and native OpenGL ES take compressed blocks only for a whole
+/// mip level, so those get rgba8. Native backends with compute are the ones
+/// that take regions.
+@internal
+class BlockRegionTarget {
+  /// Picks the target. Call it on the main thread.
+  BlockRegionTarget({required bool hasAlpha})
+    : _mode = kIsWeb || !gpu.supportsCompute
+          ? _modeRgba8
+          : hasAlpha
+          ? _withAlpha(_selectMode())
+          : _selectMode();
+
+  final int _mode;
+
+  gpu.PixelFormat get format => _formatOf(_mode);
+
+  /// Converts [blocks] of [width] by [height] texels. Pure Dart, safe to run on
+  /// another isolate.
+  Uint8List convert(Uint8List blocks, int width, int height) =>
+      _mode == _modeRgba8
+      ? decodeUniversalBlocksToRgba8(blocks, width, height)
+      : _transcode(blocks, ((width + 3) ~/ 4) * ((height + 3) ~/ 4), _mode);
+}
+
 /// Isolate entry point: parse and transcode. Pure Dart, no GPU.
 _Prepared _prepareFromBytes(
   ({Uint8List ktx2, int mode, bool mips, int? maxSize, int? maxMipLevels})
@@ -162,13 +215,7 @@ _Prepared _prepare(
   // A texture marked as carrying alpha upgrades to the family's alpha
   // format. ASTC needs no upgrade: its transcoder switches non-opaque blocks
   // to the RGBA color endpoint mode within the same 16-byte format.
-  if (ktx2HasAlpha(texture)) {
-    mode = switch (mode) {
-      _modeBc1 => _modeBc3,
-      _modeEtc2 => _modeEtc2Rgba,
-      _ => mode,
-    };
-  }
+  if (ktx2HasAlpha(texture)) mode = _withAlpha(mode);
   if (mode == _modeRgba8) {
     final levels = [
       for (var level = first; level < first + levelCount; level++)
@@ -181,13 +228,7 @@ _Prepared _prepare(
     final size = mipSize(baseWidth, baseHeight, level);
     final blocks = ktx2LevelBlocks(texture, level);
     final blockCount = ((size.width + 3) ~/ 4) * ((size.height + 3) ~/ 4);
-    levels.add(switch (mode) {
-      _modeBc1 => transcodeUniversalToBc1(blocks, blockCount),
-      _modeBc3 => transcodeUniversalToBc3(blocks, blockCount),
-      _modeEtc2 => transcodeUniversalToEtc2Rgb(blocks, blockCount),
-      _modeEtc2Rgba => transcodeUniversalToEtc2Rgba(blocks, blockCount),
-      _ => transcodeUniversalToAstc4x4(blocks, blockCount),
-    });
+    levels.add(_transcode(blocks, blockCount, mode));
   }
   return (levels: levels, mode: mode, width: width, height: height);
 }
@@ -203,13 +244,7 @@ gpu.Texture _upload(_Prepared p) {
       mipLevelCount: p.levels.length,
     );
   } else {
-    final format = switch (p.mode) {
-      _modeBc1 => gpu.PixelFormat.bc1RGBAUNormInt,
-      _modeBc3 => gpu.PixelFormat.bc3RGBAUNormInt,
-      _modeEtc2 => gpu.PixelFormat.etc2RGB8UNormInt,
-      _modeEtc2Rgba => gpu.PixelFormat.etc2RGBA8UNormInt,
-      _ => gpu.PixelFormat.astc4x4LDR,
-    };
+    final format = _formatOf(p.mode);
     texture = gpu.gpuContext.createTexture(
       gpu.StorageMode.hostVisible,
       p.width,

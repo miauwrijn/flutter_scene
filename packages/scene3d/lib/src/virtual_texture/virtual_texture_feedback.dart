@@ -14,13 +14,13 @@ import 'package:scene3d/src/render/frame_transients.dart';
 import 'package:scene3d/src/render/render_graph.dart';
 import 'package:scene3d/src/render/render_scene.dart';
 import 'package:scene3d/src/render/viewport_camera.dart';
-import 'package:scene3d/src/virtual_texture/runtime_virtual_texture.dart';
+import 'package:scene3d/src/virtual_texture/virtual_texture.dart';
 import 'package:scene3d/src/virtual_texture/virtual_texture_layout.dart';
 
-/// How a [Scene] finds out which pages of its runtime virtual textures are on
+/// How a [Scene] finds out which pages of its virtual textures are on
 /// screen. Reached through `Scene.virtualTextureFeedback`.
 ///
-/// Each view draws the surfaces that read a [RuntimeVirtualTexture] once more
+/// Each view draws the surfaces that read a [VirtualTexture] once more
 /// into a small target, where every pixel writes the page it wants. The CPU
 /// reads that back a few frames later without waiting for it, and the textures
 /// bake what is missing. It works for any surface, since the material's own
@@ -28,7 +28,7 @@ import 'package:scene3d/src/virtual_texture/virtual_texture_layout.dart';
 /// {@category Rendering}
 class VirtualTextureFeedback {
   /// Whether views ask for pages. When false, textures keep what they have and
-  /// bake only what `RuntimeVirtualTexture.requestRegion` asks for.
+  /// bake only what `VirtualTexture.requestRegion` asks for.
   bool enabled = true;
 
   /// How many screen pixels a feedback pixel spans a side. Higher is cheaper
@@ -70,9 +70,9 @@ class VirtualTextureFeedback {
   /// draws.
   @internal
   void beginFrame() {
-    if (!RuntimeVirtualTexture.anyBound) return;
+    if (!VirtualTexture.anyBound) return;
     _frame++;
-    RuntimeVirtualTexture.updateBound();
+    VirtualTexture.updateBound();
   }
 
   /// The pass for one view, or null when this frame needs none.
@@ -87,9 +87,7 @@ class VirtualTextureFeedback {
     required List<Plane> cullingPlanes,
     required Frustum? cullingFrustum,
   }) {
-    if (!enabled ||
-        !RuntimeVirtualTexture.anyBound ||
-        _frame % _frameInterval != 0) {
+    if (!enabled || !VirtualTexture.anyBound || _frame % _frameInterval != 0) {
       return null;
     }
     return _VirtualTextureFeedbackPass(
@@ -127,7 +125,7 @@ class VirtualTextureFeedback {
       previous = word;
       if (word & 0xff == 0 || !seen.add(word)) continue;
       final high = word >> 24;
-      RuntimeVirtualTexture.withId(word & 0xff)?.requestPage(
+      VirtualTexture.withId(word & 0xff)?.requestPage(
         VirtualTexturePage(
           high >> 4,
           ((word >> 8) & 0xff) | ((high & 3) << 8),

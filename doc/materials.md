@@ -931,6 +931,94 @@ place.
 
 ---
 
+# Streamed virtual textures
+
+An image too large for GPU memory, such as a scanned facade, a painted map, or
+the surface of a planet, can stay on disk or on a server. A
+`StreamedVirtualTexture` loads only the pages the visible pixels want. It uses
+the same pool, feedback, `bind`, and `<virtual_texture.glsl>` as a runtime one,
+and a material cannot tell the two apart.
+
+**The build hook** cuts the image into pages at every level of detail:
+
+```dart
+buildVirtualTextures(
+  buildInput: input,
+  buildOutput: output,
+  textures: [
+    VirtualTextureInput(
+      name: 'wall',
+      layers: {
+        'images/wall.png': TextureContent.color,
+        'images/wall_normal.png': TextureContent.normal,
+      },
+    ),
+  ],
+);
+```
+
+Layers must be the same size. Set `repeat` for an image that tiles. The hook
+reads an image whole, at 4 bytes a texel, and the longer side can be 1024 pages
+(131072 texels at the default page size). Keep the sources out of the
+directories your pubspec lists as assets, or they ship too.
+
+**The app** opens it by name:
+
+```dart
+final wall = await loadVirtualTexture('wall');
+wall.bind(
+  material.parameters,
+  name: 'wall',
+  samplers: {'wall_color': 0, 'wall_normal': 1},
+);
+```
+
+The coarsest levels come with the first file and stay, so there is something to
+show from the start. The rest is in files of 8 by 8 pages, and the last ones read
+are kept in memory (`cacheBytes`).
+
+The material looks it up at 0 to 1 along the image's longer side. Scale the
+coordinates of an image that is not square by `imageExtent`, and take `fract` of
+those of a repeating one, with the derivatives from before it:
+
+```glsl
+highp vec2 uv = GetUV0() * material_params.repeats;
+VirtualTextureLookup at = LookupVirtualTexture(
+    wall, wall_pages, fract(uv), dFdx(uv), dFdy(uv));
+```
+
+**From a server.** `encodeVirtualTexture` writes the same files anywhere, and
+`ChunkedVirtualTextureSource` loads them with a function of yours:
+
+```dart
+final source = await ChunkedVirtualTextureSource.open(
+  (name) => download('https://example.com/moon/$name'),
+);
+final moon = StreamedVirtualTexture(source);
+```
+
+**From anything else**, such as a map's tiles, extend `VirtualTextureSource`. It
+returns the RGBA8 texels of one page at a time.
+
+A page that fails to load is reported to `onLoadError` and asked for again after
+`retryDelay`, while a coarser one stands in. `isSettled` says whether everything
+on screen is in, and `missingCount` how much is not.
+
+Pages from files stay block compressed on the GPU with Metal and Vulkan. OpenGL
+ES and the web cannot replace a part of a compressed texture, so there the pool
+is RGBA8, about 30 MB per layer at the default 20 by 20 pages.
+
+| Texture | Default | What it does |
+| --- | --- | --- |
+| `poolColumns`, `poolRows` | 20 | How many pages are kept. Fixed at creation. |
+| `pageBudget` | 16 | Pages uploaded per update. |
+| `maxConcurrentLoads` | 32 | Pages on their way at once. |
+| `retryDelay` | 2 s | How long to wait after an error. |
+
+`lodBias`, `maxAnisotropy`, and `requestLifetime` work as above.
+
+---
+
 # Surface debug views
 
 `Scene.debug.view` replaces every surface's lit result with one channel of

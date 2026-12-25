@@ -10,10 +10,14 @@
 // The stepping stones are decals drawn into the pages, so they cost nothing per
 // frame. The boulders read a second virtual texture by their own texture
 // coordinates.
+//
+// The poster is an image of 65536 texels a side, far too large to keep. A
+// StreamedVirtualTexture asks FractalSource for the pages that are on screen.
 
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart' hide Material;
 import 'package:flutter_scene/gpu.dart' as gpu;
 import 'package:flutter_scene/scene.dart';
@@ -36,6 +40,7 @@ class _ExampleVirtualTextureState extends State<ExampleVirtualTexture> {
   final Scene scene = Scene();
   RuntimeVirtualTexture? _ground;
   RuntimeVirtualTexture? _rock;
+  StreamedVirtualTexture? _poster;
   final List<FmatMaterial> _materials = [];
   Object? _loadError;
 
@@ -84,9 +89,17 @@ class _ExampleVirtualTextureState extends State<ExampleVirtualTexture> {
         name: 'rock',
         samplers: {'rock_albedo': 0},
       );
-      _materials.addAll([material, rockMaterial]);
+      final posterMaterial = await loadFmatMaterial('assets/virtual_rock.fmat');
+      final poster = StreamedVirtualTexture(FractalSource());
+      poster.bind(
+        posterMaterial.parameters,
+        name: 'rock',
+        samplers: {'rock_albedo': 0},
+      );
+      _materials.addAll([material, rockMaterial, posterMaterial]);
       _ground = ground;
       _rock = rock;
+      _poster = poster;
       _paint();
       scene
         ..directionalLight = DirectionalLight(
@@ -98,6 +111,15 @@ class _ExampleVirtualTextureState extends State<ExampleVirtualTexture> {
             mesh: Mesh(PlaneGeometry(width: _extent, depth: _extent), material),
           ),
         );
+      scene.add(
+        Node(
+          mesh: Mesh(PlaneGeometry(width: 6, depth: 6), posterMaterial),
+          localTransform:
+              vm.Matrix4.translationValues(-125, 3.2, _path(-125) - 6)
+                ..rotateY(-math.pi / 4)
+                ..rotateX(math.pi / 2),
+        ),
+      );
       final boulder = Mesh(SphereGeometry(), rockMaterial);
       for (var i = 0; i < 40; i++) {
         final x = -150.0 + i * 7.5;
@@ -174,6 +196,7 @@ class _ExampleVirtualTextureState extends State<ExampleVirtualTexture> {
     scene.dispose();
     _ground?.dispose();
     _rock?.dispose();
+    _poster?.dispose();
     super.dispose();
   }
 
@@ -275,4 +298,51 @@ class _ExampleVirtualTextureState extends State<ExampleVirtualTexture> {
       ),
     ],
   );
+}
+
+/// The Mandelbrot set at 65536 texels a side, computed a page at a time where
+/// another source would download or decode one.
+class FractalSource extends VirtualTextureSource {
+  @override
+  int get width => 65536;
+
+  @override
+  int get height => 65536;
+
+  @override
+  Future<List<Uint8List>> loadPage(VirtualTexturePage page) async => [
+    await compute(_paint, (
+      side: pageSize + 2 * borderSize,
+      x: page.x * pageSize - borderSize,
+      y: page.y * pageSize - borderSize,
+      texel: 2.6 * (1 << page.level) / width,
+    )),
+  ];
+
+  static Uint8List _paint(({int side, int x, int y, double texel}) job) {
+    const steps = 160;
+    final pixels = Uint8List(job.side * job.side * 4);
+    for (var i = 0; i < job.side * job.side; i++) {
+      final a = -2 + (job.x + i % job.side + 0.5) * job.texel;
+      final b = -1.3 + (job.y + i ~/ job.side + 0.5) * job.texel;
+      var x = 0.0, y = 0.0, step = 0;
+      while (step < steps && x * x + y * y < 16) {
+        (x, y) = (x * x - y * y + a, 2 * x * y + b);
+        step++;
+      }
+      final glow = step == steps
+          ? 0.0
+          : math
+                .sqrt(
+                  (step + 2 - math.log(math.log(x * x + y * y)) / math.ln2) /
+                      steps,
+                )
+                .clamp(0.0, 1.0);
+      pixels[i * 4] = (255 * glow).round();
+      pixels[i * 4 + 1] = (255 * glow * glow).round();
+      pixels[i * 4 + 2] = (90 + 120 * glow).round();
+      pixels[i * 4 + 3] = 255;
+    }
+    return pixels;
+  }
 }

@@ -12,6 +12,7 @@ import 'dart:ui' as ui;
 import 'package:flutter_gpu_shaders/build.dart'
     show shaderBundleImpellercArguments;
 import 'package:flutter_gpu_shaders/environment.dart' show findImpellerC;
+import 'package:flutter_scene/build_hooks.dart' show encodeVirtualTexture;
 import 'package:flutter_scene/scene.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scene3d/src/fmat/fmat_bytes_library.dart';
@@ -224,7 +225,7 @@ void main() async {
 
   // Draws [side] units of the surface around ([u], [v]) into 32 by 32 pixels.
   Future<Uint8List> draw(
-    RuntimeVirtualTexture texture,
+    VirtualTexture texture,
     String shader,
     double u,
     double v,
@@ -294,7 +295,7 @@ void main() async {
 
   // Asks for what the view shows, as a scene's feedback pass does, and bakes.
   Future<void> look(
-    RuntimeVirtualTexture texture,
+    VirtualTexture texture,
     double u,
     double v,
     double side,
@@ -350,7 +351,7 @@ void main() async {
     var updates = 1;
     while (!texture.isSettled && updates < 50) {
       texture.update();
-      expect(texture.lastBaked.length, lessThanOrEqualTo(2));
+      expect(texture.lastFilled.length, lessThanOrEqualTo(2));
       updates++;
     }
     expect(updates, greaterThan(1));
@@ -473,7 +474,7 @@ void main() async {
   }, skip: skip);
 
   test('dispose is final and frees its id', () {
-    for (var i = 0; i < RuntimeVirtualTexture.maxTextures + 5; i++) {
+    for (var i = 0; i < VirtualTexture.maxTextures + 5; i++) {
       final texture = RuntimeVirtualTexture(
         bakeShader: library['plain']!,
         layout: VirtualTextureLayout(
@@ -490,6 +491,124 @@ void main() async {
       expect(texture.isDisposed, isTrue);
       expect(texture.update, throwsStateError);
     }
+  }, skip: skip);
+
+  // Red counts across 512 texels in steps of 8 and green down 256.
+  Uint8List ramp() => Uint8List.fromList([
+    for (var y = 0; y < 256; y++)
+      for (var x = 0; x < 512; x++) ...[x ~/ 8 * 4, y ~/ 8 * 4, 90, 255],
+  ]);
+
+  Future<void> settle(
+    VirtualTexture texture,
+    double u,
+    double v,
+    double side,
+  ) async {
+    final clock = Stopwatch()..start();
+    // Nothing is asked for until the coarsest page is in.
+    while (!texture.isReady && clock.elapsedMilliseconds < 10000) {
+      texture.update();
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+    }
+    do {
+      await look(texture, u, v, side);
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+    } while (!texture.isSettled && clock.elapsedMilliseconds < 10000);
+    expect(texture.isSettled, isTrue);
+  }
+
+  Future<void> expectRamp(
+    VirtualTexture texture,
+    double u,
+    double v,
+    double side,
+  ) async {
+    final pixels = await draw(texture, 'read', u, v, side);
+    for (var y = 0; y < 32; y += 5) {
+      for (var x = 0; x < 32; x += 5) {
+        final at = (y * 32 + x) * 4;
+        final texelU = (u + ((x + 0.5) / 32 - 0.5) * side) * 512;
+        final texelV = (v + ((y + 0.5) / 32 - 0.5) * side) * 512;
+        final reason = '($x, $y) of $side';
+        expect(pixels[at], closeTo(texelU / 2 - 2, 7), reason: reason);
+        expect(pixels[at + 1], closeTo(texelV / 2 - 2, 7), reason: reason);
+        expect(pixels[at + 2], closeTo(90, 6), reason: reason);
+      }
+    }
+  }
+
+  test('streams the pages pixels ask for from files', () async {
+    final files = <String, Uint8List>{};
+    encodeVirtualTexture(
+      [ramp(), ramp()],
+      width: 512,
+      height: 256,
+      contents: const [TextureContent.data, TextureContent.data],
+      pageSize: 32,
+      write: (name, bytes) => files[name] = bytes,
+    );
+    final loaded = <String>[];
+    var isOffline = false;
+    final texture = StreamedVirtualTexture(
+      await ChunkedVirtualTextureSource.open((name) async {
+        if (isOffline) throw const SocketException('offline');
+        loaded.add(name);
+        return files[name]!;
+      }, cacheBytes: 0),
+    );
+    addTearDown(texture.dispose);
+    expect(texture.imageExtent, vm.Vector2(1, 0.5));
+    expect(texture.layout.levelCount, 5);
+
+    // Far away the index is enough.
+    texture.update();
+    expect(texture.isReady, isFalse);
+    await settle(texture, 0.25, 0.25, 0.5);
+    expect(loaded, ['index']);
+    await settle(texture, 0.5, 0.25, 0.4);
+    await expectRamp(texture, 0.5, 0.25, 0.4);
+
+    // Close by, one corner of the finest level.
+    loaded.clear();
+    await settle(texture, 0.8, 0.4, 0.05);
+    // The other half of the finest level is not asked for.
+    expect(loaded.toSet(), {'1_0_0', '0_1_0'});
+    await expectRamp(texture, 0.8, 0.4, 0.05);
+
+    // Without a connection a coarser page stands in, and it tries again.
+    isOffline = true;
+    final errors = <Object>[];
+    texture
+      ..retryDelay = const Duration(milliseconds: 20)
+      ..onLoadError = (page, error, _) => errors.add(error);
+    await look(texture, 0.1, 0.1, 0.05);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    await look(texture, 0.1, 0.1, 0.05);
+    expect(errors, isNotEmpty);
+    expect(texture.isSettled, isFalse);
+    expect(texture.missingCount, greaterThan(0));
+    await expectRamp(texture, 0.1, 0.1, 0.05);
+    isOffline = false;
+    await settle(texture, 0.1, 0.1, 0.05);
+    await expectRamp(texture, 0.1, 0.1, 0.05);
+  }, skip: skip);
+
+  test('streams texels from a source of the app', () async {
+    final source = _RampSource(ramp());
+    final texture = StreamedVirtualTexture(source, maxConcurrentLoads: 2);
+    await settle(texture, 0.6, 0.2, 0.05);
+    await expectRamp(texture, 0.6, 0.2, 0.05);
+    expect(source.mostAtOnce, 2);
+    // Pages past the short side do not exist.
+    texture.requestPage(const VirtualTexturePage(0, 0, 12));
+    texture.update();
+    expect(
+      source.asked.every((page) => page.level == 4 || page.y < 8 >> page.level),
+      isTrue,
+    );
+    texture.dispose();
+    expect(source.isDisposed, isTrue);
   }, skip: skip);
 
   test('a scene asks for the pages of a wall by itself', () async {
@@ -561,4 +680,54 @@ void main() async {
     scene.virtualTextureFeedback.occlusion = false;
     await drawUntil(() => wall.pool.requestedCount > 5);
   }, skip: skip);
+}
+
+class _RampSource extends VirtualTextureSource {
+  _RampSource(this._pixels);
+
+  final Uint8List _pixels;
+  final List<VirtualTexturePage> asked = [];
+  int _atOnce = 0;
+  int mostAtOnce = 0;
+  bool isDisposed = false;
+
+  @override
+  int get width => 512;
+
+  @override
+  int get height => 256;
+
+  @override
+  int get pageSize => 32;
+
+  @override
+  Future<List<Uint8List>> loadPage(VirtualTexturePage page) async {
+    asked.add(page);
+    _atOnce++;
+    mostAtOnce = mostAtOnce < _atOnce ? _atOnce : mostAtOnce;
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+    _atOnce--;
+    final side = pageSize + 2 * borderSize;
+    final out = Uint8List(side * side * 4);
+    int texel(int page, int at, int level, int size) =>
+        (((page * pageSize + at - borderSize) << level) + (1 << level >> 1))
+            .clamp(0, size - 1);
+    for (var y = 0; y < side; y++) {
+      for (var x = 0; x < side; x++) {
+        final from =
+            texel(page.y, y, page.level, height) * width +
+            texel(page.x, x, page.level, width);
+        out.setRange(
+          (y * side + x) * 4,
+          (y * side + x) * 4 + 4,
+          _pixels,
+          from * 4,
+        );
+      }
+    }
+    return [out];
+  }
+
+  @override
+  void dispose() => isDisposed = true;
 }
