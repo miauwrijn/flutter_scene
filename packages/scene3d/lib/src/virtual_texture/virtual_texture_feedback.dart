@@ -147,20 +147,63 @@ class VirtualTextureFeedback {
   }
 }
 
+/// A feedback texture and its depth attachment.
+///
+/// Backends cache a framebuffer per color texture (flutter/flutter#192538), so
+/// a kept texture has to keep the depth it was first drawn with too.
+class _FeedbackTarget {
+  _FeedbackTarget(int width, int height, gpu.PixelFormat depthFormat)
+    : color = gpu.gpuContext.createTexture(
+        gpu.StorageMode.devicePrivate,
+        width,
+        height,
+        format: gpu.PixelFormat.r8g8b8a8UNormInt,
+        enableRenderTargetUsage: true,
+        enableShaderReadUsage: true,
+      ),
+      depth = gpu.gpuContext.createTexture(
+        gpu.StorageMode.deviceTransient,
+        width,
+        height,
+        format: depthFormat,
+        enableRenderTargetUsage: true,
+        enableShaderReadUsage: false,
+      );
+
+  final gpu.Texture color;
+  final gpu.Texture depth;
+
+  bool fits(int width, int height, gpu.PixelFormat? depthFormat) =>
+      color.width == width &&
+      color.height == height &&
+      depth.format == depthFormat;
+
+  void release() {
+    gpu.gpuHost.releaseTexture(color);
+    gpu.gpuHost.releaseTexture(depth);
+  }
+}
+
 /// One view's feedback targets, each busy until its readback lands.
 class _ViewFeedback {
-  final List<gpu.Texture> _free = [];
+  final List<_FeedbackTarget> _free = [];
   int _width = 0;
   int _height = 0;
+  gpu.PixelFormat? _depthFormat;
   GpuReadbackRing? _ring;
   bool _isDisposed = false;
 
-  gpu.Texture? acquire(int width, int height, int maxInFlight) {
-    if (width != _width || height != _height) {
-      _free.forEach(gpu.gpuHost.releaseTexture);
-      _free.clear();
+  _FeedbackTarget? acquire(
+    int width,
+    int height,
+    gpu.PixelFormat depthFormat,
+    int maxInFlight,
+  ) {
+    if (width != _width || height != _height || depthFormat != _depthFormat) {
+      _releaseFree();
       _width = width;
       _height = height;
+      _depthFormat = depthFormat;
       _ring?.dispose();
       _ring = null;
     }
@@ -175,23 +218,16 @@ class _ViewFeedback {
     }
     if (_ring!.inFlightCount >= maxInFlight) return null;
     if (_free.isNotEmpty) return _free.removeLast();
-    return gpu.gpuContext.createTexture(
-      gpu.StorageMode.devicePrivate,
-      width,
-      height,
-      format: gpu.PixelFormat.r8g8b8a8UNormInt,
-      enableRenderTargetUsage: true,
-      enableShaderReadUsage: true,
-    );
+    return _FeedbackTarget(width, height, depthFormat);
   }
 
-  void read(gpu.Texture target, int frame) {
+  void read(_FeedbackTarget target, int frame) {
     _ring!.requestCustom(() async {
       try {
-        return await gpu.readTextureAsync(target);
+        return await gpu.readTextureAsync(target.color);
       } finally {
-        if (_isDisposed || target.width != _width || target.height != _height) {
-          gpu.gpuHost.releaseTexture(target);
+        if (_isDisposed || !target.fits(_width, _height, _depthFormat)) {
+          target.release();
         } else {
           _free.add(target);
         }
@@ -202,7 +238,13 @@ class _ViewFeedback {
   void dispose() {
     _isDisposed = true;
     _ring?.dispose();
-    _free.forEach(gpu.gpuHost.releaseTexture);
+    _releaseFree();
+  }
+
+  void _releaseFree() {
+    for (final target in _free) {
+      target.release();
+    }
     _free.clear();
   }
 }
@@ -246,24 +288,21 @@ class _VirtualTextureFeedbackPass extends RenderGraphPass {
     final spacing = _settings._pixelSpacing;
     final width = math.max((dimensions.width / spacing).ceil(), 1);
     final height = math.max((dimensions.height / spacing).ceil(), 1);
-    final target = _view.acquire(width, height, _settings._maxInFlight);
-    if (target == null) return;
     final raster = depthRasterOf(camera);
-    final depth = context.texturePool.acquire(
-      TransientTextureDescriptor.depth(
-        width: width,
-        height: height,
-        format: raster.depthStencilFormat,
-        debugName: 'virtual_texture_feedback_depth',
-      ),
+    final target = _view.acquire(
+      width,
+      height,
+      raster.depthStencilFormat,
+      _settings._maxInFlight,
     );
+    if (target == null) return;
     // Its own command buffer, since it has to be submitted before the read.
     final commandBuffer = gpu.gpuContext.createCommandBuffer();
     final renderPass = commandBuffer.createRenderPass(
       gpu.RenderTarget.singleColor(
-        gpu.ColorAttachment(texture: target, clearValue: Vector4.zero()),
+        gpu.ColorAttachment(texture: target.color, clearValue: Vector4.zero()),
         depthStencilAttachment: gpu.DepthStencilAttachment(
-          texture: depth,
+          texture: target.depth,
           depthClearValue: raster.clearDepth,
         ),
       ),
