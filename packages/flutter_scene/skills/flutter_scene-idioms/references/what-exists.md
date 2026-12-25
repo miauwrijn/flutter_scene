@@ -381,7 +381,7 @@ the node's meshes (sun cascades and contact shadow, spot, point) while they stil
 
 `ShadowCasterFaces` = `front` | `back` | `both`. `DirectionalShadowFilter` = `rotatedPoisson` |
 `fixedPcf` | `pcss`. `Scene.virtualShadowMap = VirtualShadowMap(texelSize = 0.004,
-maxPages = 1024, pageBudget = 64, requestLifetime = 12, pixelSpacing = 8,
+maxPages = 1024, pageBudget = 128, requestLifetime = 12, pixelSpacing = 8,
 maxDirectionalShadows = 2, maxSpotShadows = 16, maxPointShadows = 8, detailedSpotShadows = 16,
 detailedPointShadows = 8, lodBias = 0)` draws the directional (up to 4), spot (256), point (64) and `RectAreaLight.castsShadow` shadows
 in cached pages in place of cascades and tiles, for a large scene. `predictsPages` draws what a moving

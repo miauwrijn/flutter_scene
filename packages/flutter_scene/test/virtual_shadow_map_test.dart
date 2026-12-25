@@ -417,6 +417,10 @@ void main() {
         detailedPointShadows: 1,
         lodBias: -2,
       );
+      // A new scene's first frames are not lit yet.
+      for (var i = 0; i < 3; i++) {
+        await draw();
+      }
       final pixels = await drawUntil((_) {
         final slots = pages().slots.values.where((slot) => slot.isDrawn);
         bool hasFine(int map) =>

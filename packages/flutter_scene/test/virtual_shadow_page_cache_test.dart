@@ -174,6 +174,47 @@ void main() {
     expect(cache.slots[page]?.isDrawn, isTrue);
   });
 
+  test('pages that change every frame all get their turn', () {
+    final cache = VirtualShadowPageCache(
+      clipmapAt(Vector3.zero()),
+      capacity: 512,
+    );
+    cache.requestAround(0, 0, 0, cache.clipmap.pageSize(0) * 3);
+    cache.update(budget: 512, lifetime: 60);
+    final pages = cache.slots.length;
+    final turns = <VirtualShadowPage, int>{};
+    for (var i = 0; i < 3 * (pages / 8).ceil(); i++) {
+      cache.invalidate(null);
+      for (final slot in cache.update(budget: 8, lifetime: 60)) {
+        turns.update(slot.page, (n) => n + 1, ifAbsent: () => 1);
+      }
+    }
+    expect(turns, hasLength(pages));
+    expect(turns.values, everyElement(greaterThanOrEqualTo(2)));
+  });
+
+  test('a changed page that nothing wants is not read', () {
+    final cache = VirtualShadowPageCache(
+      clipmapAt(Vector3.zero()),
+      capacity: 512,
+    );
+    const page = VirtualShadowPage(0, 1, 1);
+    cache.request(page);
+    cache.update(budget: 512, lifetime: 1);
+    expect(entryAt(cache, cache.takeTable()!, page) ~/ 65536, 0);
+    // Unwanted pages are kept while they are good.
+    for (var i = 0; i < 4; i++) {
+      cache.update(budget: 512, lifetime: 1);
+    }
+    expect(cache.slots[page]!.isDrawn, isTrue);
+    cache.invalidate(null);
+    cache.update(budget: 512, lifetime: 1);
+    expect(entryAt(cache, cache.takeTable()!, page) ~/ 65536, greaterThan(0));
+    cache.request(page);
+    cache.update(budget: 512, lifetime: 1);
+    expect(entryAt(cache, cache.takeTable()!, page) ~/ 65536, 0);
+  });
+
   test('a pool too small leaves out the finest levels', () {
     final cache = VirtualShadowPageCache(
       clipmapAt(Vector3.zero()),

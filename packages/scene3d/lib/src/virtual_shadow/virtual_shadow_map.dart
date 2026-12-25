@@ -100,7 +100,7 @@ class VirtualShadowMap {
   VirtualShadowMap({
     double texelSize = 0.004,
     int maxPages = 1024,
-    int pageBudget = 64,
+    int pageBudget = 128,
     int requestLifetime = 12,
     int pixelSpacing = 8,
     int rayCount = 8,
@@ -164,9 +164,10 @@ class VirtualShadowMap {
   }
 
   /// The most pages drawn in one frame. A higher budget catches up sooner and
-  /// makes the frames that catch up slower.
+  /// makes the frames that catch up slower. With more pages under moving
+  /// casters than this, their shadows trail a frame or more behind.
   int get pageBudget => _pageBudget;
-  int _pageBudget = 64;
+  int _pageBudget = 128;
   set pageBudget(int value) {
     if (value < 1) {
       throw ArgumentError.value(value, 'pageBudget', 'Must be at least 1');

@@ -43,6 +43,9 @@ class VirtualShadowSlot {
   VirtualShadowPageState state = VirtualShadowPageState.cached;
 
   int _wantedFrame = 0;
+
+  // The update the slot first waited in to be drawn again, or 0.
+  int _waitingSince = 0;
 }
 
 /// Decides which pages are kept and drawn, for every directional light's
@@ -295,11 +298,25 @@ class VirtualShadowPageCache {
 
     // Pages with moved casters, and pages with none yet, share the budget, so
     // neither can hold up the other for good.
-    final stale = [
-      for (final page in wanted)
-        if (_slots[page] case final slot? when slot.isStale || !slot.isDrawn)
-          slot,
-    ];
+    final stale = <VirtualShadowSlot>[];
+    for (final slot in _slots.values) {
+      if (!slot.isStale && slot.isDrawn) continue;
+      if (slot._wantedFrame == _frame) {
+        if (slot._waitingSince == 0) slot._waitingSince = _frame;
+        stale.add(slot);
+      } else if (slot.isDrawn) {
+        // Nothing will draw it again until it is wanted, so what reads it takes
+        // a coarser page rather than a shadow that is no longer there.
+        slot.isDrawn = false;
+        _changedTables.add(slot.page.map);
+      }
+    }
+    // The longest waiting first. By level alone, coarse pages that change every
+    // frame would keep the fine ones from ever being drawn.
+    stale.sort((a, b) {
+      final byAge = a._waitingSince.compareTo(b._waitingSince);
+      return byAge != 0 ? byAge : rank(a.page).compareTo(rank(b.page));
+    });
     final forMissing = missing.length.clamp(
       0,
       stale.length < budget - budget ~/ 2
@@ -319,6 +336,7 @@ class VirtualShadowPageCache {
       slot
         ..isDrawn = true
         ..isStale = false
+        .._waitingSince = 0
         ..state = VirtualShadowPageState.drawn;
     }
     return drawn;
