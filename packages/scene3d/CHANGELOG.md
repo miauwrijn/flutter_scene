@@ -42,6 +42,8 @@
 * `.fmat` adds `writable_varyings: true`, which lets `Surface()` change the position, normal and view vector its lighting uses.
 * Traced global illumination reads metalness textures, so a model that leaves its metallic factor at 1, as most glTF models do, reflects diffuse light.
 * `GlobalIlluminationSettings.technique` can be `GlobalIlluminationTechnique.surfaceCache`, which keeps indirect light in small patches on the surfaces, lit by tracing rays on devices with compute. `SurfaceCacheSettings` tunes it. The irradiance field stays the default.
+* `MeshGeometry.sharingVertices` draws another fixed mesh's vertices with indices of its own, uploading only the indices, so one mesh can be drawn many times with a different subset of its triangles (a level-of-detail cut, a culled subset) without copying its vertices. `MeshGeometry.setIndexData` replaces a mesh's indices without uploading its vertices again, on fixed and updatable storage alike.
+* `buildMaterials` takes `includeDirectories`, directories of the app's own GLSL put on the include path after flutter_scene's `shaders/`, so `.fmat` materials can share code through `#include`. Editing a `.glsl` file in them recompiles the materials.
 
 ## 0.25.0
 
