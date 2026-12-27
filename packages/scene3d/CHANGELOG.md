@@ -19,6 +19,8 @@
 * Shadows draw on devices whose texture size limit is below 8192, such as a Raspberry Pi 5, where a large shadow atlas failed to allocate.
 * `scaledResolutionDimension`, `createTransientTarget`, and `getHistoryTarget` accept an optional `minSize` (default `1`) so tiny glow chains can keep at least 2 px levels.
 * `RenderView.reversedDepth` and `RenderView.fitNearPlane` override the scene depth settings for one view, so a custom offscreen view can use the standard depth range and its camera's own near plane while the main view stays fitted and reversed.
+* Traced global illumination reads metalness textures, so a model that leaves its metallic factor at 1, as most glTF models do, reflects diffuse light.
+* `GlobalIlluminationSettings.technique` can be `GlobalIlluminationTechnique.surfaceCache`, which keeps indirect light in small patches on the surfaces, lit by tracing rays on devices with compute. `SurfaceCacheSettings` tunes it. The irradiance field stays the default.
 
 ## 0.25.0
 

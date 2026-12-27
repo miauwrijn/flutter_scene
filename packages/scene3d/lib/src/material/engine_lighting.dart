@@ -286,9 +286,17 @@ class EngineLightingUniforms {
     // beyond these writes.
     const gi = irradianceFieldIndex;
     final field = lighting.irradianceField;
+    final cache = lighting.surfaceCache;
     if (field == null) {
       for (var i = gi; i < gi + 20; i++) {
         fragInfo[i] = 0.0;
+      }
+      if (cache != null) {
+        // A negative gi_atlas.y selects the surface cache.
+        fragInfo[gi + 3] = cache.intensity;
+        fragInfo[gi + 8] = cache.width.toDouble();
+        fragInfo[gi + 9] = cache.height.toDouble();
+        fragInfo[gi + 13] = -1.0;
       }
     } else {
       final placement = field.placement;
@@ -755,6 +763,7 @@ class EngineLightingUniforms {
         shader.cachedUniformSlot('irradiance_field'),
         field?.shTexture ??
             field?.atlas ??
+            lighting.surfaceCache?.texture ??
             lighting.diffuseShTexture ??
             env.diffuseShTexture,
         sampler: field != null ? _clampLinearSampler : _nearestClampSampler,

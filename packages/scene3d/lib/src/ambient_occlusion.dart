@@ -119,7 +119,9 @@ class AmbientOcclusionSettings {
   /// so lit surfaces bleed their color onto neighbors. Requires
   /// [AmbientOcclusionMethod.groundTruth] with [visibilityBitmask]; while
   /// active the chain renders in half-float and the sun's contact shadows
-  /// are unavailable (the channels carry radiance instead).
+  /// are unavailable (the channels carry radiance instead). Off while the
+  /// surface cache ([GlobalIlluminationTechnique.surfaceCache]) runs, which
+  /// holds the same bounce already.
   ///
   /// The history is reprojected through the previous frame's camera, so the
   /// bounce stays put under camera motion; light bounced off a *moving*

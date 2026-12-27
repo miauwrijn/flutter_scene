@@ -5,9 +5,10 @@
 // channel, but it also packs the smooth interpolated view-space normal
 // (octahedral, two components) into green/blue and the perceptual roughness
 // into alpha of the same floating-point target, at no extra attachment cost.
-// Reflections need the shaded vertex normal, not a face normal reconstructed
-// from depth, so that curved surfaces reflect smoothly rather than
-// per-triangle; the roughness lets the trace fade out on rough surfaces
+// Reflections need the shaded vertex normal, not the triangle's, so that curved
+// surfaces reflect smoothly rather than per-triangle; the surface cache needs
+// the triangle's, which goes in the low bits of the same two channels (see
+// depth_normal_pack.glsl). The roughness lets the trace fade out on rough surfaces
 // (which have no coherent screen-space reflection) and fall back to the
 // image-based reflection.
 //
@@ -21,6 +22,7 @@
 #define FLUTTER_SCENE_NO_VIEW_INFO
 #include <material_varyings.glsl>
 #include <material_inputs.glsl>
+#include <depth_normal_pack.glsl>
 
 uniform DepthNormalInfo {
   // xyz: normalized world-space camera forward (eye into the scene).
@@ -34,7 +36,8 @@ uniform DepthNormalInfo {
   vec4 camera_up;
   // Offset in xy and scale in zw.
   vec4 roughness_uv_transform;
-  // Cosine in x, sine in y, and the UV channel in z.
+  // Cosine in x, sine in y, the UV channel in z, and 1 in w for an
+  // orthographic camera.
   vec4 roughness_uv_rotation;
   // Offset in xy and scale in zw for base_color_texture.
   vec4 base_color_uv_transform;
@@ -50,17 +53,6 @@ uniform sampler2D metallic_roughness_texture;
 // The material's sRGB base-color map, sampled only for metallic fragments so
 // textured conductors carry their tinted F0 into SSR.
 uniform sampler2D base_color_texture;
-
-// Octahedral-encode a unit vector into two components in [-1, 1]. The prepass
-// target is float, so the encoding is stored directly; SsrFragment decodes it.
-vec2 OctEncode(vec3 n) {
-  n /= (abs(n.x) + abs(n.y) + abs(n.z));
-  vec2 e = n.z >= 0.0
-      ? n.xy
-      : (1.0 - abs(n.yx)) *
-            vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
-  return e;
-}
 
 vec3 SRGBToLinear(vec3 color) {
   return mix(color / 12.92,
@@ -108,12 +100,9 @@ void main() {
   // projecting onto the forward axis gives planar view-space depth.
   float view_depth = -dot(v_viewvector, info.camera_forward.xyz);
 
-  // Rotate the interpolated world normal into view space (eye looking down
-  // +Z), the space the reflection trace works in.
+  highp vec3 flat_normal = FlatWorldNormal(info.camera_forward.xyz,
+                                           info.roughness_uv_rotation.w > 0.5);
   vec3 n = GetWorldNormal();
-  vec3 view_normal = normalize(vec3(dot(n, info.camera_right.xyz),
-                                    dot(n, info.camera_up.xyz),
-                                    dot(n, info.camera_forward.xyz)));
 
   vec2 roughness_uv = MaterialTextureUv(info.roughness_uv_transform,
                                         info.roughness_uv_rotation);
@@ -139,6 +128,8 @@ void main() {
   }
   float packed = PackSsrMaterial(roughness, metallic, base_color);
 
-  vec2 oct = OctEncode(view_normal);
+  highp vec2 oct =
+      PackDepthNormals(n, flat_normal, info.camera_right.xyz,
+                       info.camera_up.xyz, info.camera_forward.xyz);
   frag_color = vec4(view_depth, oct.x, oct.y, packed);
 }

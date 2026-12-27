@@ -133,11 +133,14 @@ export 'src/fog.dart' show Fog, FogMode;
 export 'src/global_illumination.dart'
     show
         GlobalIlluminationSettings,
+        GlobalIlluminationTechnique,
         IrradianceFeed,
         IrradianceFieldReceiver,
         IrradianceInjectionResolution,
         IrradianceProbeGrid,
         IrradianceVolumeMode;
+export 'src/surface_cache_settings.dart'
+    show SurfaceCacheDebugView, SurfaceCacheSettings;
 export 'src/render/irradiance_bake.dart'
     show IrradianceFieldBake, IrradianceFieldBakeStepper;
 export 'src/render/smaa_pass.dart' show SmaaSettings;

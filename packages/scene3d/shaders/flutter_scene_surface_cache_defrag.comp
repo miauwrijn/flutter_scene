@@ -1,0 +1,45 @@
+// Moves the oldest patches to the head of the ring while it has holes. Only a
+// few move per frame, which spreads the cost and still leaves the ring dense
+// over time.
+
+layout(local_size_x = 64) in;
+
+layout(std430) buffer;
+
+#define PATCH_LOOKUP
+#define PATCH_LOOKUP_WRITE
+#define PATCH_RING
+#define PATCH_RING_WRITE
+#define PATCH_GEOMETRY
+#define PATCH_GEOMETRY_WRITE
+#define PATCH_LIGHT
+#define PATCH_LIGHT_WRITE
+#define PATCH_ESTIMATES
+#define PATCH_ESTIMATES_WRITE
+#include <surface_cache.glsl>
+
+void main() {
+  uint index = gl_GlobalInvocationID.x;
+  if (index >= patch_ring.moving) return;
+  int from = PatchSlot(index);
+  uint virtual_id = PatchWord(from, kPatchVirtual);
+  if (virtual_id == 0u) return;
+  uint target = atomicAdd(patch_ring.head, 1u);
+  if (target - patch_ring.tail >= uint(PatchCapacity())) return;
+  atomicMax(patch_ring.used, target + 1u);
+  int to = int(target & uint(PatchCapacity() - 1));
+  for (int i = 0; i < kPatchWords; i++) {
+    patch_ring.data[to * kPatchWords + i] = PatchWord(from, i);
+  }
+  for (int i = 0; i < 2; i++) {
+    patch_geometry.data[to * 2 + i] = patch_geometry.data[from * 2 + i];
+  }
+  for (int i = 0; i < 3; i++) {
+    patch_light.data[to * 3 + i] = patch_light.data[from * 3 + i];
+  }
+  for (int i = 0; i < 5; i++) {
+    patch_estimates.data[to * 5 + i] = patch_estimates.data[from * 5 + i];
+  }
+  patch_lookup.data[virtual_id - 1u] = uint(to) + 1u;
+  patch_ring.data[from * kPatchWords + kPatchVirtual] = 0u;
+}

@@ -1,0 +1,69 @@
+// Requests the patches the camera sees, from one random prepass pixel in each
+// 4x4 block per frame.
+
+layout(local_size_x = 64) in;
+
+layout(std430) buffer;
+
+#define PATCH_LOOKUP
+#define PATCH_LOOKUP_WRITE
+#define PATCH_RING
+#define PATCH_RING_WRITE
+#define PATCH_GEOMETRY
+#define PATCH_GEOMETRY_WRITE
+#include <surface_cache.glsl>
+#include <surface_cache_request.glsl>
+#include <view_projection.glsl>
+
+uniform highp sampler2D linear_depth;
+
+#include <surface_cache_screen.glsl>
+
+const int kBlock = 4;
+
+// A random permutation of [0, count): the position [index] moves to. Each step
+// is a bijection on the enclosing power of two, and the walk repeats until the
+// result is in range (after A. Kensler, "Correlated Multi-Jittered Sampling",
+// 2013).
+uint Shuffle(uint index, uint count, uint seed) {
+  uint mask = count - 1u;
+  mask |= mask >> 1u;
+  mask |= mask >> 2u;
+  mask |= mask >> 4u;
+  mask |= mask >> 8u;
+  mask |= mask >> 16u;
+  uint odd = (seed >> 7u) | 1u;
+  for (int i = 0; i < 64; i++) {
+    index = (index + seed) & mask;
+    index = (index * 0x2c1b3c6du) & mask;
+    index ^= index >> 7u;
+    index = (index * odd) & mask;
+    index ^= index >> 5u;
+    index = (index * 0x297a2d39u) & mask;
+    index ^= index >> 9u;
+    if (index < count) break;
+  }
+  return min(index, count - 1u);
+}
+
+void main() {
+  ivec2 size = ivec2(cache_info.depth.xy);
+  ivec2 blocks = (size + kBlock - 1) / kBlock;
+  uint total = uint(blocks.x * blocks.y);
+  uint index = gl_GlobalInvocationID.x;
+  if (index >= total) return;
+  // The first pixel to reach a patch sets its ray origin, and a GPU schedules
+  // thread groups in much the same order every frame. Shuffling the pixels
+  // spreads the origins over the whole patch.
+  uint frame_seed = HashWord(CacheFrame() * 747796405u + 1u);
+  int block = int(Shuffle(index, total, frame_seed));
+  uint seed = HashWord(uint(block) ^ frame_seed);
+  ivec2 pixel = min(ivec2(block % blocks.x, block / blocks.x) * kBlock +
+                        ivec2(int(seed & 3u), int((seed >> 2u) & 3u)),
+                    size - 1);
+  vec4 texel = texelFetch(linear_depth, pixel, 0);
+  if (IsBackground(texel.r)) return;
+  vec3 position = ViewToWorld(ViewPositionOf(pixel, texel.r));
+  vec3 normal = normalize(ViewToWorldDirection(PrepassFlatNormal(texel)));
+  RequestPatch(position, normal, 0u);
+}

@@ -1,0 +1,89 @@
+// One edge-avoiding a-trous pass over the lookup: 3x3 taps whose spacing
+// doubles each pass, weighted by plane distance and normal (Dammertz et al.
+// 2010).
+
+layout(local_size_x = 64) in;
+
+layout(std430) buffer;
+
+#include <surface_cache.glsl>
+#include <view_projection.glsl>
+
+#include <surface_cache_screen.glsl>
+
+layout(binding = 6) readonly buffer ScreenInput {
+  uvec4 data[];
+}
+screen_input;
+
+layout(binding = 7) writeonly buffer ScreenOutput {
+  uvec4 data[];
+}
+screen_output;
+
+uniform DenoiseInfo {
+  // x: reduced pixels between taps.
+  vec4 pass;
+}
+denoise_info;
+
+void main() {
+  ivec2 size = ivec2(cache_info.screen.xy);
+  int index = int(gl_GlobalInvocationID.x);
+  if (index >= size.x * size.y) return;
+  uvec4 low = screen_input.data[index * 2];
+  uvec4 high = screen_input.data[index * 2 + 1];
+  ScreenLight light = UnpackScreenLight(low, high);
+  float depth = abs(light.depth);
+  if (IsBackground(depth)) {
+    screen_output.data[index * 2] = low;
+    screen_output.data[index * 2 + 1] = high;
+    return;
+  }
+  ivec2 pixel = ivec2(index % size.x, index / size.x);
+  vec3 normal = light.normal;
+  vec3 position = ViewPositionOf(LightSource(pixel, light), depth);
+  int stride = int(denoise_info.pass.x);
+  float tolerance =
+      0.01 +
+      0.004 * ViewProjectionDepthFactor(depth,
+                                        cache_info.projection_offset.xyz);
+  // A pixel without cached light is filled from its neighbors.
+  float weight_sum = light.depth > 0.0 ? 4.0 : 0.0;
+  vec4 red = light.red * weight_sum;
+  vec4 green = light.green * weight_sum;
+  vec4 blue = light.blue * weight_sum;
+  for (int i = 0; i < 9; i++) {
+    ivec2 offset = ivec2(i % 3 - 1, i / 3 - 1);
+    ivec2 at = pixel + offset * stride;
+    if (i == 4 || any(lessThan(at, ivec2(0))) ||
+        any(greaterThanEqual(at, size))) {
+      continue;
+    }
+    int from = (at.y * size.x + at.x) * 2;
+    ScreenLight tap = UnpackScreenLight(screen_input.data[from],
+                                        screen_input.data[from + 1]);
+    if (IsBackground(tap.depth)) continue;
+    float off_plane =
+        abs(dot(ViewPositionOf(LightSource(at, tap), tap.depth) - position,
+                normal)) /
+        tolerance;
+    float facing = dot(tap.normal, normal);
+    if (off_plane > 1.0 || facing < 0.8) continue;
+    float weight = (offset.x == 0 ? 2.0 : 1.0) * (offset.y == 0 ? 2.0 : 1.0) *
+                   (1.0 - off_plane) * smoothstep(0.8, 0.95, facing);
+    red += tap.red * weight;
+    green += tap.green * weight;
+    blue += tap.blue * weight;
+    weight_sum += weight;
+  }
+  if (weight_sum > 0.0) {
+    light.red = red / weight_sum;
+    light.green = green / weight_sum;
+    light.blue = blue / weight_sum;
+    light.depth = depth;
+  }
+  PackScreenLight(light, low, high);
+  screen_output.data[index * 2] = low;
+  screen_output.data[index * 2 + 1] = high;
+}

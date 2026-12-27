@@ -110,6 +110,9 @@ import 'render/post_effect_pass.dart';
 import 'render/irradiance_field.dart';
 import 'render/irradiance_pass.dart';
 import 'render/irradiance_trace.dart';
+import 'render/surface_cache.dart';
+import 'render/surface_cache_binding.dart';
+import 'surface_cache_settings.dart';
 import 'render/render_graph.dart';
 import 'render/render_graph_capture.dart';
 import 'render/render_stats.dart';
@@ -410,7 +413,7 @@ base class Scene implements SceneGraph {
     for (final store in _liveCustomHistoryStores) {
       store.dispose();
     }
-    _irradianceField.invalidate();
+    _invalidateIndirectLight();
     _autoExposureState = null;
     _directionalShadowCache?.dispose();
     _directionalShadowCache = null;
@@ -588,7 +591,7 @@ base class Scene implements SceneGraph {
               AntiAliasingMode.smaa,
         );
     final smaa = wantsSmaa ? SmaaPass.request() : null;
-    final compute = _wantsTracedIrradiance
+    final compute = _wantsTracedIrradiance || _wantsSurfaceCache
         ? EngineComputeShaders.whenLoaded()
         : null;
     await Future.wait([
@@ -602,8 +605,18 @@ base class Scene implements SceneGraph {
     ]);
   }
 
+  // Without the compute the surface cache needs, the scene uses the
+  // irradiance field as configured.
+  bool get _wantsSurfaceCache =>
+      globalIllumination.enabled &&
+      globalIllumination.technique ==
+          GlobalIlluminationTechnique.surfaceCache &&
+      GlobalIlluminationTechnique.surfaceCache.isSupported &&
+      !_surfaceCacheScene.failed;
+
   bool get _wantsTracedIrradiance =>
       globalIllumination.enabled &&
+      !_wantsSurfaceCache &&
       globalIllumination.feed == IrradianceFeed.rayTraced;
 
   static bool _warnedTracingUnsupported = false;
@@ -1219,6 +1232,7 @@ base class Scene implements SceneGraph {
     _disposeCustomHistoryStores();
     _disposeSvgfStates();
     _irradianceField.dispose();
+    _disposeSurfaceCaches();
     _punctualLightBuffer.releaseTextures();
     _autoExposureState = null;
     _directionalShadowCache?.dispose();
@@ -1255,6 +1269,7 @@ base class Scene implements SceneGraph {
     if (_liveCustomHistoryStores.any((s) => s.isNotEmpty)) 'customHistory',
     if (_liveSvgfStates.any((s) => s.isAllocated)) 'svgf',
     if (_irradianceField.layout != null) 'irradiance',
+    if (_liveSurfaceCaches.any((s) => s.isAllocated)) 'surfaceCache',
     if (_autoExposureState != null) 'autoExposure',
     if (_directionalShadowCache != null) 'shadowCache',
     if (_spotShadowCache?.hasTextures == true) 'spotShadowCache',
@@ -2384,9 +2399,10 @@ base class Scene implements SceneGraph {
       ScreenSpaceReflectionsSettings();
 
   /// World-space global illumination settings. Off by default; set
-  /// [GlobalIlluminationSettings.enabled] to turn the irradiance field on.
-  /// Works with perspective and orthographic cameras, and forces the depth
-  /// prepass with normals on.
+  /// [GlobalIlluminationSettings.enabled] to turn it on, and
+  /// [GlobalIlluminationSettings.technique] to choose between the irradiance
+  /// field and the surface cache. Works with perspective and orthographic
+  /// cameras, and forces the depth prepass with normals on.
   final GlobalIlluminationSettings globalIllumination =
       GlobalIlluminationSettings();
 
@@ -2411,10 +2427,57 @@ base class Scene implements SceneGraph {
     );
   }
 
-  /// Discards the accumulated irradiance field so it refills from scratch,
-  /// for a hard camera cut or a wholesale lighting change that should not
-  /// converge in over the hysteresis tail.
-  void invalidateGlobalIllumination() => _irradianceField.invalidate();
+  /// Discards the accumulated irradiance field and surface caches so they
+  /// refill from scratch, for a hard camera cut or a wholesale lighting change
+  /// that should not converge in over the hysteresis tail.
+  void invalidateGlobalIllumination() => _invalidateIndirectLight();
+
+  void _invalidateIndirectLight() {
+    _irradianceField.invalidate();
+    for (final state in _liveSurfaceCaches) {
+      state.invalidate();
+    }
+  }
+
+  // The surface cache's traced scene, and one cache per view.
+  SurfaceCacheScene _surfaceCacheScene = SurfaceCacheScene();
+  int _surfaceCacheFrame = 0;
+  final Map<int, SurfaceCacheState> _screenSurfaceCaches = {};
+  Expando<SurfaceCacheState> _offscreenSurfaceCaches = Expando('surface_cache');
+  final List<SurfaceCacheState> _liveSurfaceCaches = [];
+
+  SurfaceCacheState _surfaceCacheFor(RenderView view, int viewIndex) {
+    SurfaceCacheState create() {
+      final state = SurfaceCacheState();
+      _liveSurfaceCaches.add(state);
+      return state;
+    }
+
+    // Warm-up frames draw the scene's own views, whose caches they may fill.
+    if (viewIndex >= 0) {
+      return _screenSurfaceCaches.putIfAbsent(viewIndex, create);
+    }
+    final Object key = view.target ?? view.camera;
+    return _offscreenSurfaceCaches[key] ??= create();
+  }
+
+  // Frees the caches and the traced scene, so a scene that stops using them
+  // pays nothing.
+  void _disposeSurfaceCaches() {
+    if (_surfaceCacheFrame == 0) return;
+    _surfaceCacheFrame = 0;
+    for (final state in _liveSurfaceCaches) {
+      state.dispose();
+    }
+    _liveSurfaceCaches.clear();
+    _screenSurfaceCaches.clear();
+    _offscreenSurfaceCaches = Expando('surface_cache');
+    if (!_surfaceCacheScene.failed) _surfaceCacheScene = SurfaceCacheScene();
+  }
+
+  /// What the surface caches trace, for tests.
+  @visibleForTesting
+  SurfaceCacheScene get debugSurfaceCacheScene => _surfaceCacheScene;
 
   /// Where this scene's automatic settings sit on the quality ladder, and
   /// whether the renderer may lower them itself when frames overrun a
@@ -3487,8 +3550,13 @@ base class Scene implements SceneGraph {
     // feed needs the posed vertices.
     ComputeSkinning.instance.dispatch(
       renderScene,
-      needed: _wantsTracedIrradiance,
+      needed: _wantsTracedIrradiance || _wantsSurfaceCache,
     );
+    if (_wantsSurfaceCache) {
+      _surfaceCacheFrame++;
+    } else {
+      _disposeSurfaceCaches();
+    }
 
     // A paced frame renders nothing, so the adaptive controller measures the
     // period between rendered frames rather than the vsync it ticks at.
@@ -5719,9 +5787,6 @@ base class Scene implements SceneGraph {
     // Flutter GPU does not expose whether a stored depth/stencil attachment is
     // shader-readable, so its readability cannot be assumed.
     // TODO(flutter-gpu): Reuse stored depth once that capability is exposed.
-    final wantIndirectLight =
-        !captureLinearColor &&
-        ambientOcclusionCarriesIndirectLight(ambientOcclusion);
     final fieldEnabled =
         !captureLinearColor && projectionValid && globalIllumination.enabled;
     final tracedIrradiance =
@@ -5737,7 +5802,30 @@ base class Scene implements SceneGraph {
         _warnTracingUnsupported();
       }
     }
-    final wantIrradianceField = fieldEnabled && !tracingBlocked;
+    // The cache stays off until its shaders and the first meshes' trees are
+    // ready.
+    final wantSurfaceCache =
+        fieldEnabled &&
+        _wantsSurfaceCache &&
+        _surfaceCacheScene.isAvailable &&
+        _surfaceCacheScene.prepare(
+          frame: _surfaceCacheFrame,
+          renderScene: renderScene,
+          settings: globalIllumination,
+          environment: environmentMap,
+          environmentTransform: environmentTransform,
+          environmentIntensity: environmentIntensity,
+        );
+    if (fieldEnabled && _wantsSurfaceCache && !wantSurfaceCache) {
+      _repaintWhenLoaded(EngineComputeShaders.pendingLoad);
+    }
+    // The surface cache already includes this bounce.
+    final wantIndirectLight =
+        !captureLinearColor &&
+        !wantSurfaceCache &&
+        ambientOcclusionCarriesIndirectLight(ambientOcclusion);
+    final wantIrradianceField =
+        fieldEnabled && !_wantsSurfaceCache && !tracingBlocked;
     // The screen-space feed gathers from the depth prepass' normals and from
     // the previous frame's lit color, so it forces both on. The traced feed
     // reads neither.
@@ -5758,6 +5846,7 @@ base class Scene implements SceneGraph {
         wantCustomNormals ||
         wantSsr ||
         wantScreenSpaceIrradiance ||
+        wantSurfaceCache ||
         enableTaa ||
         ambientOcclusion.enabled ||
         wantContactShadows ||
@@ -5798,6 +5887,7 @@ base class Scene implements SceneGraph {
       svgfCurrentToPrev = prevVp * viewToWorld;
     }
     IrradianceFieldBinding? irradianceBinding;
+    SurfaceCacheBinding? surfaceCacheBinding;
     if (projectionValid) {
       // The occlusion chain also carries the sun contact-shadow term, so it
       // runs (with occlusion sampling zeroed) when only contact shadows ask
@@ -5832,6 +5922,7 @@ base class Scene implements SceneGraph {
                 !wantSsr &&
                 !wantCustomNormals &&
                 !wantScreenSpaceIrradiance &&
+                !wantSurfaceCache &&
                 !bindSceneDepth)
             ? ambientOcclusionTargetSize(pixelSize, ambientOcclusion)
             : pixelSize;
@@ -5850,7 +5941,8 @@ base class Scene implements SceneGraph {
                 wantSsr ||
                 wantIndirectLight ||
                 wantCustomNormals ||
-                wantScreenSpaceIrradiance,
+                wantScreenSpaceIrradiance ||
+                wantSurfaceCache,
             writeVelocity: wantVelocity,
             // The translucent depth patch depth-tests against this
             // attachment. Storing it (a non-transient attachment plus store
@@ -5936,6 +6028,7 @@ base class Scene implements SceneGraph {
             dimensions: pixelSize,
             settings: ambientOcclusion,
             projection: projection,
+            indirectLight: wantIndirectLight,
             contactDirectionView: contactDirectionView,
             contactDistance: wantContactShadows
                 ? light.contactShadowDistance
@@ -5950,6 +6043,7 @@ base class Scene implements SceneGraph {
           SsaoBlurPass(
             dimensions: pixelSize,
             settings: ambientOcclusion,
+            indirectLight: wantIndirectLight,
             orthographic: projection.orthographic,
             svgfState: aoSvgfState,
             currentToPreviousViewProjection: svgfCurrentToPrev,
@@ -5970,6 +6064,26 @@ base class Scene implements SceneGraph {
           projection: projection,
           environmentMap: environmentMap,
           traced: tracedIrradiance,
+        );
+      }
+      if (wantSurfaceCache) {
+        final cache = _surfaceCacheFor(view, viewIndex);
+        surfaceCacheBinding = cache.update(globalIllumination, pixelSize);
+        graph.addPass(
+          SurfaceCachePass(
+            scene: _surfaceCacheScene,
+            state: cache,
+            settings: globalIllumination,
+            renderScene: renderScene,
+            projection: projection,
+            cameraPosition: camera.position,
+            cameraRight: cameraRight,
+            cameraUp: cameraUp,
+            cameraForward: cameraForward,
+            environment: environmentMap,
+            environmentTransform: environmentTransform,
+            environmentIntensity: environmentIntensity,
+          ),
         );
       }
     }
@@ -6010,6 +6124,7 @@ base class Scene implements SceneGraph {
         ssaoContactShadows: wantContactShadows && projectionValid,
         ssaoIndirectLight: wantIndirectLight && projectionValid,
         irradianceField: irradianceBinding,
+        surfaceCache: surfaceCacheBinding,
         layerMask: view.layerMask,
         fog: fog,
         captureOpaqueColor: captureOpaqueColor,
@@ -6035,6 +6150,16 @@ base class Scene implements SceneGraph {
         holdShadowVariant: sunShadow == DirectionalShadowState.paused,
       ),
     );
+    if (surfaceCacheBinding != null &&
+        globalIllumination.surfaceCache.debugView !=
+            SurfaceCacheDebugView.off) {
+      graph.addPass(
+        SurfaceCacheDebugPass(
+          scene: _surfaceCacheScene,
+          binding: surfaceCacheBinding,
+        ),
+      );
+    }
     if (wantSceneColorHistory) {
       graph.addPass(
         SceneColorHistoryPass(

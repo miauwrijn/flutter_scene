@@ -292,7 +292,7 @@ final _catalog = <_StressTest>[
       ..temporalAntiAliasing.skinnedMotion = true
       ..exposure = 1.0
       ..toneMapping = ToneMappingMode.pbrNeutral
-      ..environmentIntensity = 0.0
+      ..environmentIntensity = 1.0
       ..autoExposure.enabled = true
       ..autoExposure.strength = 0.55
       ..autoExposure.compensation = 0.0
@@ -1733,6 +1733,7 @@ class _StressSceneState extends State<_StressScene> {
               child: LightingPanel(
                 scene: _scene,
                 selector: _environmentSelector,
+                settings: () => exampleSettings,
                 initialSkyBlur: 0.40,
                 initialEnvironmentId: 'helipad',
               ),

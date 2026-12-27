@@ -46,7 +46,7 @@ class ExampleSettings {
   final ScreenSpaceReflectionsSettings screenSpaceReflections =
       ScreenSpaceReflectionsSettings();
 
-  /// Global illumination (DDGI irradiance field) shared across the examples.
+  /// Global illumination, by either technique, shared across the examples.
   final GlobalIlluminationSettings globalIllumination =
       GlobalIlluminationSettings();
 
@@ -191,7 +191,8 @@ class ExampleSettings {
   filmGrain: enabled ${filmGrain.enabled}, intensity ${filmGrain.intensity}
   fog: enabled ${fog.enabled}, mode ${fog.mode}, color ${fog.color.x}, ${fog.color.y}, ${fog.color.z}, skyColorInfluence ${fog.skyColorInfluence}, density ${fog.density}, start ${fog.start}, end ${fog.end}, maxOpacity ${fog.maxOpacity}, cutoffDistance ${fog.cutoffDistance}, height ${fog.height}, heightFalloff ${fog.heightFalloff}, sunInScatter ${fog.sunInScatter}, sunInScatterExponent ${fog.sunInScatterExponent}
   screenSpaceReflections: enabled ${screenSpaceReflections.enabled}, intensity ${screenSpaceReflections.intensity}, maxDistance ${screenSpaceReflections.maxDistance}, thickness ${screenSpaceReflections.thickness}, stride ${screenSpaceReflections.stride}, maxSteps ${screenSpaceReflections.maxSteps}, blur ${screenSpaceReflections.blur}, distanceFadeStart ${screenSpaceReflections.distanceFadeStart}, resolutionScale ${screenSpaceReflections.resolutionScale}, debugView ${screenSpaceReflections.debugView}
-  globalIllumination: enabled ${globalIllumination.enabled}, volumeMode ${globalIllumination.volumeMode}, resolution ${globalIllumination.resolution.x}, ${globalIllumination.resolution.y}, ${globalIllumination.resolution.z}, extents ${globalIllumination.extents.x}, ${globalIllumination.extents.y}, ${globalIllumination.extents.z}, intensity ${globalIllumination.intensity}, hysteresis ${globalIllumination.hysteresis}, shadowBias ${globalIllumination.shadowBias}, visibility ${globalIllumination.visibility}, visibilityBias ${globalIllumination.visibilityBias}, probeUpdateBudget ${globalIllumination.probeUpdateBudget}, injectionResolution ${globalIllumination.injectionResolution}, fireflyClamp ${globalIllumination.fireflyClamp}, emissiveBoost ${globalIllumination.emissiveGiBoost}, updateWhenIdleOnly ${globalIllumination.updateWhenIdleOnly}, bakeOnly ${globalIllumination.bakeOnly}
+  globalIllumination: enabled ${globalIllumination.enabled}, technique ${globalIllumination.technique}, volumeMode ${globalIllumination.volumeMode}, resolution ${globalIllumination.resolution.x}, ${globalIllumination.resolution.y}, ${globalIllumination.resolution.z}, extents ${globalIllumination.extents.x}, ${globalIllumination.extents.y}, ${globalIllumination.extents.z}, intensity ${globalIllumination.intensity}, hysteresis ${globalIllumination.hysteresis}, shadowBias ${globalIllumination.shadowBias}, visibility ${globalIllumination.visibility}, visibilityBias ${globalIllumination.visibilityBias}, probeUpdateBudget ${globalIllumination.probeUpdateBudget}, injectionResolution ${globalIllumination.injectionResolution}, fireflyClamp ${globalIllumination.fireflyClamp}, emissiveBoost ${globalIllumination.emissiveGiBoost}, updateWhenIdleOnly ${globalIllumination.updateWhenIdleOnly}, bakeOnly ${globalIllumination.bakeOnly}
+  surfaceCache: size ${globalIllumination.surfaceCache.size}, resolution ${globalIllumination.surfaceCache.resolution}, cascadeCount ${globalIllumination.surfaceCache.cascadeCount}, raysPerPatch ${globalIllumination.surfaceCache.raysPerPatch}, warmUpRayMultiplier ${globalIllumination.surfaceCache.warmUpRayMultiplier}, maxRaysPerFrame ${globalIllumination.surfaceCache.maxRaysPerFrame}, maxPatches ${globalIllumination.surfaceCache.maxPatches}, multiBounce ${globalIllumination.surfaceCache.multiBounce}, bouncePatchAllocation ${globalIllumination.surfaceCache.bouncePatchAllocation}, temporalSmoothing ${globalIllumination.surfaceCache.temporalSmoothing}, spatialSampleCount ${globalIllumination.surfaceCache.spatialSampleCount}, spatialRadius ${globalIllumination.surfaceCache.spatialRadius}, temporalPostFiltering ${globalIllumination.surfaceCache.temporalPostFiltering}, lookupSampleCount ${globalIllumination.surfaceCache.lookupSampleCount}, denoisePassCount ${globalIllumination.surfaceCache.denoisePassCount}, resolutionScale ${globalIllumination.surfaceCache.resolutionScale}, debugView ${globalIllumination.surfaceCache.debugView}
   temporalAntiAliasing: minimumCurrentWeight ${temporalAntiAliasing.minimumCurrentWeight}, varianceGamma ${temporalAntiAliasing.varianceGamma}, sharpness ${temporalAntiAliasing.sharpness}, jitterSequenceLength ${temporalAntiAliasing.jitterSequenceLength}, jitterScale ${temporalAntiAliasing.jitterScale}, objectMotion ${temporalAntiAliasing.objectMotion}, skinnedMotion ${temporalAntiAliasing.skinnedMotion}
   exposure: $exposure
   toneMapping: $toneMapping
@@ -285,6 +286,26 @@ class ExampleSettings {
     gi.emissiveGiBoost = globalIllumination.emissiveGiBoost;
     gi.updateWhenIdleOnly = globalIllumination.updateWhenIdleOnly;
     gi.bakeOnly = globalIllumination.bakeOnly;
+    gi.technique = globalIllumination.technique;
+    final cache = globalIllumination.surfaceCache;
+    gi.surfaceCache
+      ..size = cache.size
+      ..resolution = cache.resolution
+      ..cascadeCount = cache.cascadeCount
+      ..raysPerPatch = cache.raysPerPatch
+      ..warmUpRayMultiplier = cache.warmUpRayMultiplier
+      ..maxRaysPerFrame = cache.maxRaysPerFrame
+      ..maxPatches = cache.maxPatches
+      ..multiBounce = cache.multiBounce
+      ..bouncePatchAllocation = cache.bouncePatchAllocation
+      ..temporalSmoothing = cache.temporalSmoothing
+      ..spatialSampleCount = cache.spatialSampleCount
+      ..spatialRadius = cache.spatialRadius
+      ..temporalPostFiltering = cache.temporalPostFiltering
+      ..lookupSampleCount = cache.lookupSampleCount
+      ..denoisePassCount = cache.denoisePassCount
+      ..resolutionScale = cache.resolutionScale
+      ..debugView = cache.debugView;
 
     final taa = scene.temporalAntiAliasing;
     taa.minimumCurrentWeight = temporalAntiAliasing.minimumCurrentWeight;

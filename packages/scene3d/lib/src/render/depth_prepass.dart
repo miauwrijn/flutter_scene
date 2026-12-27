@@ -131,9 +131,10 @@ class DepthPrepass extends RenderGraphPass {
   final Set<Node>? _excludeNodes;
   final List<Plane> _cullingPlanes;
 
-  // When set, the prepass also writes the interpolated view-space normal
-  // into the linear-depth target's green/blue/alpha channels (the depth uses
-  // only red), for screen-space reflections. This forces the full vertex
+  // When set, the prepass also writes the view-space normal, interpolated and
+  // of the triangle itself, into the linear-depth target's green/blue
+  // channels and the reflection material into alpha (the depth uses only red),
+  // for screen-space reflections and the surface cache. This forces the full vertex
   // shader (the depth-only position path carries no normal), so it is left
   // off when only ambient occlusion needs the prepass.
   final bool _writeNormals;
@@ -830,7 +831,8 @@ class _DepthPrepassEncoder {
         ..[6] = cameraRight.z
         ..[8] = cameraUp.x
         ..[9] = cameraUp.y
-        ..[10] = cameraUp.z;
+        ..[10] = cameraUp.z
+        ..[19] = _orthographic ? 1.0 : 0.0;
     } else {
       _depthInfo = Float32List(4)
         ..[0] = _cameraForward.x

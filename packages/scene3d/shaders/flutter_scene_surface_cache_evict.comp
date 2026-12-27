@@ -1,0 +1,38 @@
+// Evicts patches that left their cascade and those that have not been requested
+// for a while, sooner when the ring is nearly full. One invocation per patch.
+
+layout(local_size_x = 64) in;
+
+layout(std430) buffer;
+
+#define PATCH_LOOKUP
+#define PATCH_LOOKUP_WRITE
+#define PATCH_RING
+#define PATCH_RING_WRITE
+#include <surface_cache.glsl>
+
+void main() {
+  uint index = gl_GlobalInvocationID.x;
+  if (index >= PatchCount()) return;
+  int slot = PatchSlot(index);
+  uint virtual_id = PatchWord(slot, kPatchVirtual);
+  if (virtual_id == 0u) return;
+  int cascade = VirtualCascade(virtual_id - 1u);
+  float used = float(patch_ring.live_before) / cache_info.grid.w;
+  float limit = cache_info.lifetime.x;
+  if (used > 0.9) {
+    limit = min(limit, 8.0);
+  } else if (used > 0.75) {
+    limit = min(limit, 60.0);
+  }
+  float idle_frames = float(CacheFrame() - PatchWord(slot, kPatchRequested));
+  if (idle_frames > limit ||
+      !CellInCascade(UnpackCell(PatchWord(slot, kPatchCell), cascade),
+                     cascade)) {
+    patch_lookup.data[virtual_id - 1u] = 0u;
+    patch_ring.data[slot * kPatchWords + kPatchVirtual] = 0u;
+    return;
+  }
+  atomicMin(patch_ring.oldest, index);
+  atomicAdd(patch_ring.live, 1u);
+}

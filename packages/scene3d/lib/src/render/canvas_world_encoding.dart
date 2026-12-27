@@ -487,7 +487,10 @@ void canvasWorldDepthPlane(
     ex = ox;
     ey = oy;
   }
-  draw.depthNormal.setValues(ex, ey, 1.0);
+  // In the steps depth_normal_pack.glsl keeps the smooth normal in, so what is
+  // left over does not read as a flat one.
+  double step(double v) => (v * 32767).roundToDouble() / 32768;
+  draw.depthNormal.setValues(step(ex), step(ey), 1.0);
 }
 
 /// The nearest planar depth along [forward] from [eye] of [renderScene]'s

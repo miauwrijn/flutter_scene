@@ -1,0 +1,147 @@
+// Reads the cache for each pixel of the reduced screen: the average of a few
+// random points on the surface within one patch size. This turns patch borders
+// into noise that the denoise pass removes. No screen history is used.
+
+layout(local_size_x = 64) in;
+
+layout(std430) buffer;
+
+#define PATCH_LOOKUP
+#define PATCH_RING
+#define PATCH_GEOMETRY
+#define PATCH_LIGHT
+#include <surface_cache.glsl>
+#include <view_projection.glsl>
+
+uniform highp sampler2D linear_depth;
+
+#include <surface_cache_screen.glsl>
+
+layout(binding = 7) writeonly buffer ScreenOutput {
+  uvec4 data[];
+}
+screen_output;
+
+// Picks the prepass pixel a reduced pixel reads the cache for. In a block with
+// a depth edge, reduced pixels alternate between the nearest and the farthest
+// surface in a checkerboard, so thin objects are found in every frame and the
+// upsampling has light for both sides.
+ivec2 ChooseSource(ivec2 pixel) {
+  ivec2 origin = BlockOrigin(pixel);
+  ivec2 block = BlockSize(pixel);
+  ivec2 last = ivec2(cache_info.depth.xy) - 1;
+  ivec2 middle = block / 2;
+  ivec2 near_at = middle;
+  ivec2 far_at = middle;
+  float near = 1e30;
+  float far = 0.0;
+  for (int i = 0; i < block.x * block.y; i++) {
+    ivec2 offset = ivec2(i % block.x, i / block.x);
+    float depth = texelFetch(linear_depth, min(origin + offset, last), 0).r;
+    if (IsBackground(depth)) continue;
+    if (depth < near) {
+      near = depth;
+      near_at = offset;
+    }
+    if (depth > far) {
+      far = depth;
+      far_at = offset;
+    }
+  }
+  float center = texelFetch(linear_depth, min(origin + middle, last), 0).r;
+  if (!IsBackground(center) && far < near * 1.03) return middle;
+  return ((pixel.x + pixel.y) & 1) == 0 ? near_at : far_at;
+}
+
+void Store(int index, ScreenLight light) {
+  uvec4 low;
+  uvec4 high;
+  PackScreenLight(light, low, high);
+  screen_output.data[index * 2] = low;
+  screen_output.data[index * 2 + 1] = high;
+}
+
+void main() {
+  ivec2 size = ivec2(cache_info.screen.xy);
+  int index = int(gl_GlobalInvocationID.x);
+  if (index >= size.x * size.y) return;
+  ivec2 pixel = ivec2(index % size.x, index / size.x);
+  ScreenLight light;
+  light.red = vec4(0.0);
+  light.green = vec4(0.0);
+  light.blue = vec4(0.0);
+  light.offset = ChooseSource(pixel);
+  ivec2 source = LightSource(pixel, light);
+  vec4 texel = texelFetch(linear_depth, source, 0);
+  light.normal = PrepassNormal(texel);
+  light.depth = -texel.r;
+  if (IsBackground(texel.r)) {
+    Store(index, light);
+    return;
+  }
+  vec3 position = ViewToWorld(ViewPositionOf(source, texel.r));
+  // Patches are selected by the triangle normal. The lit shader evaluates their
+  // light for the shading normal.
+  vec3 normal = normalize(ViewToWorldDirection(PrepassFlatNormal(texel)));
+  vec3 tangent;
+  vec3 bitangent;
+  TangentBasis(normal, tangent, bitangent);
+
+  int cascade = CascadeOf(position, normal);
+  if (cascade < 0) {
+    Store(index, light);
+    return;
+  }
+  // Constant per pixel, so a static view gives a static image.
+  uint seed = HashWord(uint(index) * 747796405u + 7u);
+  int samples = int(cache_info.screen.z);
+  float turn = RandomUnit(seed);
+  float reach = PatchSize(cascade);
+  float weight_sum = 0.0;
+  ivec3 cell = PatchCell(position, normal, cascade);
+  int own = FindPatchIn(position, normal, cascade);
+  // Without samples, only the patch under the pixel is read.
+  for (int i = 0; i < max(samples, 1); i++) {
+    vec3 at = position;
+    if (samples > 0) {
+      vec2 offset = DiskPoint(i, samples, turn) * reach;
+      at += tangent * offset.x + bitangent * offset.y;
+    }
+    int from = CascadeOf(at, normal);
+    if (from < 0) continue;
+    int slot = FindPatchIn(at, normal, from);
+    if (slot < 0) continue;
+    float settled = patch_geometry.data[slot * 2 + 1].w;
+    if (own >= 0 && from == cascade) {
+      if (!IsNeighborOpen(own, PatchCell(at, normal, from) - cell)) continue;
+      settled = abs(settled);
+    }
+    // Neighbor visibility is only known within a cascade. In another one,
+    // patches the camera does not see (negative) are skipped, since they may
+    // lie behind a wall.
+    if (settled <= 0.0) continue;
+    // New patches weigh less than converged ones.
+    float weight = max(settled, 0.1);
+    light.red += patch_light.data[slot * 3] * weight;
+    light.green += patch_light.data[slot * 3 + 1] * weight;
+    light.blue += patch_light.data[slot * 3 + 2] * weight;
+    weight_sum += weight;
+  }
+  // No patch in range. A coarser cascade may have one from a bounce.
+  if (weight_sum == 0.0) {
+    int slot = FindLitPatch(position, normal);
+    if (slot >= 0) {
+      light.red = patch_light.data[slot * 3];
+      light.green = patch_light.data[slot * 3 + 1];
+      light.blue = patch_light.data[slot * 3 + 2];
+      weight_sum = 1.0;
+    }
+  }
+  if (weight_sum > 0.0) {
+    light.red /= weight_sum;
+    light.green /= weight_sum;
+    light.blue /= weight_sum;
+    light.depth = texel.r;
+  }
+  Store(index, light);
+}

@@ -13,6 +13,7 @@ import 'package:scene3d/src/generated_assets/lighting_features.dart';
 import 'package:scene3d/src/material/environment.dart';
 import 'package:scene3d/src/material/shader_features.dart';
 import 'package:scene3d/src/render/irradiance_field.dart';
+import 'package:scene3d/src/render/surface_cache_binding.dart';
 import 'package:scene3d/src/render/shadow_atlas_layout.dart';
 import 'package:scene3d/src/shader_variants/exact_variants.dart';
 import 'package:scene3d/src/shaders.dart' show compiledOutLightingFeatures;
@@ -1695,6 +1696,7 @@ class Lighting {
     Matrix3? environmentTransform,
     this.diffuseShTexture,
     this.irradianceField,
+    this.surfaceCache,
     this.directionalLight,
     this.directionalLightDirection,
     this.punctualParamsTexture,
@@ -1760,7 +1762,7 @@ class Lighting {
   @internal
   late final int lightingShaderFeatureBits = () {
     final bits = frameLightingShaderFeatureBits(
-      irradianceField: irradianceField != null,
+      irradianceField: irradianceField != null || surfaceCache != null,
       rectAreaLightCount: rectAreaLightCount,
       environmentBlending: environmentMapB != null && environmentBlend > 0.0,
       ambientOcclusion: ssaoMap != null || ssaoIndirectLight,
@@ -1787,7 +1789,8 @@ class Lighting {
   /// while collecting them (`collectSpotShadows`, `collectPointShadows`).
   @internal
   Set<LightingFeature> get usedLightingFeatures => {
-    if (irradianceField != null) LightingFeature.irradianceField,
+    if (irradianceField != null || surfaceCache != null)
+      LightingFeature.irradianceField,
     if (rectAreaLightCount > 0) LightingFeature.rectAreaLights,
     if (environmentMapB != null && environmentBlend > 0.0)
       LightingFeature.environmentBlending,
@@ -1827,6 +1830,11 @@ class Lighting {
   /// so it is bound in place of [diffuseShTexture] when present and the field
   /// costs no additional sampler.
   final IrradianceFieldBinding? irradianceField;
+
+  /// The surface cache in effect for this draw, or null when it is off. Bound
+  /// like [irradianceField], and never together with it.
+  @internal
+  final SurfaceCacheBinding? surfaceCache;
 
   /// The scene's directional light, or null when there isn't one.
   final DirectionalLight? directionalLight;

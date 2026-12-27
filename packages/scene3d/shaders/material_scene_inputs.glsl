@@ -171,7 +171,9 @@ uniform FragInfo {
   // per atlas row.
   highp vec4 gi_counts;
   // gi_atlas.x/y are the irradiance and depth regions' first atlas rows;
-  // gi_atlas.zw the reciprocal atlas dimensions.
+  // gi_atlas.zw the reciprocal atlas dimensions. gi_atlas.y is negative when
+  // the texture holds the surface cache instead, whose reduced resolution is
+  // then gi_counts.xy.
   highp vec4 gi_atlas;
   // gi_visibility.x is the Chebyshev strength (0 compiles the depth fetches
   // out), .y its world-space bias, .z the distance normalization the stored

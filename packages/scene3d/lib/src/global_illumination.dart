@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:scene3d/src/render/engine_compute_shaders.dart';
 import 'package:scene3d/src/render/render_quality.dart';
+import 'package:scene3d/src/surface_cache_settings.dart';
 import 'package:vector_math/vector_math.dart';
 import 'package:scene3d/src/shader_variants/scene_entry_points.dart';
 
@@ -28,8 +29,8 @@ import 'package:scene3d/src/shader_variants/scene_entry_points.dart';
 /// modeled as zero-thickness planes always leak. Build solids.
 /// {@category Lighting and environment}
 class GlobalIlluminationSettings {
-  /// Whether the irradiance field runs. Off by default; a fresh scene adds
-  /// no probe passes.
+  /// Whether the [technique] runs. Off by default; a fresh scene adds no
+  /// passes for it.
   ///
   /// Under the screen-space [feed], enabling it forces the depth prepass with
   /// normals on, the same way [AmbientOcclusionSettings.enabled] forces the
@@ -144,6 +145,45 @@ class GlobalIlluminationSettings {
   /// costing nothing per frame beyond the receiver. Ignored when the field
   /// has no bake.
   bool bakeOnly = false;
+
+  // TODO(surface-cache): carry this and [surfaceCache] through the scene
+  // document and the editor's environment settings.
+  /// How indirect light is found and kept. See [GlobalIlluminationTechnique].
+  GlobalIlluminationTechnique technique =
+      GlobalIlluminationTechnique.irradianceField;
+
+  /// Settings of [GlobalIlluminationTechnique.surfaceCache]. Of the settings
+  /// above, the cache uses [enabled], [intensity], [fireflyClamp], and
+  /// [emissiveGiBoost]. The others belong to the irradiance field.
+  final SurfaceCacheSettings surfaceCache = SurfaceCacheSettings();
+}
+
+/// How a scene's indirect light is found and kept.
+/// {@category Lighting and environment}
+enum GlobalIlluminationTechnique {
+  /// A grid of probes in a volume, filled by [IrradianceFeed]. Runs on every
+  /// backend and costs the least.
+  irradianceField,
+
+  /// Small patches on the surfaces themselves, lit by tracing rays against
+  /// the scene in compute passes. Light follows the surfaces rather than a
+  /// grid, so it keeps contact detail and needs no volume to place.
+  ///
+  /// Needs compute, which WebGL2, OpenGL ES, and Flutter before 3.53 lack;
+  /// check [isSupported]. Where it is unsupported the scene uses
+  /// [irradianceField] with its settings instead.
+  ///
+  /// Traces what [IrradianceFeed.rayTraced] traces, and forces the depth
+  /// prepass with normals on. Each view keeps a cache of its own. Reflection
+  /// probe and planar reflection captures are lit by the environment.
+  surfaceCache;
+
+  /// Whether this device can run the technique. Read it once the scene's
+  /// static resources have loaded.
+  bool get isSupported => switch (this) {
+    irradianceField => true,
+    surfaceCache => gpu.supportsCompute && !EngineComputeShaders.failed,
+  };
 }
 
 /// How a scene's irradiance field is fed.

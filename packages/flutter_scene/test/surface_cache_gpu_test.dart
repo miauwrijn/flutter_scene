@@ -1,0 +1,346 @@
+// The surface cache on a real GPU context: against a room whose answer is
+// known, in a lamp-lit room with colored walls, while still, and switched on
+// and off. Needs Flutter GPU with compute (run with --enable-impeller
+// --enable-flutter-gpu).
+@TestOn('vm')
+@Timeout(Duration(minutes: 3))
+library;
+
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:flutter_scene/scene.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:scene3d/src/render/gi_scene.dart' show giBuildOnIsolate;
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
+import 'package:vector_math/vector_math.dart' as vm;
+
+import 'support/gpu_available.dart';
+
+const _size = 256;
+
+PhysicallyBasedMaterial _matte(
+  double r,
+  double g,
+  double b, {
+  double glow = 0,
+}) => PhysicallyBasedMaterial()
+  ..baseColorFactor = vm.Vector4(r, g, b, 1)
+  ..metallicFactor = 0
+  ..roughnessFactor = 1
+  ..emissiveFactor = vm.Vector4(glow, glow, glow, 1);
+
+/// The mean of the green channel.
+double _mean(Uint8List pixels) {
+  var sum = 0;
+  for (var i = 1; i < pixels.length; i += 4) {
+    sum += pixels[i];
+  }
+  return sum / (pixels.length ~/ 4);
+}
+
+/// A closed 8 by 4 by 8 room of solid walls: left, right, and the rest.
+void _addRoom(Scene scene, Material left, Material right, Material rest) {
+  void wall(vm.Vector3 size, vm.Vector3 center, Material material) => scene.add(
+    Node(
+      mesh: Mesh(CuboidGeometry(size), material),
+      localTransform: vm.Matrix4.translation(center),
+    ),
+  );
+  wall(vm.Vector3(0.5, 5, 9), vm.Vector3(-4.25, 2, 0), left);
+  wall(vm.Vector3(0.5, 5, 9), vm.Vector3(4.25, 2, 0), right);
+  wall(vm.Vector3(8, 0.5, 9), vm.Vector3(0, -0.25, 0), rest);
+  wall(vm.Vector3(8, 0.5, 9), vm.Vector3(0, 4.25, 0), rest);
+  wall(vm.Vector3(8, 4, 0.5), vm.Vector3(0, 2, -4.25), rest);
+  wall(vm.Vector3(8, 4, 0.5), vm.Vector3(0, 2, 4.25), rest);
+}
+
+void main() {
+  if (!gpuAvailable() || !gpu.supportsCompute) {
+    test('surface cache', () {}, skip: 'needs Flutter GPU with compute');
+    return;
+  }
+
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Scene scene;
+  late PerspectiveCamera camera;
+  final dump = Platform.environment['SURFACE_CACHE_DUMP'];
+
+  setUp(() async {
+    giBuildOnIsolate = false;
+    camera = PerspectiveCamera(
+      position: vm.Vector3(0, 1.7, 3.5),
+      target: vm.Vector3(0, 1.5, -4),
+    );
+    await Scene.initializeStaticResources();
+    scene = Scene()
+      ..antiAliasingMode = AntiAliasingMode.none
+      ..toneMapping = ToneMappingMode.linear
+      ..globalIllumination.enabled = true
+      ..globalIllumination.technique = GlobalIlluminationTechnique.surfaceCache;
+    await Scene.preload(compute: true);
+  });
+  tearDown(() {
+    scene.dispose();
+    giBuildOnIsolate = true;
+  });
+
+  Future<Uint8List> draw() async {
+    final recorder = ui.PictureRecorder();
+    scene.render(
+      camera,
+      ui.Canvas(recorder),
+      viewport: const ui.Rect.fromLTWH(0, 0, _size * 1.0, _size * 1.0),
+    );
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(_size, _size);
+    final bytes = (await image.toByteData())!.buffer.asUint8List();
+    image.dispose();
+    picture.dispose();
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    return bytes;
+  }
+
+  Future<Uint8List> drawFrames(int count, [String? name]) async {
+    late Uint8List pixels;
+    for (var i = 0; i < count; i++) {
+      pixels = await draw();
+    }
+    if (dump != null && name != null) {
+      final buffer = await ui.ImmutableBuffer.fromUint8List(pixels);
+      final codec = await ui.ImageDescriptor.raw(
+        buffer,
+        width: _size,
+        height: _size,
+        pixelFormat: ui.PixelFormat.rgba8888,
+      ).instantiateCodec();
+      final image = (await codec.getNextFrame()).image;
+      final png = await image.toByteData(format: ui.ImageByteFormat.png);
+      File('$dump/$name.png').writeAsBytesSync(png!.buffer.asUint8List());
+    }
+    return pixels;
+  }
+
+  double linear(int value) {
+    final s = value / 255;
+    return s <= 0.04045
+        ? s / 12.92
+        : math.pow((s + 0.055) / 1.055, 2.4).toDouble();
+  }
+
+  // The mean linear color of a part of the image, in fractions of its size.
+  vm.Vector3 mean(
+    Uint8List pixels,
+    double x0,
+    double y0,
+    double x1,
+    double y1,
+  ) {
+    final sum = vm.Vector3.zero();
+    var count = 0;
+    for (var y = (y0 * _size).floor(); y < y1 * _size; y++) {
+      for (var x = (x0 * _size).floor(); x < x1 * _size; x++) {
+        final p = (y * _size + x) * 4;
+        sum.add(
+          vm.Vector3(
+            linear(pixels[p]),
+            linear(pixels[p + 1]),
+            linear(pixels[p + 2]),
+          ),
+        );
+        count++;
+      }
+    }
+    return sum / count.toDouble();
+  }
+
+  // The largest and the mean change of a channel between two frames.
+  (int, double) change(Uint8List a, Uint8List b) {
+    var most = 0;
+    var sum = 0;
+    for (var i = 0; i < a.length; i++) {
+      final d = (a[i] - b[i]).abs();
+      most = math.max(most, d);
+      sum += d;
+    }
+    return (most, sum / a.length);
+  }
+
+  test('gives a glowing closed room its exact light', () async {
+    // Every surface glows with 0.2 and reflects half, so the light arriving
+    // anywhere is 0.2 / (1 - 0.5), whatever the room's shape.
+    final glow = _matte(0.5, 0.5, 0.5, glow: 0.2);
+    _addRoom(scene, glow, glow, glow);
+    scene.globalIllumination.surfaceCache.debugView =
+        SurfaceCacheDebugView.irradiance;
+    final pixels = await drawFrames(240, 'furnace');
+    for (final (x, y) in const [(0.4, 0.4), (0.05, 0.4), (0.4, 0.85)]) {
+      final light = mean(pixels, x, y, x + 0.1, y + 0.1);
+      printOnFailure('$light');
+      expect(light.g, closeTo(0.4, 0.02));
+    }
+  });
+
+  test('reads the metalness of a surface from its texture', () async {
+    // The same room, white, with the half of it that is not metal coming from
+    // the texture. The factor stays at 1, as glTF leaves it.
+    final glow = _matte(1, 1, 1, glow: 0.2)
+      ..metallicFactor = 1
+      ..metallicRoughnessTexture = Texture2D.fromPixels(
+        Uint8List.fromList([
+          for (var i = 0; i < 16; i++) ...[0, 255, 128, 255],
+        ]),
+        4,
+        4,
+        content: TextureContent.data,
+      );
+    _addRoom(scene, glow, glow, glow);
+    scene.globalIllumination.surfaceCache.debugView =
+        SurfaceCacheDebugView.irradiance;
+    final pixels = await drawFrames(240);
+    final light = mean(pixels, 0.4, 0.4, 0.5, 0.5);
+    printOnFailure('$light');
+    expect(light.g, closeTo(0.4, 0.02));
+  });
+
+  test('carries the colors of the walls through a lamp-lit room', () async {
+    _addRoom(
+      scene,
+      _matte(0.8, 0.05, 0.05),
+      _matte(0.05, 0.8, 0.05),
+      _matte(0.8, 0.8, 0.8),
+    );
+    scene.add(
+      Node(localTransform: vm.Matrix4.translation(vm.Vector3(0, 3.4, 0)))
+        ..addComponent(PointLightComponent(PointLight(intensity: 12))),
+    );
+    final early = await drawFrames(30, 'room_early');
+    final settled = await drawFrames(250, 'room');
+    final left = mean(settled, 0.25, 0.45, 0.4, 0.6);
+    final right = mean(settled, 0.6, 0.45, 0.75, 0.6);
+    expect(left.r / left.g, greaterThan(right.r / right.g * 1.05));
+    // Half a second in, the room is most of the way there.
+    final (_, sinceEarly) = change(early, settled);
+    expect(sinceEarly, lessThan(16));
+    // A still camera sees a still image.
+    final (most, average) = change(settled, await draw());
+    expect(most, lessThanOrEqualTo(3));
+    expect(average, lessThan(0.2));
+    printOnFailure('left $left right $right early $sinceEarly');
+    printOnFailure('change $most $average');
+    for (final view in SurfaceCacheDebugView.values.skip(1)) {
+      scene.globalIllumination.surfaceCache.debugView = view;
+      await drawFrames(6, 'room_${view.name}');
+    }
+  });
+
+  test('keeps the light of a bright room out of the one next door', () async {
+    final white = _matte(0.8, 0.8, 0.8);
+    _addRoom(scene, white, white, white);
+    Node lamp(vm.Vector3 position, double intensity) =>
+        Node(localTransform: vm.Matrix4.translation(position))..addComponent(
+          PointLightComponent(
+            PointLight(intensity: intensity, castsShadow: true),
+          ),
+        );
+    // A wall thinner than a patch, over a floor both rooms share.
+    scene
+      ..add(
+        Node(
+          mesh: Mesh(CuboidGeometry(vm.Vector3(0.1, 4, 8)), white),
+          localTransform: vm.Matrix4.translation(vm.Vector3(0.06, 2, 0)),
+        ),
+      )
+      ..add(lamp(vm.Vector3(-1, 1, 0), 12));
+    scene.globalIllumination.surfaceCache.debugView =
+        SurfaceCacheDebugView.irradiance;
+    PerspectiveCamera inRoom(double side) => PerspectiveCamera(
+      position: vm.Vector3(3.6 * side, 1.7, 3.5),
+      target: vm.Vector3(0, 0.3, -2),
+    );
+
+    // The bright room first, so its patches are there to borrow from.
+    camera = inRoom(-1);
+    expect(_mean(await drawFrames(60)), greaterThan(100));
+    camera = inRoom(1);
+    expect(_mean(await drawFrames(10)), lessThan(1));
+
+    // The dark room does have patches, which a lamp of its own lights.
+    scene.add(lamp(vm.Vector3(2, 2, 0), 0.5));
+    expect(_mean(await drawFrames(60)), greaterThan(30));
+  });
+
+  test('falls back to the irradiance field where it cannot run', () async {
+    final grey = _matte(0.5, 0.5, 0.5);
+    _addRoom(scene, grey, grey, grey);
+    scene.globalIllumination.feed = IrradianceFeed.rayTraced;
+    scene.debugSurfaceCacheScene.debugFail();
+    await drawFrames(3);
+    expect(
+      scene.renderStats.latest!.views.first.passes.map((p) => p.name),
+      allOf(
+        contains('IrradianceTracePass'),
+        isNot(contains('SurfaceCachePass')),
+      ),
+    );
+  });
+
+  test('gives each view a cache of its own', () async {
+    final grey = _matte(0.5, 0.5, 0.5, glow: 0.2);
+    _addRoom(scene, grey, grey, grey);
+    // A frame held back while the GPU catches up would draw no views.
+    scene.maxGpuFramesInFlight = 0;
+    for (var i = 0; i < 3; i++) {
+      final recorder = ui.PictureRecorder();
+      scene.renderViews(
+        [
+          RenderView(
+            camera: camera,
+            viewport: const Rect2D.fromLTWH(0, 0, 0.5, 1),
+          ),
+          RenderView(
+            camera: OrthographicCamera(
+              position: vm.Vector3(0, 1.7, 3.5),
+              target: vm.Vector3(0, 1.5, -4),
+            ),
+            viewport: const Rect2D.fromLTWH(0.5, 0, 0.5, 1),
+          ),
+        ],
+        ui.Canvas(recorder),
+        region: const ui.Rect.fromLTWH(0, 0, 256, 128),
+        pixelRatio: 1.0,
+      );
+      final picture = recorder.endRecording();
+      (await picture.toImage(256, 128)).dispose();
+      picture.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(
+      scene.renderStats.latest!.views.map(
+        (view) => view.passes.where((p) => p.name == 'SurfaceCachePass').length,
+      ),
+      [1, 1],
+    );
+    expect(scene.debugSurfaceCacheScene.failed, isFalse);
+  });
+
+  test('keeps nothing once it is off', () async {
+    final grey = _matte(0.5, 0.5, 0.5);
+    _addRoom(scene, grey, grey, grey);
+    await drawFrames(3);
+    expect(scene.debugHeldHistoryTargets, contains('surfaceCache'));
+    expect(
+      scene.renderStats.latest!.views.first.passes.map((p) => p.name),
+      contains('SurfaceCachePass'),
+    );
+    scene.globalIllumination.enabled = false;
+    await drawFrames(3);
+    expect(scene.debugHeldHistoryTargets, isNot(contains('surfaceCache')));
+    expect(
+      scene.renderStats.latest!.views.first.passes.map((p) => p.name),
+      isNot(anyOf(contains('SurfaceCachePass'), contains('DepthPrepass'))),
+    );
+  });
+}

@@ -1,0 +1,79 @@
+// Traces rays from the point and spot lights and stores where they land, one
+// invocation per ray. Patches connect to these points, which finds the bounce
+// of a narrow spot light as reliably as that of a wide one. All patches share
+// them.
+
+layout(local_size_x = 64) in;
+
+layout(std430) buffer;
+
+#define FLUTTER_SCENE_NO_DERIVATIVES
+#define GI_NO_SKY
+
+#define PATCH_ESTIMATES
+#define PATCH_ESTIMATES_WRITE
+#include <surface_cache.glsl>
+#include <surface_cache_scene.glsl>
+
+void main() {
+  int index = int(gl_GlobalInvocationID.x);
+  int rays = LightRayCount();
+  if (index >= rays) return;
+  int first = DirectionalLightCount();
+  int lights = PunctualLightCount() - first;
+  // Lights take turns from a new start every frame, so all of them are sampled
+  // even when there are more lights than rays.
+  uint frame = CacheFrame();
+  int light = first + int((uint(index) + frame * uint(rays)) % uint(lights));
+  vec4 l0 = LightRow(light * 4);
+  vec4 l2 = LightRow(light * 4 + 2);
+  vec4 l3 = LightRow(light * 4 + 3);
+
+  // Uniform over the cone of a spot light, or the sphere of a point light.
+  int of_light = index / lights;
+  float share = 1.0 / float(max(rays / lights, 1));
+  uint seed = HashWord(uint(light) * 2246822519u + frame * 3266489917u);
+  float u = fract((float(of_light) + 0.5) * share + RandomUnit(seed));
+  float angle =
+      6.28318531 * fract(float(of_light) * 0.61803399 + RandomUnit(seed));
+  bool is_spot = l0.w > 1.5;
+  vec3 axis = is_spot ? normalize(l2.xyz) : vec3(0.0, 0.0, 1.0);
+  float edge = is_spot ? clamp(-l3.x / max(l2.w, 1e-6), -1.0, 1.0) : -1.0;
+  float along = mix(1.0, edge, u);
+  float across = sqrt(max(1.0 - along * along, 0.0));
+  vec3 tangent;
+  vec3 bitangent;
+  TangentBasis(axis, tangent, bitangent);
+  vec3 direction = normalize(tangent * (across * cos(angle)) +
+                             bitangent * (across * sin(angle)) + axis * along);
+  float solid_angle = 6.28318531 * (1.0 - edge);
+
+  Hit hit = Trace(l0.xyz, direction, kNoHit, false);
+  vec4 landed = vec4(0.0);
+  vec3 leaving = vec3(0.0);
+  if (hit.triangle >= 0) {
+    HitSurface surface = ReadHitSurface(hit);
+    vec3 normal = surface.normal;
+    bool is_back = dot(normal, direction) > 0.0;
+    if (!is_back || surface.double_sided) {
+      if (is_back) normal = -normal;
+      vec3 albedo;
+      vec3 emission;
+      ReadHitMaterial(hit, surface, albedo, emission);
+      vec3 position = l0.xyz + direction * hit.t;
+      vec3 to_light;
+      float distance;
+      // Evaluated for a surface facing the light. The cosine cancels against
+      // the area the ray's solid angle covers, and so does the squared
+      // distance.
+      vec3 irradiance = PunctualLightIrradiance(light, position, -direction,
+                                                to_light, distance);
+      leaving = irradiance * albedo *
+                (hit.t * hit.t * solid_angle * 0.31830989);
+      landed = vec4(position + normal * 1e-3, PackNormal(normal));
+    }
+  }
+  int row = LightRayRow(index);
+  patch_estimates.data[row] = landed;
+  patch_estimates.data[row + 1] = vec4(leaving, 0.0);
+}
