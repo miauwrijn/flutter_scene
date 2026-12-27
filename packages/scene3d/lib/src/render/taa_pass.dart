@@ -170,8 +170,9 @@ class TaaPass extends RenderGraphPass {
     final readHistory = state.hasHistory ? state.currentHistory : currentColor;
     final prevDepth = state.previousLinearDepth ?? depthNormal;
 
-    // What the frame goes on with, sharpened.
-    final targetTexture = context.texturePool.acquireScoped(
+    // The rest of the frame reads this one, the next frame the unsharpened
+    // history.
+    final sharpenedColor = context.texturePool.acquireScoped(
       TransientTextureDescriptor.color(
         width: width,
         height: height,
@@ -183,7 +184,7 @@ class TaaPass extends RenderGraphPass {
     final renderPass = commandBuffer.createRenderPass(
       gpu.RenderTarget(
         colorAttachments: [
-          for (final texture in [targetTexture, writeHistory])
+          for (final texture in [sharpenedColor, writeHistory])
             gpu.ColorAttachment(
               texture: texture,
               loadAction: gpu.LoadAction.clear,
@@ -288,6 +289,6 @@ class TaaPass extends RenderGraphPass {
     context.finishCommandBuffer(commandBuffer);
     context.texturePool.releaseScoped(currentColor);
     state.finishResolve();
-    context.blackboard.set(kSceneColorBlackboardKey, targetTexture);
+    context.blackboard.set(kSceneColorBlackboardKey, sharpenedColor);
   }
 }

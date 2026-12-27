@@ -31,14 +31,14 @@ uniform sampler2D previous_depth;
 in vec2 v_uv;
 
 layout(location = 0) out vec4 frag_color;
-// What the next frame reads. The sharpening stays out of it, or every frame
-// would sharpen the last one's again.
+// The history the next frame reads. It stays unsharpened, or sharpening would
+// accumulate over the frames.
 layout(location = 1) out vec4 out_history;
 
-// How fast a sample counts less with its distance, in pixels squared.
+// How fast the weight of a sample falls off with its squared distance in pixels.
 const float kFilterFalloff = 4.0;
-// The least weight of the current frame where the picture moves by this many
-// pixels or more, as each move blurs the history a little.
+// Pixels that move by kMovingPixels or more give the current frame at least
+// kMovingWeight, since each resampling blurs the history a little.
 const float kMovingWeight = 0.25;
 const float kMovingPixels = 0.5;
 
@@ -72,8 +72,8 @@ vec3 UnToneMap(vec3 c) {
   return c / max(1.0 - luma, 1e-4);
 }
 
-// UnToneMap for a mix that may have reached white.
-vec3 ToLinear(vec3 c) {
+// UnToneMap for a mixed color, kept just below white where it would blow up.
+vec3 UnToneMapClamped(vec3 c) {
   float luma = dot(c, kLuma);
   return max(vec3(0.0), UnToneMap(luma > 0.999 ? c * (0.999 / luma) : c));
 }
@@ -90,10 +90,10 @@ vec3 ClipTowardMean(vec3 history, vec3 mu, vec3 box_min, vec3 box_max) {
   return mu + offset * min(1.0, min(limit.x, min(limit.y, limit.z)));
 }
 
-// 5-tap Catmull-Rom history filter to prevent texture softening. [around] is the
-// luminance of the taps to the left, right, top and bottom.
+// 5-tap Catmull-Rom history filter to prevent texture softening.
+// [neighbor_luma] is the luminance of the left, right, top and bottom taps.
 vec4 SampleCatmullRom(sampler2D tex, vec2 uv, vec2 texel_size,
-                      out vec4 around) {
+                      out vec4 neighbor_luma) {
   vec2 sample_pos = uv / texel_size;
   vec2 tc = floor(sample_pos - 0.5) + 0.5;
   vec2 f = sample_pos - tc;
@@ -116,8 +116,8 @@ vec4 SampleCatmullRom(sampler2D tex, vec2 uv, vec2 texel_size,
   vec4 middle = textureLod(tex, vec2(tc12.x, tc12.y) * texel_size, 0.0);
   vec4 right = textureLod(tex, vec2(tc3.x, tc12.y) * texel_size, 0.0);
   vec4 down = textureLod(tex, vec2(tc12.x, tc3.y) * texel_size, 0.0);
-  around = vec4(dot(left.rgb, kLuma), dot(right.rgb, kLuma),
-                dot(up.rgb, kLuma), dot(down.rgb, kLuma));
+  neighbor_luma = vec4(dot(left.rgb, kLuma), dot(right.rgb, kLuma),
+                       dot(up.rgb, kLuma), dot(down.rgb, kLuma));
   vec4 result = up * (w12.x * w0.y) + left * (w0.x * w12.y) +
                 middle * (w12.x * w12.y) + right * (w3.x * w12.y) +
                 down * (w12.x * w3.y);
@@ -222,9 +222,9 @@ void main() {
   float alpha_min = 1e6;
   float alpha_max = -1e6;
 
-  // The samples lie off the pixel centers by the jitter, so each counts by how
-  // close it is to the center of this pixel.
-  vec2 center =
+  // The jitter moves the samples off the pixel centers, so each is weighted by
+  // its distance to the center of this pixel.
+  vec2 pixel_center =
       info.jitter_params.xy * vec2(0.5, -0.5) * info.screen_size.xy;
   vec3 filtered = vec3(0.0);
   float filter_sum = 0.0;
@@ -236,8 +236,8 @@ void main() {
       vec3 col = ToneMap(tap.rgb);
       alpha_min = min(alpha_min, tap.a);
       alpha_max = max(alpha_max, tap.a);
-      vec2 off = vec2(float(dx), float(dy)) - center;
-      float filter_weight = exp(-kFilterFalloff * dot(off, off));
+      vec2 offset = vec2(float(dx), float(dy)) - pixel_center;
+      float filter_weight = exp(-kFilterFalloff * dot(offset, offset));
       filtered += col * filter_weight;
       filter_sum += filter_weight;
       vec3 ycocg = RGB2YCoCg(col);
@@ -258,9 +258,9 @@ void main() {
 
   // 6. History sampling and clipping. The Catmull-Rom lobes can undershoot
   // beside a bright edge, so the sample is kept non-negative first.
-  vec4 around;
+  vec4 neighbor_luma;
   vec4 history_rgba =
-      SampleCatmullRom(history_color, history_uv, texel_size, around);
+      SampleCatmullRom(history_color, history_uv, texel_size, neighbor_luma);
   vec3 history_sample = max(vec3(0.0), history_rgba.rgb);
   vec3 history_ycocg = RGB2YCoCg(ToneMap(history_sample));
   vec3 tm_hist = max(vec3(0.0), YCoCg2RGB(ClipTowardMean(history_ycocg, mu, box_min, box_max)));
@@ -286,20 +286,21 @@ void main() {
       clamped_history_alpha,
       clamp(current_sample.a, 0.0, 1.0),
       weight);
-  out_history = vec4(ToLinear(resolved_tm), resolved_alpha);
+  out_history = vec4(UnToneMapClamped(resolved_tm), resolved_alpha);
 
-  // 8. Optional sharpening of luminance only, against the history around, and
-  // then applied as one scale on every channel so the hue cannot change.
+  // 8. Optional sharpening of luminance only, against the neighboring history,
+  // applied as one scale on every channel so the hue cannot change.
   float sharpness = info.taa_settings.z;
   if (sharpness > 0.0) {
     float luma = dot(resolved_tm, kLuma);
-    // The luminance of the tone-mapped colors.
-    around /= 1.0 + around;
-    float sharpened = luma + (luma - dot(around, vec4(0.25))) * sharpness;
-    vec2 least = min(around.xy, around.zw), most = max(around.xy, around.zw);
-    sharpened = clamp(sharpened, min(luma, min(least.x, least.y)),
-                      max(luma, max(most.x, most.y)));
+    // Tone-maps the luminances like the colors.
+    neighbor_luma /= 1.0 + neighbor_luma;
+    float sharpened = luma + (luma - dot(neighbor_luma, vec4(0.25))) * sharpness;
+    vec2 luma_min = min(neighbor_luma.xy, neighbor_luma.zw);
+    vec2 luma_max = max(neighbor_luma.xy, neighbor_luma.zw);
+    sharpened = clamp(sharpened, min(luma, min(luma_min.x, luma_min.y)),
+                      max(luma, max(luma_max.x, luma_max.y)));
     resolved_tm *= sharpened / max(luma, 1e-6);
   }
-  frag_color = vec4(ToLinear(resolved_tm), resolved_alpha);
+  frag_color = vec4(UnToneMapClamped(resolved_tm), resolved_alpha);
 }

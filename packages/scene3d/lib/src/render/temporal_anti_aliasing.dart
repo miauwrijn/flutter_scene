@@ -19,14 +19,13 @@ class TemporalAntiAliasingSettings {
   /// 8 to 16.
   int jitterSequenceLength;
 
-  /// Scales the jitter offset, `1.0` covering the full pixel. Less leaves out
-  /// detail near the pixels' edges, such as thin leaves.
+  /// Scales the jitter offset, `1.0` covering the full pixel. Lower values
+  /// miss detail near the pixel edges, such as thin leaves.
   double jitterScale;
 
   /// Minimum weight the current frame keeps, so the history can never fully
-  /// take over. Raising it cuts ghosting and adds shimmer. A moving picture
-  /// takes more of the current frame. Shipping engines
-  /// sit between 0.04 and 0.1.
+  /// take over. Raising it cuts ghosting and adds shimmer. Pixels in motion use
+  /// a higher weight. Shipping engines sit between 0.04 and 0.1.
   double minimumCurrentWeight;
 
   /// Width of the neighborhood variance band the history is clipped into, in
@@ -35,7 +34,7 @@ class TemporalAntiAliasingSettings {
   double varianceGamma;
 
   /// Sharpening applied after the resolve, countering the resolve's
-  /// inherent softening. It does not build up in the history. `0` disables it.
+  /// inherent softening. The history stays unsharpened. `0` disables it.
   double sharpness;
 
   /// Whether moving objects render a velocity buffer. With this false only

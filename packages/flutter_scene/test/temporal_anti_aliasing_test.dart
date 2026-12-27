@@ -10,7 +10,7 @@ import 'package:vector_math/vector_math.dart';
 
 void main() {
   group('TemporalAntiAliasingSettings', () {
-    test('has its defaults', () {
+    test('default values', () {
       final s = TemporalAntiAliasingSettings();
       expect(s.minimumCurrentWeight, 0.08);
       expect(s.varianceGamma, 1.2);
@@ -23,9 +23,9 @@ void main() {
 
     test('validates and clamps parameters', () {
       final s = TemporalAntiAliasingSettings();
-      s.minimumCurrentWeight = 0.08;
+      s.minimumCurrentWeight = 0.2;
       s.varianceGamma = 1.25;
-      expect(s.minimumCurrentWeight, 0.08);
+      expect(s.minimumCurrentWeight, 0.2);
       expect(s.varianceGamma, 1.25);
     });
   });

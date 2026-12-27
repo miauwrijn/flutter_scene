@@ -69,9 +69,9 @@ void main() {
     return bytes;
   }
 
-  // The mean difference in green from the same view drawn at 8 times the size,
-  // after a while of moving by [step] a frame.
-  Future<({double without, double withTaa})> error(double step) async {
+  // How far the green channel is from a reference drawn at 8 times the size,
+  // summed over the pixels, once the camera has moved by [step] a frame.
+  Future<({double without, double withTaa})> referenceError(double step) async {
     const frames = 40, scale = 8;
     Future<Uint8List> last(AntiAliasingMode mode) async {
       scene.antiAliasingMode = mode;
@@ -82,38 +82,40 @@ void main() {
       return draw(frames * step);
     }
 
-    final rough = await last(AntiAliasingMode.none);
-    final smooth = await last(AntiAliasingMode.taa);
+    final aliased = await last(AntiAliasingMode.none);
+    final resolved = await last(AntiAliasingMode.taa);
     scene.antiAliasingMode = AntiAliasingMode.none;
     for (var i = 0; i < 4; i++) {
       await draw(frames * step, _size * scale);
     }
-    final large = await draw(frames * step, _size * scale);
+    final reference = await draw(frames * step, _size * scale);
     var without = 0.0, withTaa = 0.0;
     for (var p = 0; p < _size * _size; p++) {
       var sum = 0;
       for (var y = 0; y < scale; y++) {
         for (var x = 0; x < scale; x++) {
           final row = (p ~/ _size) * scale + y;
-          sum += large[(row * _size * scale + (p % _size) * scale + x) * 4 + 1];
+          sum +=
+              reference[(row * _size * scale + (p % _size) * scale + x) * 4 +
+                  1];
         }
       }
       final truth = sum / (scale * scale);
-      without += (rough[p * 4 + 1] - truth).abs();
-      withTaa += (smooth[p * 4 + 1] - truth).abs();
+      without += (aliased[p * 4 + 1] - truth).abs();
+      withTaa += (resolved[p * 4 + 1] - truth).abs();
     }
     printOnFailure('$withTaa with, $without without');
     return (without: without, withTaa: withTaa);
   }
 
   test('shows shapes thinner than a pixel', () async {
-    final off = await error(0);
-    expect(off.withTaa, lessThan(off.without * 0.5));
+    final error = await referenceError(0);
+    expect(error.withTaa, lessThan(error.without * 0.5));
   });
 
-  test('shows them in slow motion', () async {
-    final off = await error(0.004);
-    expect(off.withTaa, lessThan(off.without * 0.7));
+  test('shows thin shapes in slow motion', () async {
+    final error = await referenceError(0.004);
+    expect(error.withTaa, lessThan(error.without * 0.7));
   });
 
   test('sharpening does not build up in the history', () async {
