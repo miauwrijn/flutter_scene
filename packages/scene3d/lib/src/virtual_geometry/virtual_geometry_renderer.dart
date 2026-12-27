@@ -20,6 +20,7 @@ import 'package:scene3d/src/render/frame_transients.dart';
 import 'package:scene3d/src/render/projection_params.dart';
 import 'package:scene3d/src/render/render_graph.dart';
 import 'package:scene3d/src/render/render_scene.dart';
+import 'package:scene3d/src/render/viewport_camera.dart';
 import 'package:scene3d/src/skin.dart';
 import 'package:scene3d/src/virtual_geometry/cluster_geometry.dart';
 import 'package:scene3d/src/virtual_geometry/format/cluster_assembly.dart';
@@ -197,6 +198,7 @@ class VirtualGeometryRenderer {
       settings: settings,
       eye: camera.position,
       projection: projection,
+      rasterNear: depthRasterOf(camera).near ?? projection.near,
       viewProjection: viewProjection,
       previousViewProjection: previousViewProjection,
       width: width,
@@ -1023,7 +1025,8 @@ class _MaterialItem {
 class _Screen {
   _Screen(
     VirtualGeometryView view,
-    ProjectionParams projection,
+    double near,
+    double far,
     int width,
     int height,
   ) : tileSize = Vector2(
@@ -1039,9 +1042,7 @@ class _Screen {
     );
     // Well away from the near plane, where rounding in the world position would
     // move the rectangle by whole pixels.
-    final depth = math.sqrt(
-      projection.near * math.min(projection.far, projection.near * 1e4),
-    );
+    final depth = math.sqrt(near * math.min(far, near * 1e4));
     Vector3 at(double x, double y) {
       final p = [
         for (var row = 0; row < 4; row++)
@@ -1075,6 +1076,7 @@ class _BeginPass extends RenderGraphPass {
     required this.settings,
     required this.eye,
     required this.projection,
+    required this.rasterNear,
     required this.viewProjection,
     required this.previousViewProjection,
     required this.width,
@@ -1087,6 +1089,9 @@ class _BeginPass extends RenderGraphPass {
   final VirtualGeometrySettings settings;
   final Vector3 eye;
   final ProjectionParams projection;
+
+  /// The near plane the scene is drawn with, which may be fitted to it.
+  final double rasterNear;
   final Matrix4 viewProjection;
   final Matrix4? previousViewProjection;
   final int width;
@@ -1150,7 +1155,7 @@ class _BeginPass extends RenderGraphPass {
       context.finishCommandBuffer(commandBuffer);
     }
     _view._drawn = true;
-    final screen = _Screen(view, projection, width, height);
+    final screen = _Screen(view, rasterNear, projection.far, width, height);
     for (final item in _view.items.values) {
       item
         ..prepare(passes, screen)

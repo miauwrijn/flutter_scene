@@ -351,6 +351,16 @@ void main() {
     await expectMatch(share: 0.04);
   });
 
+  test('matches with a near plane fitted far from the camera', () async {
+    final close = PerspectiveCamera(
+      position: camera.position,
+      target: camera.target,
+      fovNear: 0.005,
+    );
+    await expectMatch(from: close);
+    expect(scene.debugFittedNearPlane(), greaterThan(close.fovNear * 100));
+  });
+
   test('matches a mirrored, scaled node', () async {
     node.localTransform = vm.Matrix4.diagonal3Values(-0.8, 0.6, 0.9);
     await expectMatch();
