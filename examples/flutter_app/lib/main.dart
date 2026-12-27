@@ -33,6 +33,7 @@ import 'example_configurator.dart';
 import 'example_dice_shadows.dart';
 import 'example_dicom.dart';
 import 'example_kit.dart';
+import 'example_light_cookie.dart';
 import 'example_lights.dart';
 import 'example_spot_shadow.dart';
 import 'example_fscene.dart';
@@ -289,6 +290,7 @@ class _MyAppState extends State<MyApp> {
       'Configurator': (context) => const ExampleConfigurator(),
       'Lights': (context) => const ExampleLights(),
       'Area Lights': (context) => const ExampleAreaLights(),
+      'Light Cookie': (context) => const ExampleLightCookie(),
       'Reflection Probes': (context) => const ExampleReflectionProbes(),
       'Planar Mirror': (context) => const ExamplePlanarMirror(),
       'Spot Shadow': (context) => const ExampleSpotShadow(),
