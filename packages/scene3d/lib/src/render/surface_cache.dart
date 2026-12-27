@@ -60,6 +60,10 @@ const int _maxLightRays = 1024;
 // few degrees lights another wall.
 const double _turnWeight = 8.0;
 
+// Rays the buffers have room for from the start. They grow with a larger budget,
+// which drops all patches.
+const int _minRayCapacity = 1 << 17;
+
 // How many bounces from the camera may allocate patches.
 const int _bounceRanks = 2;
 
@@ -159,6 +163,8 @@ class SurfaceCacheScene {
   bool _started = false;
   final ComputeUploadRing _recordsRing = ComputeUploadRing();
   gpu.BufferView? _records;
+  List<Float32List> _uploaded = const [];
+  int _uploads = 0;
   int _lightCount = 0;
   int _directionalCount = 0;
 
@@ -272,21 +278,43 @@ class SurfaceCacheScene {
     if (_encoded) return;
     _encoded = true;
     final scene = _frame!;
-    final records =
-        Float32List(
-            scene.tlasNodes.length +
-                scene.instances.length +
-                scene.materials.length +
-                _lights.length +
-                scene.emissive.length,
-          )
-          ..setAll(0, scene.tlasNodes)
-          ..setAll(_instanceRow * 4, scene.instances)
-          ..setAll(_materialRow * 4, scene.materials)
-          ..setAll(_lightRow * 4, _lights)
-          ..setAll(_emissiveRow * 4, scene.emissive);
-    _records = _recordsRing.upload(frame, records);
+    final parts = [
+      scene.tlasNodes,
+      scene.instances,
+      scene.materials,
+      _lights,
+      scene.emissive,
+    ];
+    if (_records == null || !_isUploaded(parts)) {
+      final records = Float32List(
+        parts.fold(0, (length, part) => length + part.length),
+      );
+      var at = 0;
+      for (final part in parts) {
+        records.setAll(at, part);
+        at += part.length;
+      }
+      // Counts uploads and not frames, since a frame in flight may still read
+      // what an earlier one uploaded.
+      _records = _recordsRing.upload(_uploads++, records);
+      _uploaded = parts;
+    }
     _compute!.encodeSkinned(pass, _scene, scene.skinned, transients);
+  }
+
+  // Whether the records on the GPU are these. The nodes and the instances come
+  // first, and a scene that stands still hands out the same lists, which are
+  // too long to compare.
+  bool _isUploaded(List<Float32List> parts) {
+    if (_uploaded.length != parts.length) return false;
+    for (var i = 0; i < parts.length; i++) {
+      if (i < 2
+          ? !identical(parts[i], _uploaded[i])
+          : !listEquals(parts[i], _uploaded[i])) {
+        return false;
+      }
+    }
+    return true;
   }
 
   int get _instanceRow => _frame!.tlasNodes.length ~/ 4;
@@ -306,6 +334,7 @@ class SurfaceCacheState {
   int _maxPatches = 0;
   int _virtualPatches = 0;
   int _rayBudget = 0;
+  int _rayCapacity = 0;
   int _width = 0;
   int _height = 0;
   List<Object> _gridKey = const [];
@@ -328,6 +357,7 @@ class SurfaceCacheState {
     _maxPatches = 0;
     _virtualPatches = 0;
     _rayBudget = 0;
+    _rayCapacity = 0;
     _width = 0;
     _height = 0;
     _gridKey = const [];
@@ -362,21 +392,26 @@ class SurfaceCacheState {
         cache.resolution *
         cache.cascadeCount *
         _directions;
+    _rayBudget = cache.maxRaysPerFrame;
     if (_maxPatches != cache.maxPatches ||
-        _rayBudget != cache.maxRaysPerFrame ||
+        _rayBudget > _rayCapacity ||
         !listEquals(gridKey, _gridKey)) {
       _gridKey = gridKey;
-      _rayBudget = cache.maxRaysPerFrame;
+      _rayCapacity = math.max(
+        _rayBudget,
+        math.max(_rayCapacity, _minRayCapacity),
+      );
       _maxPatches = cache.maxPatches;
       _virtualPatches = virtualPatches;
       _buffers['PatchLookup'] = zeroed(_virtualPatches * 4);
       _buffers['PatchRing'] = zeroed(
-        _ringHeaderBytes + _maxPatches * _ringBytes + _rayBudget * 4,
+        _ringHeaderBytes + _maxPatches * _ringBytes + _rayCapacity * 4,
       );
       _buffers['PatchGeometry'] = private(_maxPatches * _geometryBytes);
       _buffers['PatchLight'] = private(_maxPatches * _lightBytes);
       _buffers['PatchEstimates'] = private(
-        _maxPatches * _estimateBytes + (_maxLightRays + _rayBudget) * _rayBytes,
+        _maxPatches * _estimateBytes +
+            (_maxLightRays + _rayCapacity) * _rayBytes,
       );
     }
     // These views show individual patches, which need full resolution.
@@ -550,8 +585,8 @@ class SurfaceCachePass extends RenderGraphPass {
     final atlas =
         scene._scene.atlas.texture ?? Material.getWhitePlaceholderTexture();
     final sceneBuffers = {
-      'BlasNodes': wholeBuffer(scene._scene.blasNodes!),
-      'BlasTriangles': wholeBuffer(scene._scene.blasTriangles!),
+      'BlasNodes': wholeBuffer(scene._scene.blasNodes),
+      'BlasTriangles': wholeBuffer(scene._scene.blasTriangles),
       'SceneRecords': scene._records!,
     };
     final sceneInfo = transients.emplace(

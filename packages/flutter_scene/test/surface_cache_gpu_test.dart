@@ -14,6 +14,7 @@ import 'dart:ui' as ui;
 import 'package:flutter_scene/scene.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scene3d/src/render/gi_scene.dart' show giBuildOnIsolate;
+import 'package:scene3d/src/render/range_buffer.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:vector_math/vector_math.dart' as vm;
 
@@ -233,6 +234,46 @@ void main() {
     for (final view in SurfaceCacheDebugView.values.skip(1)) {
       scene.globalIllumination.surfaceCache.debugView = view;
       await drawFrames(6, 'room_${view.name}');
+    }
+  });
+
+  test('a mesh that joins the traced scene uploads alone', () {
+    Float32List block(int records) => Float32List(records * 4);
+    final buffer = RangeBuffer(16);
+    final first = buffer.add(block(1000));
+    // Growing uploads the first again, and leaves room.
+    final second = buffer.add(block(100));
+    var before = buffer.uploadedBytes;
+    expect(buffer.add(block(50)), 1100);
+    expect(buffer.uploadedBytes - before, 50 * 16);
+
+    buffer.remove(second);
+    expect(buffer.add(block(100)), 1150, reason: 'frames may still read it');
+    for (var i = 0; i < 3; i++) {
+      buffer.beginFrame();
+    }
+    before = buffer.uploadedBytes;
+    expect(buffer.add(block(100)), second);
+    expect(buffer.uploadedBytes - before, 100 * 16);
+    expect(first, 0);
+  });
+
+  test('keeps its light when the ray budget changes', () async {
+    final glow = _matte(0.5, 0.5, 0.5, glow: 0.2);
+    _addRoom(scene, glow, glow, glow);
+    final cache = scene.globalIllumination.surfaceCache
+      ..debugView = SurfaceCacheDebugView.settled;
+    // Greener with every ray a patch has gathered.
+    Future<double> gathered(int frames) async =>
+        mean(await drawFrames(frames), 0.4, 0.4, 0.5, 0.5).g;
+    final fresh = await gathered(3);
+    final before = await gathered(240);
+    expect(before, greaterThan(fresh + 0.05));
+    for (final budget in const [1 << 13, 1 << 17, 1 << 15]) {
+      cache.maxRaysPerFrame = budget;
+      final after = await gathered(3);
+      printOnFailure('$budget: $fresh, $before, $after');
+      expect(after, greaterThan(before - 0.02));
     }
   });
 

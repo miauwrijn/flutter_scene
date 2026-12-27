@@ -273,13 +273,28 @@ class _Builder {
 
   static const int _bins = 12;
 
+  // Scratch space, reused by every split.
+  final Float64List _box = Float64List(6);
+  final Int32List _binCounts = Int32List(_bins);
+  final Float64List _binBoxes = Float64List(_bins * 6);
+  // The cost of what lies right of each bin boundary.
+  final Float64List _rightCosts = Float64List(_bins);
+
   void split(int start, int end, int depth) {
     final node = nodes.length ~/ kGiBvhNodeStride;
-    final bounds = _bounds(start, end);
-    nodes.addAll([
-      bounds[0], bounds[1], bounds[2], 0.0, //
-      bounds[3], bounds[4], bounds[5], -1.0,
-    ]);
+    _clear(_box, 0);
+    for (var i = start; i < end; i++) {
+      _grow(_box, 0, boxes, order[i] * 6);
+    }
+    nodes
+      ..add(_box[0])
+      ..add(_box[1])
+      ..add(_box[2])
+      ..add(0)
+      ..add(_box[3])
+      ..add(_box[4])
+      ..add(_box[5])
+      ..add(-1);
     subtreeEnds.add(0);
     depths.add(depth);
 
@@ -298,25 +313,23 @@ class _Builder {
   // Reorders [start, end) around a split and returns the split index, or -1
   // to make a leaf.
   int _partition(int start, int end) {
-    final lo = [double.infinity, double.infinity, double.infinity];
-    final hi = [
-      double.negativeInfinity,
-      double.negativeInfinity,
-      double.negativeInfinity,
-    ];
-    for (var i = start; i < end; i++) {
-      final t = order[i];
-      for (var axis = 0; axis < 3; axis++) {
-        final c = centroids[t * 3 + axis];
-        lo[axis] = math.min(lo[axis], c);
-        hi[axis] = math.max(hi[axis], c);
+    var axis = 0;
+    var low = 0.0;
+    var extent = double.negativeInfinity;
+    for (var a = 0; a < 3; a++) {
+      var lo = double.infinity;
+      var hi = double.negativeInfinity;
+      for (var i = start; i < end; i++) {
+        final c = centroids[order[i] * 3 + a];
+        if (c < lo) lo = c;
+        if (c > hi) hi = c;
+      }
+      if (hi - lo > extent) {
+        axis = a;
+        low = lo;
+        extent = hi - lo;
       }
     }
-    var axis = 0;
-    for (var a = 1; a < 3; a++) {
-      if (hi[a] - lo[a] > hi[axis] - lo[axis]) axis = a;
-    }
-    final extent = hi[axis] - lo[axis];
     final count = end - start;
     if (extent <= 0) {
       // Every centroid coincides, so only an arbitrary split is left, and a
@@ -325,38 +338,42 @@ class _Builder {
     }
 
     // Bin the centroids, then pick the boundary with the lowest SAH cost.
-    final binCounts = List<int>.filled(_bins, 0);
-    final binBoxes = List<List<double>>.generate(_bins, (_) => _emptyBox());
-    int binOf(int t) => math.min(
-      _bins - 1,
-      ((centroids[t * 3 + axis] - lo[axis]) / extent * _bins).floor(),
-    );
+    int binOf(int t) {
+      final bin = ((centroids[t * 3 + axis] - low) / extent * _bins).floor();
+      return bin < _bins ? bin : _bins - 1;
+    }
+
+    for (var b = 0; b < _bins; b++) {
+      _binCounts[b] = 0;
+      _clear(_binBoxes, b * 6);
+    }
     for (var i = start; i < end; i++) {
       final t = order[i];
       final b = binOf(t);
-      binCounts[b]++;
-      _grow(binBoxes[b], t);
+      _binCounts[b]++;
+      _grow(_binBoxes, b * 6, boxes, t * 6);
     }
+    _clear(_box, 0);
+    var rightCount = 0;
+    for (var b = _bins - 1; b > 0; b--) {
+      _grow(_box, 0, _binBoxes, b * 6);
+      rightCount += _binCounts[b];
+      _rightCosts[b] = rightCount == 0
+          ? double.infinity
+          : _area(_box) * rightCount;
+    }
+    _clear(_box, 0);
+    var leftCount = 0;
     var bestCost = double.infinity;
     var bestBin = -1;
-    for (var split = 1; split < _bins; split++) {
-      final left = _emptyBox();
-      final right = _emptyBox();
-      var leftCount = 0;
-      var rightCount = 0;
-      for (var b = 0; b < split; b++) {
-        _merge(left, binBoxes[b]);
-        leftCount += binCounts[b];
-      }
-      for (var b = split; b < _bins; b++) {
-        _merge(right, binBoxes[b]);
-        rightCount += binCounts[b];
-      }
-      if (leftCount == 0 || rightCount == 0) continue;
-      final cost = _area(left) * leftCount + _area(right) * rightCount;
+    for (var boundary = 1; boundary < _bins; boundary++) {
+      _grow(_box, 0, _binBoxes, (boundary - 1) * 6);
+      leftCount += _binCounts[boundary - 1];
+      if (leftCount == 0) continue;
+      final cost = _area(_box) * leftCount + _rightCosts[boundary];
       if (cost < bestCost) {
         bestCost = cost;
-        bestBin = split;
+        bestBin = boundary;
       }
     }
     if (bestBin < 0) return start + count ~/ 2;
@@ -378,34 +395,24 @@ class _Builder {
     return i;
   }
 
-  List<double> _bounds(int start, int end) {
-    final box = _emptyBox();
-    for (var i = start; i < end; i++) {
-      _grow(box, order[i]);
-    }
-    return box;
-  }
-
-  static List<double> _emptyBox() => [
-    double.infinity, double.infinity, double.infinity, //
-    double.negativeInfinity, double.negativeInfinity, double.negativeInfinity,
-  ];
-
-  void _grow(List<double> box, int t) {
+  static void _clear(Float64List box, int at) {
     for (var axis = 0; axis < 3; axis++) {
-      box[axis] = math.min(box[axis], boxes[t * 6 + axis]);
-      box[3 + axis] = math.max(box[3 + axis], boxes[t * 6 + 3 + axis]);
+      box[at + axis] = double.infinity;
+      box[at + 3 + axis] = double.negativeInfinity;
     }
   }
 
-  static void _merge(List<double> box, List<double> other) {
+  // Grows the box at [at] to hold the box of [from] at [other].
+  static void _grow(Float64List box, int at, List<double> from, int other) {
     for (var axis = 0; axis < 3; axis++) {
-      box[axis] = math.min(box[axis], other[axis]);
-      box[3 + axis] = math.max(box[3 + axis], other[3 + axis]);
+      final low = from[other + axis];
+      final high = from[other + 3 + axis];
+      if (low < box[at + axis]) box[at + axis] = low;
+      if (high > box[at + 3 + axis]) box[at + 3 + axis] = high;
     }
   }
 
-  static double _area(List<double> box) {
+  static double _area(Float64List box) {
     final x = box[3] - box[0];
     final y = box[4] - box[1];
     final z = box[5] - box[2];

@@ -324,8 +324,8 @@ class IrradianceTracePass extends RenderGraphPass {
     final stateTexels = wholeBuffer(trace._stateTexels!);
     final irradianceTexels = wholeBuffer(trace._irradianceTexels!);
     final depthTexels = wholeBuffer(trace._depthTexels!);
-    final blasNodes = wholeBuffer(trace._scene.blasNodes!);
-    final blasTriangles = wholeBuffer(trace._scene.blasTriangles!);
+    final blasNodes = wholeBuffer(trace._scene.blasNodes);
+    final blasTriangles = wholeBuffer(trace._scene.blasTriangles);
     final transients = context.transientsBuffer;
 
     final commandBuffer = gpu.gpuContext.createCommandBuffer();
