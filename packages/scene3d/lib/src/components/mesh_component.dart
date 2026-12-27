@@ -214,6 +214,7 @@ class MeshComponent extends Component {
           item.renderOrder == node.renderOrder &&
           item.lightChannelMask == node.lightChannelMask &&
           item.shadowStatic == node.shadowStatic &&
+          item.shadowInvalidation == node.shadowInvalidation &&
           item.shadowCastingMode == node.shadowCastingMode &&
           item.receivesShadows == node.receivesShadows &&
           item.primitiveCastsShadow == primitive.castsShadow &&
@@ -296,6 +297,7 @@ class MeshComponent extends Component {
       }
       item.refreshWinding(!worldSpace && windingFlipped);
       item.shadowStatic = node.shadowStatic;
+      item.shadowInvalidation = node.shadowInvalidation;
       item.shadowCastingMode = effectiveShadowMode;
       item.receivesShadows = node.receivesShadows;
       item.primitiveCastsShadow = primitive.castsShadow;

@@ -98,7 +98,9 @@ uniform FragInfo {
   highp float shadow_fade;
   // World-space radius of the soft-shadow (PCF) penumbra.
   highp float shadow_softness;
-  // Number of valid cascades in light_space_matrix (1 to 4).
+  // Number of valid cascades in light_space_matrix (1 to 4), or -1 for a
+  // virtual shadow map, whose uniforms take the matrices' place (see
+  // virtual_shadow.glsl).
   highp float shadow_cascade_count;
   // Level-of-detail cross-fade coverage. 1 draws every fragment. A value in
   // (0, 1) keeps that fraction of fragments in a screen-space dither pattern

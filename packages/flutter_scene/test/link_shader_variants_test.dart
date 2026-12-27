@@ -897,6 +897,7 @@ fragment {
         'environment_settings',
         'reflection_probe',
         'parallax_box',
+        'virtual_shadow_map',
       ]),
       output: LinkOutputBuilder(),
     );

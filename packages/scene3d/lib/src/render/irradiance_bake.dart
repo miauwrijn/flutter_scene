@@ -17,6 +17,7 @@ import 'package:scene3d/src/render_view.dart';
 import 'package:scene3d/src/render/sky_bake.dart';
 import 'package:scene3d/src/render/point_shadow.dart';
 import 'package:scene3d/src/render/spot_shadow.dart';
+import 'package:scene3d/src/virtual_shadow/virtual_shadow_local_lights.dart';
 import 'package:vector_math/vector_math.dart';
 
 int _float32ToFloat16(double val) {
@@ -84,6 +85,7 @@ class IrradianceFieldBakeStepper {
     required this.punctualLighting,
     required this.spotShadowFrame,
     required this.pointShadowFrame,
+    this.virtualLights,
     required void Function({
       required RenderView view,
       required gpu.Texture outputColor,
@@ -96,6 +98,7 @@ class IrradianceFieldBakeStepper {
       required PunctualLighting punctualLighting,
       required SpotShadowFrame? spotShadowFrame,
       required PointShadowFrame? pointShadowFrame,
+      VirtualShadowLocalLights? virtualLights,
       bool captureLinearColor,
     })
     renderView,
@@ -120,6 +123,11 @@ class IrradianceFieldBakeStepper {
   final PunctualLighting punctualLighting;
   final SpotShadowFrame? spotShadowFrame;
   final PointShadowFrame? pointShadowFrame;
+
+  /// The spot and point lights' maps when lights cast from a virtual shadow
+  /// map.
+  @internal
+  final VirtualShadowLocalLights? virtualLights;
   final void Function({
     required RenderView view,
     required gpu.Texture outputColor,
@@ -132,6 +140,7 @@ class IrradianceFieldBakeStepper {
     required PunctualLighting punctualLighting,
     required SpotShadowFrame? spotShadowFrame,
     required PointShadowFrame? pointShadowFrame,
+    VirtualShadowLocalLights? virtualLights,
     bool captureLinearColor,
   })
   _renderView;
@@ -199,6 +208,7 @@ class IrradianceFieldBakeStepper {
           punctualLighting: punctualLighting,
           spotShadowFrame: spotShadowFrame,
           pointShadowFrame: pointShadowFrame,
+          virtualLights: virtualLights,
           captureLinearColor: true,
         );
         faces.add(face);

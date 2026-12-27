@@ -29,6 +29,7 @@ void main() {
     'directionalLight',
     'pointLight',
     'spotLight',
+    'rectAreaLight',
     'camera',
   ]) {
     test('$type round-trips as a delta against schema defaults', () {

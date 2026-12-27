@@ -30,6 +30,7 @@ import 'package:scene3d/src/render/frame_transients.dart';
 import 'package:scene3d/src/render/shadow_atlas_layout.dart';
 import 'package:scene3d/src/scene_encoder.dart' show resolvePipeline;
 import 'package:scene3d/src/render/uniform_slots.dart';
+import 'package:scene3d/src/virtual_shadow/virtual_shadow_frame.dart';
 
 /// Packs the `PostShadowInfo` std140 block a depth-aware custom pass reads
 /// (exposed as [RenderPassContext.shadowInfo]) from the frame's [cascades],
@@ -39,13 +40,15 @@ import 'package:scene3d/src/render/uniform_slots.dart';
 /// cascade_splits` (view-space split distance per cascade), `vec4
 /// light_direction` (xyz direction, w = cascade count), `vec4 light_color`,
 /// `vec4 cascade_atlas` (see [RenderPassContext.shadowInfo]), whose w is
-/// the light's [shadowStrength].
+/// the light's [shadowStrength]. A [virtualShadow] takes the first two
+/// matrices' place and a count of -1, which only the engine's god rays read.
 ByteData packPostShadowInfo(
   List<ShadowCascade> cascades,
   Vector3 direction,
   Vector3 color, {
   ShadowAtlasLayout? atlas,
   double shadowStrength = 1.0,
+  VirtualShadowFrame? virtualShadow,
 }) {
   final f = Float32List(80); // 4 mat4 + 4 vec4
   final count = cascades.length < 4 ? cascades.length : 4;
@@ -57,6 +60,10 @@ ByteData packPostShadowInfo(
   f[69] = direction.y;
   f[70] = direction.z;
   f[71] = count.toDouble();
+  if (virtualShadow != null) {
+    virtualShadow.pack(f, 0);
+    f[71] = -1.0;
+  }
   f[72] = color.x;
   f[73] = color.y;
   f[74] = color.z;
@@ -828,13 +835,28 @@ class RenderPassContext {
   /// declared [RenderInput.shadowMap] and a light cast this frame. Pair with
   /// [shadowInfo] for the cascades.
   gpu.Texture? get shadowMap =>
+      _context.blackboard.get<gpu.Texture>(kCustomPassShadowMapBlackboardKey) ??
+      materialShadowMap;
+
+  /// The shadow map the materials read, whose pages only the engine's own
+  /// shaders know how to find when it is a virtual one.
+  @internal
+  gpu.Texture? get materialShadowMap =>
       _context.blackboard.get<gpu.Texture>(kShadowMapBlackboardKey);
+
+  /// The `PostShadowInfo` block for [materialShadowMap].
+  @internal
+  ByteData? get materialShadowInfo =>
+      _context.blackboard.get<ByteData>(kShadowUniformBlackboardKey);
 
   /// The spot shadows' place in [shadowMap] (their matrices and tiles), or
   /// null when no spot cast this frame. Spot tiles share the atlas with the
   /// directional cascades, so a pass that samples spot shadows declares
   /// [RenderInput.shadowMap] and reads the atlas from [shadowMap].
   SpotShadowInfo? get spotShadows =>
+      _context.blackboard.get<SpotShadowInfo>(
+        kCustomPassSpotShadowInfoBlackboardKey,
+      ) ??
       _context.blackboard.get<SpotShadowInfo>(kSpotShadowInfoBlackboardKey);
 
   /// The packed `PostShadowInfo` std140 uniform block matching [shadowMap]:
@@ -849,7 +871,10 @@ class RenderPassContext {
   /// Bind it under a `PostShadowInfo` block via
   /// [applyShader]'s `uniforms`. Null when [shadowMap] is null.
   ByteData? get shadowInfo =>
-      _context.blackboard.get<ByteData>(kShadowUniformBlackboardKey);
+      _context.blackboard.get<ByteData>(
+        kCustomPassShadowUniformBlackboardKey,
+      ) ??
+      materialShadowInfo;
 
   /// A packed `PostCameraInfo` std140 uniform block for reconstructing world
   /// positions from [sceneDepthLinear], for any camera projection. Layout:

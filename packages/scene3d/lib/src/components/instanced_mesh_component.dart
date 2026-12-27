@@ -81,6 +81,7 @@ class InstancedMeshComponent extends Component {
         item.frustumCulled == frustumCulled &&
         item.layers == node.layers &&
         item.shadowStatic == node.shadowStatic &&
+        item.shadowInvalidation == node.shadowInvalidation &&
         item.shadowCastingMode == node.shadowCastingMode &&
         item.receivesShadows == node.receivesShadows &&
         item.lightChannelMask == lightChannelMask) {
@@ -113,6 +114,7 @@ class InstancedMeshComponent extends Component {
     }
     item.refreshWinding(!worldSpace && node.windingFlipped);
     item.shadowStatic = node.shadowStatic;
+    item.shadowInvalidation = node.shadowInvalidation;
     item.shadowCastingMode = node.shadowCastingMode;
     item.receivesShadows = node.receivesShadows;
     item.lightChannelMask = lightChannelMask;

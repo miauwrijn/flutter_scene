@@ -34,5 +34,21 @@
   "GpuParticles": {
     "type": "compute",
     "file": "shaders/flutter_scene_gpu_particles.comp"
+  },
+  "VirtualShadowMark": {
+    "type": "compute",
+    "file": "shaders/flutter_scene_virtual_shadow_mark.comp"
+  },
+  "VirtualShadowClear": {
+    "type": "compute",
+    "file": "shaders/flutter_scene_virtual_shadow_clear.comp"
+  },
+  "VirtualShadowMarksVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_virtual_shadow_marks.vert"
+  },
+  "VirtualShadowMarksFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_virtual_shadow_marks.frag"
   }
 }

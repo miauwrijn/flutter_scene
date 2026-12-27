@@ -20,6 +20,7 @@ abstract final class SceneEntryPoint {
   static const reflectionProbe = 'reflection_probe';
   static const parallaxBox = 'parallax_box';
   static const debugViews = 'debug_views';
+  static const virtualShadowMap = 'virtual_shadow_map';
 
   static const List<String> values = [
     directionalLight,
@@ -34,6 +35,7 @@ abstract final class SceneEntryPoint {
     reflectionProbe,
     parallaxBox,
     debugViews,
+    virtualShadowMap,
   ];
 }
 
@@ -70,6 +72,16 @@ Set<ShaderFeature3D> sceneFeaturesReachableFrom(Iterable<String> entryPoints) {
           ..add(ShaderFeature3D.shadowTransmission)
           // A directional light past the first shades in the punctual loop.
           ..add(ShaderFeature3D.punctualLights);
+      case SceneEntryPoint.virtualShadowMap:
+        features
+          ..add(ShaderFeature3D.shadows)
+          ..add(ShaderFeature3D.virtualShadows)
+          // Rays toward the light, which spot and point lights always trace.
+          ..add(ShaderFeature3D.pcssShadows);
+        // A rect area light's shadow is looked up like a point light's.
+        if (entryPoints.contains(SceneEntryPoint.areaLight)) {
+          features.add(ShaderFeature3D.pointShadows);
+        }
       case SceneEntryPoint.pointLight:
         features
           ..add(ShaderFeature3D.punctualLights)

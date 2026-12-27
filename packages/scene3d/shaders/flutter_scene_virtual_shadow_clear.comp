@@ -1,0 +1,20 @@
+// Clears the marks that flutter_scene_virtual_shadow_mark.comp sets.
+
+layout(local_size_x = 64) in;
+
+layout(std430) buffer;
+
+layout(binding = 0) writeonly buffer PageMarks {
+  uint words[];
+}
+page_marks;
+
+uniform VirtualShadowClearInfo {
+  uint count;
+}
+clear_info;
+
+void main() {
+  uint index = gl_GlobalInvocationID.x;
+  if (index < clear_info.count) page_marks.words[index] = 0u;
+}

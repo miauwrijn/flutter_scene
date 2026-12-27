@@ -2,6 +2,7 @@ import 'package:scene_core/src/base/foundation.dart';
 import 'package:vector_math/vector_math.dart';
 
 import 'package:scene3d/src/components/component.dart';
+import 'package:scene3d/src/components/point_light_component.dart';
 import 'package:scene3d/src/light.dart';
 import 'package:scene3d/src/node.dart';
 import 'package:scene3d/src/shader_variants/scene_entry_points.dart';
@@ -24,6 +25,12 @@ class RectAreaLightComponent extends Component {
 
   /// The light this component contributes.
   RectAreaLight light;
+
+  /// Casts this light's shadow as a point light does, from the panel's center.
+  @internal
+  late final RectAreaShadowCaster internalShadowCaster = RectAreaShadowCaster(
+    this,
+  );
 
   @override
   void onMount() {
@@ -58,4 +65,31 @@ class RectAreaLightComponent extends Component {
   @override
   Component? cloneFor(Node cloneOwner) =>
       RectAreaLightComponent.unmarked(light);
+}
+
+/// Stands in for a [RectAreaLightComponent] among the point lights that cast
+/// shadows.
+@internal
+class RectAreaShadowCaster extends PointLightComponent {
+  RectAreaShadowCaster(this.source) : super.unmarked(PointLight());
+
+  /// The light that casts.
+  final RectAreaLightComponent source;
+
+  /// Takes over the settings of [source].
+  void takeSettings() {
+    final from = source.light;
+    light
+      ..range = from.range
+      ..castsShadow = from.castsShadow
+      ..shadowNear = from.shadowNear
+      ..shadowDepthBias = from.shadowDepthBias
+      ..shadowNormalBias = from.shadowNormalBias
+      ..shadowSoftness = from.shadowSoftness
+      ..shadowCasterFaces = from.shadowCasterFaces
+      ..shadowCasterChannelMask = from.shadowCasterChannelMask;
+  }
+
+  @override
+  Vector3 get worldPosition => source.worldPosition;
 }

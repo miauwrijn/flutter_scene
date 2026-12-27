@@ -14,6 +14,7 @@ const _lean = [
   'NO_PARALLAX_REFLECTION',
   'NO_SCREEN_SPACE_OCCLUSION',
   'NO_POINT_SHADOWS',
+  'NO_VIRTUAL_SHADOWS',
 ];
 
 // A family's eight entries, each after the family's own [first] defines.

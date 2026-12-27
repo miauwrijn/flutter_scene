@@ -90,8 +90,8 @@ class GodRaysPass extends CustomRenderPass {
   @override
   void execute(RenderPassContext context) {
     final depth = context.sceneDepthLinear;
-    final shadowMap = context.shadowMap;
-    final shadowInfo = context.shadowInfo;
+    final shadowMap = context.materialShadowMap;
+    final shadowInfo = context.materialShadowInfo;
     // No depth or no shadow-casting directional light this frame: leave the
     // scene color untouched (writing nothing keeps the chain intact).
     if (depth == null || shadowMap == null || shadowInfo == null) return;

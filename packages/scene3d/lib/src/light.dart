@@ -17,6 +17,7 @@ import 'package:scene3d/src/render/shadow_atlas_layout.dart';
 import 'package:scene3d/src/shader_variants/exact_variants.dart';
 import 'package:scene3d/src/shaders.dart' show compiledOutLightingFeatures;
 import 'package:scene3d/src/render/punctual_lights.dart' show FroxelLighting;
+import 'package:scene3d/src/virtual_shadow/virtual_shadow_frame.dart';
 
 /// Which faces of a shadow caster are rendered into the shadow map (the
 /// others are culled). Trades the two shadow-map failure modes (self-shadow
@@ -68,6 +69,25 @@ enum ShadowCastingMode {
   /// stand-in occluder: a cheap proxy casting in place of an expensive mesh,
   /// or geometry outside the frame that must still darken what is in it.
   shadowsOnly,
+}
+
+/// When a node's meshes make the virtual shadow map pages they are in draw
+/// again, set through `Node.shadowInvalidation`.
+/// {@category Lighting and environment}
+enum ShadowInvalidation {
+  /// When a mesh moves or changes, and every frame while a vertex stage or a
+  /// morph may move its surface. The default.
+  auto,
+
+  /// Every frame.
+  always,
+
+  /// When a mesh moves or changes. A surface that a vertex stage moves, such as
+  /// leaves in the wind, keeps the shadow it had when its page was drawn.
+  rigid,
+
+  /// Never, so the shadow stays where it was even if the mesh moves.
+  never,
 }
 
 /// The sampling pattern used for directional shadow filtering.
@@ -454,6 +474,9 @@ class DirectionalLight {
 
   /// Marks this light's cached shadow tiles stale so they re-render on the
   /// next frame when [shadowRefreshMode] is [ShadowRefreshMode.onDemand].
+  ///
+  /// Also draws the light's pages of a virtual shadow map again, for a change
+  /// the engine cannot see, such as a new alpha cutoff on a caster's material.
   void invalidateShadow() {
     _shadowRevision++;
   }
@@ -988,8 +1011,8 @@ class PointLight {
 /// Attach one by adding a `RectAreaLightComponent` to a node. The rectangle
 /// lies in the node's local XY plane, [width] along local X and [height]
 /// along local Y, emitting along local -Z (matching the directional-light
-/// aim convention). One-sided; the back face emits nothing. Area lights cast
-/// no shadows.
+/// aim convention). One-sided; the back face emits nothing. Casts a shadow
+/// where the scene has a `VirtualShadowMap`.
 /// {@category Lighting and environment}
 class RectAreaLight {
   /// Creates a [RectAreaLight].
@@ -1000,6 +1023,13 @@ class RectAreaLight {
     this.height = 1.0,
     this.range = 0.0,
     this.channelMask = 0xFF,
+    this.castsShadow = false,
+    this.shadowNear = 0.05,
+    this.shadowDepthBias = 0.0,
+    this.shadowNormalBias = 0.1,
+    this.shadowSoftness = 12.0,
+    this.shadowCasterFaces = ShadowCasterFaces.front,
+    this.shadowCasterChannelMask = 0xFF,
   }) : color = color ?? Vector3(1.0, 1.0, 1.0);
 
   /// Linear RGB color of the light. Flutter colors are sRGB; set one with
@@ -1009,6 +1039,31 @@ class RectAreaLight {
   /// Sets [color] from a Flutter [Rgba], decoding it from sRGB. The color
   /// sets hue only; brightness comes from [intensity].
   void setColor(Rgba value) => color = value.toLinearRgb();
+
+  /// Whether this light casts a shadow, softened by the panel's own size. Only
+  /// a scene with a `VirtualShadowMap` draws it, within its `maxPointShadows`.
+  bool castsShadow;
+
+  /// Geometry closer to the panel's center than this does not occlude.
+  double shadowNear;
+
+  /// Window-space depth bias, as on [PointLight.shadowDepthBias].
+  double shadowDepthBias;
+
+  /// World-space offset along the surface normal applied to the receiver
+  /// before the shadow lookup.
+  double shadowNormalBias;
+
+  /// How wide a soft edge can get, in the units of [PointLight.shadowSoftness].
+  /// The panel's size sets the width up to that. `0` gives a hard edge.
+  double shadowSoftness;
+
+  /// Which faces are rendered into the shadow map.
+  ShadowCasterFaces shadowCasterFaces;
+
+  /// The light channels whose nodes cast this light's shadow, an 8-bit mask
+  /// (default `0xFF`, every channel).
+  int shadowCasterChannelMask;
 
   /// Scalar multiplier applied to [color]; the emitted radiance of the
   /// panel's surface. The received light also grows with the panel's area.
@@ -1526,6 +1581,7 @@ int frameLightingShaderFeatureBits({
   int spotShadowCount = 0,
   DirectionalShadowFilter? sunFilter,
   bool coloredShadowTransmission = false,
+  bool virtualShadows = false,
   int punctualLightCount = 0,
   Set<LightingFeature> compiledOut = const {},
 }) {
@@ -1546,6 +1602,7 @@ int frameLightingShaderFeatureBits({
   if (coloredShadowTransmission) {
     bits |= ShaderFeature3D.shadowTransmission.bit;
   }
+  if (virtualShadows) bits |= ShaderFeature3D.virtualShadows.bit;
   if (bits == 0 || compiledOut.isEmpty) return bits;
   for (final feature in compiledOut) {
     bits &= ~(ShaderFeature3D.of(feature)?.bit ?? 0);
@@ -1565,7 +1622,7 @@ int lightingShaderFeatureBits({
   required bool parallaxBox,
   Set<LightingFeature> compiledOut = const {},
 }) {
-  // A warm-up frame stands in for the six a lean variant leaves out. What
+  // A warm-up frame stands in for the seven a lean variant leaves out. What
   // else the frame uses is as the frame has it.
   final override = lightingFeatureBitsOverride;
   if (override != null) return override | (frame & ~leanLightingFeatureBits);
@@ -1715,6 +1772,7 @@ class Lighting {
     this.shadowMap,
     this.shadowAtlas,
     this.cascades = const [],
+    this.virtualShadow,
     this.hasColoredShadowTransmission = false,
     this.ssaoMap,
     this.specularOcclusionMode = 0.0,
@@ -1768,6 +1826,7 @@ class Lighting {
       spotShadowCount: spotShadowCount,
       sunFilter: directionalLight?.effectiveShadowFilter,
       coloredShadowTransmission: hasColoredShadowTransmission,
+      virtualShadows: virtualShadow != null,
       punctualLightCount: punctualParamsCount,
       compiledOut: compiledOutLightingFeatures,
     );
@@ -1798,6 +1857,11 @@ class Lighting {
         environmentMap.parallaxBoxHalfExtents != null)
       LightingFeature.parallaxReflection,
   };
+
+  /// The virtual shadow map this frame, or null when the lights draw cascades
+  /// and tiles. It lies in [shadowMap], and [cascades] is empty with it.
+  @internal
+  final VirtualShadowFrame? virtualShadow;
 
   /// A secondary environment cross-faded with [environmentMap] by
   /// [environmentBlend], or null when a single environment is in effect.

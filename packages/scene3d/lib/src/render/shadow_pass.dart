@@ -4,6 +4,9 @@ import 'dart:typed_data';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:vector_math/vector_math.dart';
 
+import 'package:scene3d/src/geometry/vertex_layout.dart';
+import 'package:scene3d/src/render/frame_transients.dart'
+    show instanceTransients;
 import 'package:scene3d/src/render/render_pass_compat.dart';
 import 'package:scene3d/src/light.dart';
 import 'package:scene3d/src/material/material.dart';
@@ -21,6 +24,10 @@ import 'package:scene3d/src/render/canvas_world_encoding.dart'
 import 'package:scene3d/src/scene_encoder.dart'
     show deferredPipelineBuilds, resolvePipeline;
 import 'package:scene3d/src/render/uniform_slots.dart';
+import 'package:scene3d/src/virtual_shadow/virtual_shadow_page_caster.dart';
+import 'package:scene3d/src/virtual_shadow/virtual_shadow_page_groups.dart';
+import 'package:scene3d/src/virtual_shadow/virtual_shadow_renderer.dart';
+import 'package:scene3d/src/virtual_shadow/virtual_shadow_space.dart';
 
 /// Render-graph blackboard key under which [ShadowPass] publishes the shadow
 /// map atlas (a depth-in-`.r` fp32 texture). The downstream scene pass reads it
@@ -33,6 +40,15 @@ const String kShadowAtlasLayoutBlackboardKey = 'shadow_atlas_layout';
 
 /// Blackboard key for the frame's [SpotShadowInfo], set when spots cast.
 const String kSpotShadowInfoBlackboardKey = 'spot_shadow_info';
+
+/// What custom passes read in place of the keys above and
+/// [kShadowUniformBlackboardKey] in a frame whose materials read a virtual
+/// shadow map.
+const String kCustomPassShadowMapBlackboardKey = 'custom_pass_shadow_map';
+const String kCustomPassSpotShadowInfoBlackboardKey =
+    'custom_pass_spot_shadow_info';
+const String kCustomPassShadowUniformBlackboardKey =
+    'custom_pass_shadow_uniform';
 
 /// Where the frame's spot shadows live in the shared shadow atlas (the
 /// texture under [kShadowMapBlackboardKey]): one square tile per casting spot,
@@ -135,13 +151,16 @@ class ShadowPass extends RenderGraphPass {
     SpotShadowCachePlan? spotCachePlan,
     PointShadowCachePlan? pointCachePlan,
     SharedShadowAtlas? shared,
+    VirtualShadowUpdate? virtualShadow,
     DirectionalShadowFilter directionalFilter =
         DirectionalShadowFilter.rotatedPoisson,
     double directionalSoftness = 0.0,
     bool hasColoredShadowCasters = false,
     bool onDemandStaticOnly = false,
     Camera? canvasCamera,
-  }) : _canvasCamera = canvasCamera,
+    bool forCustomPasses = false,
+  }) : _forCustomPasses = forCustomPasses,
+       _canvasCamera = canvasCamera,
        _renderScene = renderScene,
        _cascades = cascades,
        _cascadeReceiverPlanes = cascadeReceiverPlanes,
@@ -156,6 +175,7 @@ class ShadowPass extends RenderGraphPass {
        _spotCachePlan = spotCachePlan,
        _pointCachePlan = pointCachePlan,
        _shared = shared,
+       _virtualShadow = virtualShadow,
        _directionalFilter = directionalFilter,
        _directionalSoftness = directionalSoftness,
        _hasColoredShadowCasters = hasColoredShadowCasters,
@@ -212,10 +232,16 @@ class ShadowPass extends RenderGraphPass {
   final SpotShadowCachePlan? _spotCachePlan;
   final PointShadowCachePlan? _pointCachePlan;
   final SharedShadowAtlas? _shared;
+
+  // Takes the cascades' corner of an atlas that is kept between frames.
+  final VirtualShadowUpdate? _virtualShadow;
   final DirectionalShadowFilter _directionalFilter;
   final double _directionalSoftness;
   final bool _hasColoredShadowCasters;
   final bool _onDemandStaticOnly;
+
+  // Whether only custom passes read this atlas, beside a virtual shadow map.
+  final bool _forCustomPasses;
 
   static final gpu.Shader _vsmConvertShader =
       baseShaderLibrary['VsmConvertFragment']!;
@@ -241,6 +267,26 @@ class ShadowPass extends RenderGraphPass {
 
   static final gpu.Shader _copyVertexShader =
       baseShaderLibrary['FullscreenVertex']!;
+  static final gpu.Shader _groupVertexShader =
+      baseShaderLibrary['VirtualShadowGroupVertex']!;
+  static const VertexLayoutDescriptor _groupLayout = VertexLayoutDescriptor(
+    buffers: [
+      VertexBufferDescriptor(
+        strideInBytes: 16,
+        attributes: [
+          VertexAttributeDescriptor(
+            name: 'position',
+            format: gpu.VertexFormat.float32x2,
+          ),
+          VertexAttributeDescriptor(
+            name: 'source',
+            format: gpu.VertexFormat.float32x2,
+            offsetInBytes: 8,
+          ),
+        ],
+      ),
+    ],
+  );
   static final gpu.Shader _copyFragmentShader =
       baseShaderLibrary['ShadowCopyFragment']!;
 
@@ -311,6 +357,14 @@ class ShadowPass extends RenderGraphPass {
       _publishAtlas(context, cached, deferredBefore);
       return;
     }
+    final virtualShadow = _virtualShadow;
+    if (virtualShadow != null &&
+        !virtualShadow.isNew &&
+        virtualShadow.slots.isEmpty &&
+        virtualShadow.tables.isEmpty) {
+      _publishAtlas(context, virtualShadow.atlas, deferredBefore);
+      return;
+    }
     // Always keep opaque shadow depth in fp32 (never fp16): the far cascade's
     // orthographic depth range spans hundreds of world units, and fp16's
     // ~11-bit mantissa quantizes window-space depth into steps coarser than
@@ -323,29 +377,40 @@ class ShadowPass extends RenderGraphPass {
         _hasColoredShadowCasters &&
         _directionalFilter != DirectionalShadowFilter.vsm &&
         layout.cascadeTransmissionTiles.length >= _cascades.length;
-    final color = context.texturePool.acquire(
-      TransientTextureDescriptor.color(
-        width: layout.width,
-        height: layout.height,
-        format: useColoredAtlas
-            ? gpu.PixelFormat.r32g32b32a32Float
-            : gpu.PixelFormat.r32Float,
-        debugName: useColoredAtlas
-            ? 'directional_shadow_map_colored'
-            : 'directional_shadow_map',
-      ),
-    );
-    final depth = context.texturePool.acquire(
-      TransientTextureDescriptor.depth(
-        width: layout.width,
-        height: layout.height,
-        format: gpu.gpuContext.defaultDepthStencilFormat,
-        debugName: 'directional_shadow_map_depth',
-      ),
-    );
+    final color =
+        virtualShadow?.atlas ??
+        context.texturePool.acquire(
+          TransientTextureDescriptor.color(
+            width: layout.width,
+            height: layout.height,
+            format: useColoredAtlas
+                ? gpu.PixelFormat.r32g32b32a32Float
+                : gpu.PixelFormat.r32Float,
+            debugName: useColoredAtlas
+                ? 'directional_shadow_map_colored'
+                : 'directional_shadow_map',
+          ),
+        );
+    final depth =
+        virtualShadow?.depth ??
+        context.texturePool.acquire(
+          TransientTextureDescriptor.depth(
+            width: layout.width,
+            height: layout.height,
+            format: gpu.gpuContext.defaultDepthStencilFormat,
+            debugName: 'directional_shadow_map_depth',
+          ),
+        );
     final target = gpu.RenderTarget.singleColor(
       gpu.ColorAttachment(
         texture: color,
+        // A kept atlas is loaded from its first pass on and wiped by a draw.
+        // Impeller's Vulkan backend repeats a texture's first load action in
+        // every later pass (flutter/flutter#193804), so one clear would clear
+        // the pages each frame.
+        loadAction: virtualShadow == null
+            ? gpu.LoadAction.clear
+            : gpu.LoadAction.load,
         // White = depth 1.0 in .r => fragments no caster covers are lit.
         clearValue: Vector4(1.0, 1.0, 1.0, 1.0),
       ),
@@ -354,6 +419,16 @@ class ShadowPass extends RenderGraphPass {
         depthClearValue: 1.0,
       ),
     );
+    gpu.Texture? groupTarget;
+    if (virtualShadow != null) {
+      _renderVirtualStatic(context, virtualShadow);
+      groupTarget = _renderVirtualGroups(context, virtualShadow);
+      if (virtualShadow.pages.isNotEmpty) {
+        for (final caster in virtualShadow.pageCasters) {
+          caster.prepare(context, virtualShadow.pages);
+        }
+      }
+    }
     final commandBuffer = context.beginCommandBuffer();
     final renderPass = commandBuffer.createRenderPass(target);
 
@@ -387,6 +462,73 @@ class ShadowPass extends RenderGraphPass {
       );
       encoder.flush();
       _encodeCanvasCasters(renderPass, context, matrix, _viewport(tile));
+    }
+
+    if (virtualShadow != null) {
+      // The atlas keeps last frame's depths, so every page about to be drawn is
+      // wiped first.
+      final white = Material.getWhitePlaceholderTexture();
+      if (virtualShadow.isNew) {
+        _encodeCopy(
+          renderPass,
+          gpu.Viewport(width: layout.width, height: layout.height),
+          white,
+        );
+      }
+      final grouped = {
+        for (final group in virtualShadow.groups) ...group.pages,
+      };
+      for (var i = 0; i < virtualShadow.slots.length; i++) {
+        final page = virtualShadow.pages[i];
+        final tile = page.viewport;
+        final isLayered = virtualShadow.layeredSlots.contains(i);
+        if (isLayered) {
+          // The pools line up, so copying all of it, clipped to the page,
+          // copies the page.
+          renderPass.setScissor(
+            gpu.Scissor(
+              x: tile.x,
+              y: tile.y,
+              width: tile.width,
+              height: tile.height,
+            ),
+          );
+          _encodeCopy(
+            renderPass,
+            virtualShadow.poolTile,
+            virtualShadow.staticAtlas!,
+          );
+          renderPass.setScissor(
+            gpu.Scissor(width: layout.width, height: layout.height),
+          );
+        } else if (!virtualShadow.isNew) {
+          _encodeCopy(renderPass, tile, white);
+        }
+        if (!grouped.contains(i)) {
+          _encodeVirtualPage(
+            renderPass,
+            context,
+            page,
+            isLayered ? virtualShadow.isDynamic : null,
+            virtualShadow.lodScaleOf(tile),
+          );
+        }
+        // TODO(virtual-shadow-canvas): track canvas casters like meshes, so
+        // the pages under a changed one are drawn again.
+        _encodeCanvasCasters(renderPass, context, page.matrix, tile);
+      }
+      if (groupTarget != null) {
+        _encodeGroupCopies(renderPass, context, virtualShadow, groupTarget);
+      }
+      if (virtualShadow.pages.isNotEmpty) {
+        for (final caster in virtualShadow.pageCasters) {
+          caster.draw(renderPass, context, virtualShadow.pages);
+        }
+      }
+      for (final (table, tile) in virtualShadow.tables) {
+        _encodeCopy(renderPass, tile, table);
+      }
+      if (deferredPipelineBuilds > deferredBefore) virtualShadow.retry();
     }
 
     // Cascade tiles first, then the spot cones. With a cache plan, each
@@ -577,8 +719,12 @@ class ShadowPass extends RenderGraphPass {
   ) {
     final shared = _shared;
     final layout = _layout;
-    context.blackboard.set(kShadowMapBlackboardKey, publishedAtlas);
-    context.blackboard.set(kShadowAtlasLayoutBlackboardKey, layout);
+    if (_forCustomPasses) {
+      context.blackboard.set(kCustomPassShadowMapBlackboardKey, publishedAtlas);
+    } else {
+      context.blackboard.set(kShadowMapBlackboardKey, publishedAtlas);
+      context.blackboard.set(kShadowAtlasLayoutBlackboardKey, layout);
+    }
     final spotFrame = _spotShadows;
     SpotShadowInfo? spotInfo;
     if (spotFrame != null) {
@@ -589,7 +735,12 @@ class ShadowPass extends RenderGraphPass {
             layout.spotTiles[i].uvRect(layout.width, layout.height),
         ],
       );
-      context.blackboard.set(kSpotShadowInfoBlackboardKey, spotInfo);
+      context.blackboard.set(
+        _forCustomPasses
+            ? kCustomPassSpotShadowInfoBlackboardKey
+            : kSpotShadowInfoBlackboardKey,
+        spotInfo,
+      );
     }
     // A pooled atlas is this view's for the rest of the frame, since its pool
     // renders nothing else until the view's next frame. A cached tile
@@ -605,7 +756,12 @@ class ShadowPass extends RenderGraphPass {
     }
     final shadowUniform = _shadowUniform;
     if (shadowUniform != null) {
-      context.blackboard.set(kShadowUniformBlackboardKey, shadowUniform);
+      context.blackboard.set(
+        _forCustomPasses
+            ? kCustomPassShadowUniformBlackboardKey
+            : kShadowUniformBlackboardKey,
+        shadowUniform,
+      );
     }
   }
 
@@ -854,6 +1010,185 @@ class ShadowPass extends RenderGraphPass {
     ShadowAtlasTile tile,
     gpu.Texture source,
   ) => _encodeCopy(pass, _viewport(tile), source);
+
+  // Draws the casters [wanted] accepts, or all, into a virtual shadow page.
+  void _encodeVirtualPage(
+    gpu.RenderPass pass,
+    RenderGraphContext context,
+    VirtualShadowPageDraw page,
+    bool Function(RenderItem)? wanted,
+    double? lodScale,
+  ) {
+    pass.setViewport(page.viewport);
+    final encoder = ShadowEncoder(
+      pass,
+      context.transientsBuffer,
+      page.matrix,
+      _casterCameraPosition,
+      page.casterFaces,
+      casterChannelMask: page.casterChannelMask,
+      lodScale: lodScale,
+    );
+    _renderScene.cull(
+      encoder.frustum,
+      wanted == null
+          ? encoder.submitCulled
+          : (item) {
+              if (wanted(item)) encoder.submitCulled(item);
+            },
+    );
+    encoder.flush();
+  }
+
+  // Draws the still casters of the pages that need them into the static pool.
+  void _renderVirtualStatic(
+    RenderGraphContext context,
+    VirtualShadowUpdate update,
+  ) {
+    final atlas = update.staticAtlas;
+    if (atlas == null || update.staticSlots.isEmpty) return;
+    final pages = update.staticPages;
+    for (final caster in update.pageCasters) {
+      caster.prepare(context, pages);
+    }
+    final commandBuffer = context.beginCommandBuffer();
+    final pass = commandBuffer.createRenderPass(
+      gpu.RenderTarget.singleColor(
+        gpu.ColorAttachment(
+          texture: atlas,
+          // Never cleared by the pass, as the atlas itself.
+          loadAction: gpu.LoadAction.load,
+        ),
+        depthStencilAttachment: gpu.DepthStencilAttachment(
+          texture: update.staticDepth!,
+          depthClearValue: 1.0,
+        ),
+      ),
+    );
+    final white = Material.getWhitePlaceholderTexture();
+    if (update.isStaticNew) _encodeCopy(pass, update.poolTile, white);
+    for (final page in pages) {
+      if (!update.isStaticNew) _encodeCopy(pass, page.viewport, white);
+      _encodeVirtualPage(
+        pass,
+        context,
+        page,
+        (item) => !update.isDynamic(item),
+        update.lodScaleOf(page.viewport),
+      );
+    }
+    for (final caster in update.pageCasters) {
+      caster.draw(pass, context, pages);
+    }
+    context.finishCommandBuffer(commandBuffer);
+  }
+
+  // Draws the groups of pages into a target of their own and returns it.
+  gpu.Texture? _renderVirtualGroups(
+    RenderGraphContext context,
+    VirtualShadowUpdate update,
+  ) {
+    if (update.groups.isEmpty) return null;
+    const size = VirtualShadowPageGroup.targetSize;
+    final target = context.texturePool.acquire(
+      const TransientTextureDescriptor.color(
+        width: size,
+        height: size,
+        format: gpu.PixelFormat.r32Float,
+        debugName: 'virtual_shadow_groups',
+      ),
+    );
+    final depth = context.texturePool.acquire(
+      TransientTextureDescriptor.depth(
+        width: size,
+        height: size,
+        format: gpu.gpuContext.defaultDepthStencilFormat,
+        debugName: 'virtual_shadow_groups_depth',
+      ),
+    );
+    final commandBuffer = context.beginCommandBuffer();
+    final pass = commandBuffer.createRenderPass(
+      gpu.RenderTarget.singleColor(
+        gpu.ColorAttachment(
+          texture: target,
+          clearValue: Vector4(1.0, 1.0, 1.0, 1.0),
+        ),
+        depthStencilAttachment: gpu.DepthStencilAttachment(
+          texture: depth,
+          depthClearValue: 1.0,
+        ),
+      ),
+    );
+    for (final group in update.groups) {
+      _encodeVirtualPage(
+        pass,
+        context,
+        group.draw,
+        group.draw.casters == VirtualShadowCasterSet.moving
+            ? update.isDynamic
+            : null,
+        update.lodScaleOf(group.draw.viewport),
+      );
+    }
+    context.finishCommandBuffer(commandBuffer);
+    return target;
+  }
+
+  // Copies the pages of the groups from [source] over what their slots hold,
+  // where they are nearer to the light.
+  void _encodeGroupCopies(
+    gpu.RenderPass pass,
+    RenderGraphContext context,
+    VirtualShadowUpdate update,
+    gpu.Texture source,
+  ) {
+    const page = kVirtualShadowPageTexels;
+    const size = VirtualShadowPageGroup.targetSize;
+    final width = update.atlas.width;
+    final height = update.atlas.height;
+    final corners = <double>[];
+    for (final group in update.groups) {
+      for (var i = 0; i < group.pages.length; i++) {
+        final slot = update.pages[group.pages[i]].viewport;
+        final (sourceX, sourceY) = group.sources[i];
+        for (final (x, y) in const [
+          (0, 0),
+          (1, 0),
+          (0, 1),
+          (0, 1),
+          (1, 0),
+          (1, 1),
+        ]) {
+          corners
+            ..add(2.0 * (slot.x + x * page) / width - 1.0)
+            ..add(1.0 - 2.0 * (slot.y + y * page) / height)
+            ..add((sourceX + x * page) / size)
+            ..add((sourceY + y * page) / size);
+        }
+      }
+    }
+    final vertices = Float32List.fromList(corners);
+    pass.setViewport(gpu.Viewport(width: width, height: height));
+    pass.clearBindings();
+    pass.bindPipeline(
+      resolvePipeline(
+        _groupVertexShader,
+        _copyFragmentShader,
+        vertexLayout: _groupLayout,
+      ),
+    );
+    pass.setColorBlendEnable(false);
+    pass.setCullMode(gpu.CullMode.none);
+    pass.setPrimitiveType(gpu.PrimitiveType.triangle);
+    pass.setDepthWriteEnable(true);
+    pass.setDepthCompareOperation(gpu.CompareFunction.lessEqual);
+    pass.bindVertexBuffer(instanceTransients.emplaceTyped(vertices));
+    pass.bindTexture(
+      _copyFragmentShader.cachedUniformSlot('source_texture'),
+      source,
+    );
+    drawCompat(pass, vertices.length ~/ 4);
+  }
 
   /// Replays [source] into [viewport] of the atlas, as [_encodeTileCopy].
   void _encodeCopy(

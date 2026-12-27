@@ -9,7 +9,12 @@
 
 #ifndef FLUTTER_SCENE_SKIP_SHADOWS
 #define SHADOW_TEXEL_SIZE frag_info.shadow_texel_size
+#include <perspective_shadow_slope.glsl>
 #include <directional_shadow.glsl>
+#ifndef FLUTTER_SCENE_NO_VIRTUAL_SHADOWS
+#include <shadow_cube_face.glsl>
+#include <virtual_shadow.glsl>
+#endif
 
 // Samples the caster depth for the soft-shadow blocker search, with the
 // same tile mapping as ShadowTap and no comparison.
@@ -323,6 +328,14 @@ float SampleShadow(highp vec3 world_pos, vec3 n) {
   // A single `return` (no early return inside the loop) also avoids a
   // nested-loop pattern that crashes a Direct3D shader compiler.
   if (fade < 1.0) {
+#ifndef FLUTTER_SCENE_NO_VIRTUAL_SHADOWS
+    // A virtual shadow map takes the place of the cascades, and marks itself
+    // with a negative count.
+    if (count < 0) {
+      shadow_sum = SampleVirtualShadow(biased_world_pos, n);
+      weight = 1.0;
+    }
+#endif
     for (int i = 0; i < count; i++) {
       // No break: the remaining cascades fall through this test instead, so
       // the loop has a single exit.
@@ -645,30 +658,6 @@ float EvaluateSpotCookie(int light_row, highp vec3 world_pos) {
 #endif  // punctual fetch helpers
 
 #ifndef FLUTTER_SCENE_SKIP_SHADOWS
-// Analytical receiver-plane depth gradient (dz/du, dz/dv) in spot-tile UV space
-// for a perspective shadow matrix `m`, NDC point `proj`, and smooth geometric
-// normal `n`. Keeps wide soft-shadow PCF kernels acne-free on tilted surfaces
-// without screen-derivative triangle seams. Single-return so the surrounding
-// punctual loop emits no nested do/break loop.
-highp vec2 PerspectiveReceiverPlaneDepthSlope(highp mat4 m, highp vec3 proj,
-                                              vec3 n) {
-  highp vec2 slope = vec2(0.0);
-  highp vec3 r0 = vec3(m[0][0], m[1][0], m[2][0]);
-  highp vec3 r1 = vec3(m[0][1], m[1][1], m[2][1]);
-  highp vec3 r2 = vec3(m[0][2], m[1][2], m[2][2]);
-  highp vec3 r3 = vec3(m[0][3], m[1][3], m[2][3]);
-  highp vec3 gu = 0.5 * (r0 - proj.x * r3);
-  highp vec3 gv = 0.5 * (r1 - proj.y * r3);
-  highp vec3 gz = r2 - proj.z * r3;
-  highp float det = dot(cross(gu, gv), n);
-  if (abs(det) > 1e-6) {
-    slope = clamp(
-        vec2(dot(cross(gz, gv), n), dot(cross(gu, gz), n)) / det,
-        vec2(-2.0), vec2(2.0));
-  }
-  return slope;
-}
-
 // One shadow comparison tap for a spot: places the tile `uv` in the spot's
 // atlas tile `rect` (top-left xy, extent zw, in atlas UV) and returns 1 lit / 0
 // shadowed. `uv` is clamped to `bounds`, the tile's outermost texel centers,
@@ -886,4 +875,111 @@ float SamplePointShadow(int light_row, highp vec3 world_pos, vec3 normal) {
   }
   return visibility;
 }
+
+#ifndef FLUTTER_SCENE_NO_VIRTUAL_SHADOWS
+// Virtual-shadow visibility (1 lit .. 0 shadowed) for the light in row
+// `light_row`, whose texel 8 holds its first map, negated. The rows are laid out
+// as SampleSpotShadowScaled and SamplePointShadow have them. A directional light
+// has its biases, softness and angular radius in texel 4, and its shadow's
+// strength, fade width and distance in texel 5.
+//
+// One function for every type, called once in the punctual loop, since each
+// call puts another copy of the lookup in the shader.
+float SampleVirtualPunctualShadow(int light_row, float type,
+                                  highp vec3 world_pos, vec3 normal,
+                                  float softness_scale) {
+  float visibility = 1.0;
+  highp vec4 l3 = FetchPunctualTexel(light_row, 3);
+  highp vec4 l4 = FetchPunctualTexel(light_row, 4);
+  highp vec4 l5 = FetchPunctualTexel(light_row, 5);
+  highp float map = -FetchPunctualTexel(light_row, 8).x;
+  highp vec3 proj;
+  highp vec2 slope;
+  highp float view_z;
+  highp float proj_a;
+  highp float half_width;
+  highp float depth_bias;
+  highp float softness;
+  highp float level = 0.0;
+  float strength = 1.0;
+  VirtualShadowSource source = VirtualShadowSource(
+      vec3(l3.w, 0.0, 0.0), vec3(0.0, l3.w, 0.0), false);
+  bool inside;
+  bool is_sun = type < 0.5;
+  if (is_sun) {
+    VirtualShadowSun sun = GetVirtualShadowSun(map);
+    vec3 along = cross(sun.up.xyz, sun.across.xyz);
+    proj = VirtualShadowSunPosition(
+        sun, OffsetShadowReceiver(world_pos, normal, -along, l4.y));
+    float facing = dot(normal, along);
+    facing = (facing < 0.0 ? -1.0 : 1.0) * max(abs(facing), 0.1);
+    highp float depth_scale = frag_info.light_space_matrix[1][1].z;
+    slope = -vec2(dot(normal, sun.across.xyz), dot(normal, sun.up.xyz)) /
+        facing * depth_scale;
+    view_z = 1.0;
+    inside = true;
+    proj_a = 0.0;
+    half_width = l4.w;
+    depth_bias = l4.x * depth_scale;
+    softness = l4.z;
+    level = VirtualShadowSunLevel(sun, proj.xy);
+    highp float fade = max(l5.y, l5.z * 0.1);
+    strength = l5.x *
+        (1.0 - smoothstep(l5.z - fade, l5.z, GetFragmentViewDepth()));
+  } else if (type > 1.5 && type < 2.5) {
+    highp mat4 m = mat4(l4, l5, FetchPunctualTexel(light_row, 6),
+                        FetchPunctualTexel(light_row, 7));
+    highp vec4 params = FetchPunctualTexel(light_row, 9);
+    highp vec4 clip = m * vec4(world_pos + normal * params.y, 1.0);
+    view_z = clip.w;
+    inside = view_z > 0.0;
+    proj = clip.xyz / max(view_z, 1e-4);
+    slope = PerspectiveReceiverPlaneDepthSlope(m, proj, normal);
+    proj.xy = proj.xy * 0.5 + 0.5;
+    proj_a = length(vec3(m[0][2], m[1][2], m[2][2]));
+    half_width = 1.0 / max(length(vec3(m[0][0], m[1][0], m[2][0])), 1e-4);
+    depth_bias = params.x;
+    softness = params.z;
+  } else {
+    highp vec3 from_light =
+        world_pos + normal * l4.z - FetchPunctualTexel(light_row, 0).xyz;
+    float face = ShadowCubeFace(from_light);
+    highp vec3 local = ShadowCubeFaceVector(face, from_light);
+    view_z = local.z;
+    inside = view_z > 0.0;
+    highp float depth = max(view_z, 1e-4);
+    proj = vec3(local.xy / depth * 0.5 + 0.5, l4.x - l4.y / depth);
+    // The plane through the point, in the face's own frame.
+    highp vec3 n = ShadowCubeFaceVector(face, normal);
+    highp float facing = dot(n, local);
+    facing = (facing < 0.0 ? -1.0 : 1.0) * max(abs(facing), 0.1 * depth);
+    slope = clamp(-2.0 * l4.y * n.xy / facing, vec2(-2.0), vec2(2.0));
+    proj_a = l4.x;
+    half_width = 1.0;
+    depth_bias = l5.x;
+    softness = l4.w;
+    map += face;
+    if (type > 2.5) {
+      // A rect area light's rows hold its axes and size.
+      highp vec4 l2 = FetchPunctualTexel(light_row, 2);
+      source = VirtualShadowSource(
+          ShadowCubeFaceVector(face, l2.xyz * (l2.w * 0.5)),
+          ShadowCubeFaceVector(face, l3.xyz * (l3.w * 0.5)), true);
+    }
+  }
+  if (!is_sun) {
+    // Past the light's reach, or closer to it than its near plane, is lit.
+    inside = inside && all(greaterThanEqual(proj, vec3(0.0))) &&
+        all(lessThanEqual(proj, vec3(1.0)));
+    softness *= 0.004 * max(softness_scale, 0.0);
+    level = VirtualLocalShadowLevel(map, view_z, half_width, softness);
+  }
+  if (inside && strength > 0.0) {
+    visibility = SampleVirtualLocalShadow(map, proj, slope, view_z, proj_a,
+                                          half_width, depth_bias, softness,
+                                          level, source);
+  }
+  return mix(1.0, visibility, strength);
+}
+#endif
 #endif

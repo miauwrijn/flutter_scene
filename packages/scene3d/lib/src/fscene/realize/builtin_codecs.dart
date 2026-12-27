@@ -2044,6 +2044,61 @@ class RectAreaLightCodec
       get: (c) => c.light.range,
       set: (c, v) => c.light.range = v,
     ),
+    ComponentField.boolean(
+      'castsShadow',
+      defaultValue: false,
+      doc:
+          'Whether this light casts a shadow. Only a scene with a virtual '
+          'shadow map draws it.',
+      group: 'Shadows',
+      get: (c) => c.light.castsShadow,
+      set: (c, v) => c.light.castsShadow = v,
+    ),
+    ComponentField.number(
+      'shadowNear',
+      defaultValue: 0.05,
+      doc: 'Geometry closer to the panel center than this casts no shadow.',
+      group: 'Shadows',
+      constraints: const [Range.nonNegative()],
+      get: (c) => c.light.shadowNear,
+      set: (c, v) => c.light.shadowNear = v,
+    ),
+    ComponentField.number(
+      'shadowDepthBias',
+      defaultValue: 0.0,
+      doc: 'Depth bias used by shadow sampling.',
+      group: 'Shadows',
+      constraints: const [Range.nonNegative(), SoftRange(0, 0.1), Step(0.001)],
+      get: (c) => c.light.shadowDepthBias,
+      set: (c, v) => c.light.shadowDepthBias = v,
+    ),
+    ComponentField.number(
+      'shadowNormalBias',
+      defaultValue: 0.1,
+      doc: 'World-space normal offset used by shadow sampling.',
+      group: 'Shadows',
+      constraints: const [Range.nonNegative(), SoftRange(0, 1), Step(0.01)],
+      get: (c) => c.light.shadowNormalBias,
+      set: (c, v) => c.light.shadowNormalBias = v,
+    ),
+    ComponentField.number(
+      'shadowSoftness',
+      defaultValue: 12.0,
+      doc: 'How wide a soft shadow edge can get. 0 gives a hard edge.',
+      group: 'Shadows',
+      constraints: const [Range.nonNegative(), SoftRange(0, 32)],
+      get: (c) => c.light.shadowSoftness,
+      set: (c, v) => c.light.shadowSoftness = v,
+    ),
+    ComponentField.enumString(
+      'shadowCasterFaces',
+      values: ShadowCasterFaces.values,
+      defaultValue: ShadowCasterFaces.front,
+      doc: 'Caster faces rendered into the shadow map.',
+      group: 'Shadows',
+      get: (c) => c.light.shadowCasterFaces,
+      set: (c, v) => c.light.shadowCasterFaces = v,
+    ),
   ];
 
   @override

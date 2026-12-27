@@ -323,6 +323,18 @@
     "type": "fragment",
     "file": "shaders/flutter_scene_svgf_atrous.frag"
   },
+  "VirtualShadowDebugFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_virtual_shadow_debug.frag"
+  },
+  "VirtualShadowGroupVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_virtual_shadow_group.vert"
+  },
+  "VirtualShadowRequestsFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_virtual_shadow_requests.frag"
+  },
   "VsmConvertFragment": {
     "type": "fragment",
     "file": "shaders/flutter_scene_vsm_convert.frag"

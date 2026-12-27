@@ -45,6 +45,7 @@ import 'package:vector_math/vector_math.dart'
     show Frustum, Matrix3, Matrix4, Plane, Ray, Vector2, Vector3, Vector4;
 
 import 'ambient_occlusion.dart';
+import 'generated_assets/lighting_features.dart' show LightingFeature;
 import 'global_illumination.dart';
 import 'audio/audio_engine.dart';
 import 'auto_exposure.dart';
@@ -165,6 +166,11 @@ import 'render/taa_pass.dart';
 import 'render/irradiance_bake.dart';
 import 'package:scene3d/src/shader_variants/scene_entry_points.dart';
 import 'package:scene3d/src/shader_variants/exact_variants.dart';
+import 'virtual_shadow/virtual_shadow_frame.dart';
+import 'virtual_shadow/virtual_shadow_local_lights.dart';
+import 'virtual_shadow/virtual_shadow_map.dart';
+import 'virtual_shadow/virtual_shadow_page_cache.dart';
+import 'virtual_shadow/virtual_shadow_renderer.dart';
 
 /// Defines a common interface for managing a scene graph, allowing the addition and removal of [Nodes].
 ///
@@ -248,12 +254,14 @@ ShadowAtlasLayout? planShadowAtlas(
   SpotShadowFrame? spotShadowFrame,
   PointShadowFrame? pointShadowFrame, {
   bool hasColoredShadowCasters = false,
+  (int, int)? virtualShadowBlock,
   int Function()? deviceMaxDimension,
 }) {
   final light = lightComponent?.light;
   final cascaded = light != null && sunShadow == DirectionalShadowState.active;
   ShadowAtlasLayout? plan(int maxDimension) => ShadowAtlasLayout.plan(
     maxDimension: maxDimension,
+    reservedBlock: virtualShadowBlock,
     cascadeCount: cascaded ? light.shadowCascadeCount.clamp(1, 4) : 0,
     cascadeResolution: cascaded ? light.shadowMapResolution : 0,
     includeTransmissionTiles:
@@ -316,6 +324,8 @@ typedef _FrameLighting = ({
   PunctualLighting punctualLighting,
   SpotShadowFrame? spotShadowFrame,
   PointShadowFrame? pointShadowFrame,
+  // The spot and point lights' maps when lights cast from a virtual shadow map.
+  VirtualShadowLocalLights? virtualLights,
 });
 
 // What one render group shares among its views this frame.
@@ -323,7 +333,12 @@ typedef _GroupShared = ({
   Frustum? cullingFrustum,
   List<ShadowCascade>? cascades,
   _GroupShadows? shadows,
+  _GroupPages? pages,
 });
+
+// The virtual shadow map one render group shares among [viewCount] views, laid
+// out around [center].
+typedef _GroupPages = ({Object key, Vector3 center, int viewCount});
 
 // A render group's shadow atlas for one frame, rendered by whichever of its
 // views draws first and sampled by the rest.
@@ -415,6 +430,7 @@ base class Scene implements SceneGraph {
     _autoExposureState = null;
     _directionalShadowCache?.dispose();
     _directionalShadowCache = null;
+    _disposeVirtualShadows();
     _spotShadowCache?.dispose();
     _spotShadowCache = null;
     _pointShadowCache?.dispose();
@@ -1225,6 +1241,7 @@ base class Scene implements SceneGraph {
     _autoExposureState = null;
     _directionalShadowCache?.dispose();
     _directionalShadowCache = null;
+    _disposeVirtualShadows();
     _spotShadowCache?.dispose();
     _spotShadowCache = null;
     _pointShadowCache?.dispose();
@@ -1695,14 +1712,16 @@ base class Scene implements SceneGraph {
     DirectionalLightComponent? lightComponent,
     DirectionalShadowState sunShadow,
     SpotShadowFrame? spotShadowFrame,
-    PointShadowFrame? pointShadowFrame,
-  ) {
+    PointShadowFrame? pointShadowFrame, {
+    (int, int)? virtualShadowBlock,
+  }) {
     final layout = planShadowAtlas(
       lightComponent,
       sunShadow,
       spotShadowFrame,
       pointShadowFrame,
       hasColoredShadowCasters: _sceneHasColoredShadowCasters(),
+      virtualShadowBlock: virtualShadowBlock,
       deviceMaxDimension: () => gpu.gpuContext.maxTextureSize,
     );
     debugOnShadowAtlasPlanned?.call(layout);
@@ -1724,6 +1743,7 @@ base class Scene implements SceneGraph {
     required DirectionalShadowState sunShadow,
     required PunctualLighting punctualLighting,
     required List<ShadowCascade> cascades,
+    required VirtualShadowFrame? virtualShadow,
     required double time,
   }) {
     final reflectors = renderScene.planarReflectorComponents;
@@ -1867,6 +1887,7 @@ base class Scene implements SceneGraph {
             excludeNodes: lead.excludeNodes,
             punctualLighting: punctualLighting,
             cascades: cascades,
+            virtualShadow: virtualShadow,
             layerMask: lead.layerMask,
             fog: fog,
             time: time,
@@ -1938,38 +1959,16 @@ base class Scene implements SceneGraph {
     }());
     root.syncRenderItems();
     renderScene.rebuildIfDirty();
-    final lightComponent = renderScene.primaryDirectionalLight;
-    // The capture sees every direction, so only distance ranks the casters.
-    final captureViews = ShadowViewVolumes(eyes: [position]);
-    final spotShadowFrame = collectSpotShadows(
-      renderScene.spotLights,
-      views: captureViews,
-    );
-    final pointShadowFrame = collectPointShadows(
-      renderScene.pointLights,
-      views: captureViews,
-    );
-    final sunShadow = directionalShadowStateOf(lightComponent?.light);
-    final shadowAtlas = _planShadowAtlas(
-      lightComponent,
-      sunShadow,
-      spotShadowFrame,
-      pointShadowFrame,
-    );
-    final punctualLighting = _punctualLightBuffer.build(
-      directionals: renderScene.directionalLights,
-      primaryDirectional: lightComponent,
-      points: renderScene.pointLights,
-      spots: renderScene.spotLights,
-      areas: renderScene.rectAreaLights,
-      sphereAreas: renderScene.sphereAreaLights,
-      tubeAreas: renderScene.tubeAreaLights,
-      items: renderScene.items,
-      bvh: renderScene.bvh,
-      spotShadows: spotShadowFrame,
-      pointShadows: pointShadowFrame,
-      shadowAtlas: shadowAtlas,
-      enableFroxels: punctualLightClustering,
+    final (
+      :lightComponent,
+      :sunShadow,
+      :punctualLighting,
+      :spotShadowFrame,
+      :pointShadowFrame,
+      :virtualLights,
+    ) = _lightingForCapture(
+      // The capture sees every direction, so only distance ranks the casters.
+      ShadowViewVolumes(eyes: [position]),
     );
     final activeEnv = environment ?? Material.getDefaultEnvironmentMap();
     return _captureEnvironmentAt(
@@ -1989,6 +1988,7 @@ base class Scene implements SceneGraph {
       punctualLighting: punctualLighting,
       spotShadowFrame: spotShadowFrame,
       pointShadowFrame: pointShadowFrame,
+      virtualLights: virtualLights,
     );
   }
 
@@ -2008,6 +2008,7 @@ base class Scene implements SceneGraph {
     required PunctualLighting punctualLighting,
     required SpotShadowFrame? spotShadowFrame,
     required PointShadowFrame? pointShadowFrame,
+    required VirtualShadowLocalLights? virtualLights,
   }) {
     final pool = _probeCapturePool ??= TransientTexturePool();
     // Faces render with the cube-seam overscan widening so the assembled
@@ -2038,6 +2039,7 @@ base class Scene implements SceneGraph {
       punctualLighting: punctualLighting,
       spotShadowFrame: spotShadowFrame,
       pointShadowFrame: pointShadowFrame,
+      virtualLights: virtualLights,
       captureLinearColor: true,
       excludeNodes: excludeNodes,
     );
@@ -2060,6 +2062,7 @@ base class Scene implements SceneGraph {
     required PunctualLighting punctualLighting,
     required SpotShadowFrame? spotShadowFrame,
     required PointShadowFrame? pointShadowFrame,
+    required VirtualShadowLocalLights? virtualLights,
   }) {
     final faces = <gpu.Texture>[];
     for (var i = 0; i < cubeFaceBases.length; i++) {
@@ -2080,6 +2083,7 @@ base class Scene implements SceneGraph {
         punctualLighting: punctualLighting,
         spotShadowFrame: spotShadowFrame,
         pointShadowFrame: pointShadowFrame,
+        virtualLights: virtualLights,
       );
       faces.add(face);
     }
@@ -2129,30 +2133,15 @@ base class Scene implements SceneGraph {
     }());
     root.syncRenderItems();
     renderScene.rebuildIfDirty();
-    final lightComponent = renderScene.primaryDirectionalLight;
-    final spotShadowFrame = collectSpotShadows(renderScene.spotLights);
-    final pointShadowFrame = collectPointShadows(renderScene.pointLights);
-    final sunShadow = directionalShadowStateOf(lightComponent?.light);
-    final shadowAtlas = _planShadowAtlas(
-      lightComponent,
-      sunShadow,
-      spotShadowFrame,
-      pointShadowFrame,
-    );
-    final punctualLighting = _punctualLightBuffer.build(
-      directionals: renderScene.directionalLights,
-      primaryDirectional: lightComponent,
-      points: renderScene.pointLights,
-      spots: renderScene.spotLights,
-      areas: renderScene.rectAreaLights,
-      sphereAreas: renderScene.sphereAreaLights,
-      tubeAreas: renderScene.tubeAreaLights,
-      items: renderScene.items,
-      bvh: renderScene.bvh,
-      spotShadows: spotShadowFrame,
-      pointShadows: pointShadowFrame,
-      shadowAtlas: shadowAtlas,
-      enableFroxels: punctualLightClustering,
+    final (
+      :lightComponent,
+      :sunShadow,
+      :punctualLighting,
+      :spotShadowFrame,
+      :pointShadowFrame,
+      :virtualLights,
+    ) = _lightingForCapture(
+      null,
     );
     final chosen = renderScene.irradianceVolumeComponents.isNotEmpty
         ? renderScene.irradianceVolumeComponents.first
@@ -2186,6 +2175,7 @@ base class Scene implements SceneGraph {
       punctualLighting: punctualLighting,
       spotShadowFrame: spotShadowFrame,
       pointShadowFrame: pointShadowFrame,
+      virtualLights: virtualLights,
       renderView: _renderViewToTexture,
     );
   }
@@ -2652,6 +2642,202 @@ base class Scene implements SceneGraph {
   // first frame any visible caster is `shadowStatic` and dropped when none
   // are (or the light stops casting). See DirectionalShadowCache.
   DirectionalShadowCache? _directionalShadowCache;
+
+  /// Draws the scene's shadows into a virtual shadow map, in place of the
+  /// directional light's cascades and a tile for each spot and point light.
+  /// Null, the default, keeps those.
+  ///
+  /// The lights' own shadow distances, softness, and biases apply, and so does
+  /// [DirectionalLight.shadowFilter], except that [DirectionalShadowFilter.vsm]
+  /// draws with the default filter. The cascade settings, the lights' shadow
+  /// map resolutions, and colored shadow transmission do not apply.
+  ///
+  /// Every screen view and render texture keeps pages of its own, the views of
+  /// a [RenderViewGroup] with `sharedShadows` keep theirs together, and
+  /// environment captures share some that go when no capture is left. A custom
+  /// pass that asks for [RenderInput.shadowMap] still gets cascades and tiles,
+  /// which are then drawn besides.
+  ///
+  /// With [ShadowRefreshMode.onDemand] a light's pages keep their casters where
+  /// they were, but a page drawn later shows them where they are by then.
+  VirtualShadowMap? virtualShadowMap;
+
+  // The pages of each screen view by its index, of a view group by a
+  // [_GroupPages] key, of a render texture by its target, and of environment
+  // captures by [_captureShadowKey].
+  final Map<Object, VirtualShadowRenderer> _virtualShadows = {};
+  static const Object _captureShadowKey = #environmentCaptures;
+  final VirtualShadowLocalLights _virtualLocalLights =
+      VirtualShadowLocalLights();
+  final VirtualShadowLocalLights _captureLocalLights =
+      VirtualShadowLocalLights();
+  // Whether the frame's lights cast from pages rather than cascades and tiles.
+  bool _frameUsesVirtualShadows = false;
+
+  // The tiles for custom passes that read the shadow map beside a virtual one.
+  SpotShadowFrame? _customPassSpotShadows;
+  PointShadowFrame? _customPassPointShadows;
+
+  bool get _customPassReadsShadowMap => _passesWithInputs.any(
+    (pass) =>
+        pass is! GodRaysPass && pass.inputs.contains(RenderInput.shadowMap),
+  );
+
+  /// The pages of the first view's virtual shadow map, or null while there is
+  /// none.
+  @visibleForTesting
+  VirtualShadowPageCache? get debugVirtualShadowPages =>
+      _virtualShadows[0]?.cache;
+
+  /// The pages that environment captures share, or null while there are none.
+  @visibleForTesting
+  VirtualShadowPageCache? get debugVirtualShadowCapturePages =>
+      _virtualShadows[_captureShadowKey]?.cache;
+
+  /// The pages the first view group's views share, or null while none do.
+  @visibleForTesting
+  VirtualShadowPageCache? get debugVirtualShadowGroupPages =>
+      _virtualShadows[(0,)]?.cache;
+
+  /// Whether a compute shader finds the first view's pages.
+  @visibleForTesting
+  bool get debugVirtualShadowUsesCompute =>
+      _virtualShadows[0]?.pageMarks != null;
+
+  /// The views, or groups of them, that keep pages of their own.
+  @visibleForTesting
+  int get debugVirtualShadowViews => _virtualShadows.length;
+
+  void _disposeVirtualShadows() {
+    for (final renderer in _virtualShadows.values) {
+      renderer.dispose();
+    }
+    _virtualShadows.clear();
+    _virtualLocalLights.dispose();
+    _captureLocalLights.dispose();
+  }
+
+  // Whether lights cast from a virtual shadow map, given that [hasCasters].
+  bool _usesVirtualShadows({required bool hasCasters}) {
+    if (virtualShadowMap == null || _inWarmUp || !hasCasters) return false;
+    // Their page tables need this much.
+    if (gpu.gpuContext.maxTextureSize < 4096) return false;
+    if (!compiledOutLightingFeatures.contains(LightingFeature.virtualShadows)) {
+      return true;
+    }
+    debugWarnCompiledOutLightingFeatures(const {
+      LightingFeature.virtualShadows,
+    }, compiledOutLightingFeatures);
+    return false;
+  }
+
+  // Decides whether the frame of [views] draws a virtual shadow map. Once per
+  // frame, since the lights' rows say where their shadows are.
+  void _planVirtualShadow(
+    List<RenderView> views, {
+    required bool hasCasters,
+    required int groupCount,
+  }) {
+    _frameUsesVirtualShadows = _usesVirtualShadows(hasCasters: hasCasters);
+    if (virtualShadowMap == null) {
+      if (_virtualShadows.isNotEmpty) _disposeVirtualShadows();
+      return;
+    }
+    final screenViews = views.where((view) => view.target == null).length;
+    final targets = {
+      for (final view in [...this.views, ...views])
+        if (view.target case final target?) target,
+    };
+    final hasCaptures = renderScene.reflectionProbeComponents.any(
+      (probe) => probe.capturePending,
+    );
+    _virtualShadows.removeWhere((key, renderer) {
+      final isUsed = switch (key) {
+        int index => index < screenViews,
+        (int group,) => group < groupCount,
+        _captureShadowKey => hasCaptures,
+        _ => targets.contains(key),
+      };
+      if (!isUsed) renderer.dispose();
+      return !isUsed;
+    });
+  }
+
+  // The pages a view of [pixels] pixels gets, one for every 2048, which is the
+  // default 1024 at 1080p.
+  int _renderTexturePages(VirtualShadowMap settings, double pixels) =>
+      math.min(settings.maxPages, math.max(256, (pixels / 2048).ceil()));
+
+  // The lighting of an environment capture made outside a frame.
+  _FrameLighting _lightingForCapture(ShadowViewVolumes? views) {
+    final lightComponent = renderScene.primaryDirectionalLight;
+    final sunShadow = directionalShadowStateOf(lightComponent?.light);
+    final otherSuns = renderScene.otherDirectionalShadowCasters(lightComponent);
+    final areaCasters = [
+      for (final area in renderScene.rectAreaLights)
+        if (area.light.castsShadow) area.internalShadowCaster..takeSettings(),
+    ];
+    final settings =
+        _usesVirtualShadows(
+          hasCasters:
+              sunShadow == DirectionalShadowState.active ||
+              otherSuns.isNotEmpty ||
+              areaCasters.isNotEmpty ||
+              renderScene.spotLights.any((spot) => spot.light.castsShadow) ||
+              renderScene.pointLights.any((point) => point.light.castsShadow),
+        )
+        ? virtualShadowMap
+        : null;
+    final spotShadowFrame = collectSpotShadows(
+      renderScene.spotLights,
+      views: views,
+      budget: settings?.maxSpotShadows ?? kMaxSpotShadows,
+    );
+    final pointShadowFrame = collectPointShadows(
+      [...renderScene.pointLights, if (settings != null) ...areaCasters],
+      views: views,
+      budget: settings?.maxPointShadows ?? kMaxPointShadows,
+    );
+    final virtualMaps = settings == null
+        ? null
+        : _captureLocalLights.update(
+            settings,
+            spotShadowFrame,
+            pointShadowFrame,
+            views: views,
+            suns: otherSuns,
+          );
+    return (
+      lightComponent: lightComponent,
+      sunShadow: sunShadow,
+      punctualLighting: _punctualLightBuffer.build(
+        directionals: renderScene.directionalLights,
+        primaryDirectional: lightComponent,
+        points: renderScene.pointLights,
+        spots: renderScene.spotLights,
+        areas: renderScene.rectAreaLights,
+        sphereAreas: renderScene.sphereAreaLights,
+        tubeAreas: renderScene.tubeAreaLights,
+        items: renderScene.items,
+        bvh: renderScene.bvh,
+        spotShadows: spotShadowFrame,
+        pointShadows: pointShadowFrame,
+        shadowAtlas: virtualMaps != null
+            ? null
+            : _planShadowAtlas(
+                lightComponent,
+                sunShadow,
+                spotShadowFrame,
+                pointShadowFrame,
+              ),
+        virtualShadowMaps: virtualMaps,
+        enableFroxels: punctualLightClustering,
+      ),
+      spotShadowFrame: spotShadowFrame,
+      pointShadowFrame: pointShadowFrame,
+      virtualLights: virtualMaps == null ? null : _captureLocalLights,
+    );
+  }
 
   // Cross-frame cache for shadow-casting spot lights' static or on-demand
   // shadow tiles. Created lazily and dropped when no spot caches a tile.
@@ -3311,6 +3497,7 @@ base class Scene implements SceneGraph {
       environmentMap: environmentMap,
       transientsBuffer: transientsBuffer,
       pacingFrame: pacingFrame,
+      groupCount: groups.length,
     );
     final (
       :lightComponent,
@@ -3318,6 +3505,7 @@ base class Scene implements SceneGraph {
       :punctualLighting,
       :spotShadowFrame,
       :pointShadowFrame,
+      :virtualLights,
     ) = lighting;
     final shared = _prepareGroupShared(
       groups,
@@ -3360,6 +3548,7 @@ base class Scene implements SceneGraph {
         punctualLighting: punctualLighting,
         spotShadowFrame: spotShadowFrame,
         pointShadowFrame: pointShadowFrame,
+        virtualLights: virtualLights,
         capturePlanarReflections: identical(view, planarCaptureView),
         groupShared: shared[view],
         surfaceOverride: surfaceOverride,
@@ -3486,6 +3675,7 @@ base class Scene implements SceneGraph {
     required EnvironmentMap environmentMap,
     required TransientWriter transientsBuffer,
     required bool pacingFrame,
+    required int groupCount,
   }) {
     // The frame draws from here on, so the joint matrices the tick computed
     // (here or in update()) upload now, not on frames held above.
@@ -3543,31 +3733,67 @@ base class Scene implements SceneGraph {
     // Whether the sun's cascades render, decided once here for every view,
     // capture, and the punctual light rows, so their atlas layouts agree.
     final sunShadow = directionalShadowStateOf(lightComponent?.light);
+    final otherSuns = virtualShadowMap == null
+        ? const <DirectionalLightComponent>[]
+        : renderScene.otherDirectionalShadowCasters(lightComponent);
+    _planVirtualShadow(
+      views,
+      hasCasters:
+          sunShadow == DirectionalShadowState.active ||
+          otherSuns.isNotEmpty ||
+          visibleSpots.any((spot) => spot.light.castsShadow) ||
+          visiblePoints.any((point) => point.light.castsShadow) ||
+          visibleAreas.any((area) => area.light.castsShadow),
+      groupCount: groupCount,
+    );
+    final virtualSettings = _frameUsesVirtualShadows ? virtualShadowMap : null;
 
     // Select this frame's shadow-casting spots and point lights. Every view
     // shares the selection, so it favors lights any of them can see.
     // Built only when a light asks, so scenes without local shadows skip it.
     final shadowViews =
         visibleSpots.any((spot) => spot.light.castsShadow) ||
-            visiblePoints.any((point) => point.light.castsShadow)
+            visiblePoints.any((point) => point.light.castsShadow) ||
+            (virtualSettings != null &&
+                visibleAreas.any((area) => area.light.castsShadow))
         ? _shadowViewVolumes(views, viewSizeOf)
         : null;
     final spotShadowFrame = collectSpotShadows(
       visibleSpots,
       views: shadowViews,
       previous: _grantedShadowCasters,
+      budget: virtualSettings?.maxSpotShadows ?? kMaxSpotShadows,
     );
     final pointShadowFrame = collectPointShadows(
-      visiblePoints,
+      virtualSettings == null
+          ? visiblePoints
+          : [
+              ...visiblePoints,
+              for (final area in visibleAreas)
+                if (area.light.castsShadow)
+                  area.internalShadowCaster..takeSettings(),
+            ],
       views: shadowViews,
       previous: _grantedShadowCasters,
+      budget: virtualSettings?.maxPointShadows ?? kMaxPointShadows,
     );
-    final shadowAtlas = _planShadowAtlas(
-      lightComponent,
-      sunShadow,
-      spotShadowFrame,
-      pointShadowFrame,
-    );
+    final virtualMaps = virtualSettings == null
+        ? null
+        : _virtualLocalLights.update(
+            virtualSettings,
+            spotShadowFrame,
+            pointShadowFrame,
+            views: shadowViews,
+            suns: otherSuns,
+          );
+    final shadowAtlas = virtualMaps != null
+        ? null
+        : _planShadowAtlas(
+            lightComponent,
+            sunShadow,
+            spotShadowFrame,
+            pointShadowFrame,
+          );
 
     // Without directional cascades the atlas holds only spot and point tiles,
     // so the texture views and the first screen view share one render of it,
@@ -3591,6 +3817,7 @@ base class Scene implements SceneGraph {
     _sharedShadowAtlas =
         !debugDisableSharedShadowTiles &&
             anchor != null &&
+            virtualMaps == null &&
             sunShadow != DirectionalShadowState.active &&
             (spotShadowFrame != null || pointShadowFrame != null)
         ? SharedShadowAtlas(anchor.camera.position)
@@ -3617,9 +3844,35 @@ base class Scene implements SceneGraph {
       spotShadows: spotShadowFrame,
       pointShadows: pointShadowFrame,
       shadowAtlas: shadowAtlas,
+      virtualShadowMaps: virtualMaps,
       enableFroxels: punctualLightClustering,
     );
 
+    // Custom passes cannot read pages, so they get tiles as well.
+    final wantsTiles = virtualMaps != null && _customPassReadsShadowMap;
+    _customPassSpotShadows = !wantsTiles
+        ? null
+        : collectSpotShadows(
+            visibleSpots,
+            views: shadowViews,
+            previous: _grantedShadowCasters,
+          );
+    _customPassPointShadows = !wantsTiles
+        ? null
+        : collectPointShadows(
+            visiblePoints,
+            views: shadowViews,
+            previous: _grantedShadowCasters,
+          );
+
+    final _FrameLighting lighting = (
+      lightComponent: lightComponent,
+      sunShadow: sunShadow,
+      punctualLighting: punctualLighting,
+      spotShadowFrame: spotShadowFrame,
+      pointShadowFrame: pointShadowFrame,
+      virtualLights: virtualMaps == null ? null : _virtualLocalLights,
+    );
     // Pending reflection-probe captures render before any view. The frame's
     // cross-fade was resolved before this point, so a probe's very first
     // capture reaches the lighting one frame later.
@@ -3685,6 +3938,7 @@ base class Scene implements SceneGraph {
           punctualLighting: punctualLighting,
           spotShadowFrame: spotShadowFrame,
           pointShadowFrame: pointShadowFrame,
+          virtualLights: lighting.virtualLights,
         );
         if (deferredPipelineBuilds > deferred) continue;
         if (faceIndex + 1 >= cubeFaceBases.length) {
@@ -3721,6 +3975,7 @@ base class Scene implements SceneGraph {
           punctualLighting: punctualLighting,
           spotShadowFrame: spotShadowFrame,
           pointShadowFrame: pointShadowFrame,
+          virtualLights: lighting.virtualLights,
         );
       }
       // The probe stays pending, so it captures again next frame.
@@ -3736,13 +3991,7 @@ base class Scene implements SceneGraph {
         ),
       );
     }
-    return (
-      lightComponent: lightComponent,
-      sunShadow: sunShadow,
-      punctualLighting: punctualLighting,
-      spotShadowFrame: spotShadowFrame,
-      pointShadowFrame: pointShadowFrame,
-    );
+    return lighting;
   }
 
   void _flushLiveTextureMipmaps(
@@ -3792,6 +4041,7 @@ base class Scene implements SceneGraph {
       :punctualLighting,
       :spotShadowFrame,
       :pointShadowFrame,
+      :virtualLights,
     ) = lighting;
     // Texture-target views render first so screen views (and the HUD)
     // composite this frame's captures, the simple form of the
@@ -3840,6 +4090,7 @@ base class Scene implements SceneGraph {
         punctualLighting: punctualLighting,
         spotShadowFrame: spotShadowFrame,
         pointShadowFrame: pointShadowFrame,
+        virtualLights: virtualLights,
         captureLinearColor: target.linearColor,
         capturePlanarReflections:
             !target.linearColor && identical(view, planarCaptureView),
@@ -3988,6 +4239,7 @@ base class Scene implements SceneGraph {
       environmentMap: environmentMap,
       transientsBuffer: transientsBuffer,
       pacingFrame: false,
+      groupCount: groups.length,
     );
     final shared = _prepareGroupShared(
       groups,
@@ -4093,6 +4345,7 @@ base class Scene implements SceneGraph {
       punctualLighting: lighting.punctualLighting,
       spotShadowFrame: lighting.spotShadowFrame,
       pointShadowFrame: lighting.pointShadowFrame,
+      virtualLights: lighting.virtualLights,
       viewIndex: viewIndex,
       capturePlanarReflections: capturePlanarReflections,
       groupShared: groupShared,
@@ -4121,7 +4374,7 @@ base class Scene implements SceneGraph {
     Size2D Function(RenderView view) viewSizeOf,
   ) {
     final shared = <RenderView, _GroupShared>{};
-    for (final group in groups) {
+    for (final (index, group) in groups.indexed) {
       if (group.views.length < 2) continue;
       if (!group.sharedCulling && !group.sharedShadows) continue;
       final cameras = [for (final view in group.views) view.camera];
@@ -4135,7 +4388,15 @@ base class Scene implements SceneGraph {
       final light = lighting.lightComponent?.light;
       final castsDirectional =
           light != null && lighting.sunShadow == DirectionalShadowState.active;
-      if (group.sharedShadows && castsDirectional) {
+      final pages = lighting.virtualLights != null && group.sharedShadows
+          ? (
+              key: (index,),
+              center: cameras.first.position,
+              viewCount: group.views.length,
+            )
+          : null;
+      final sharesTiles = group.sharedShadows && lighting.virtualLights == null;
+      if (sharesTiles && castsDirectional) {
         combined = combinedViewCamera(cameras, sizes);
         if (combined != null) {
           // The combined projection ignores the aspect ratio, so any will do.
@@ -4153,7 +4414,7 @@ base class Scene implements SceneGraph {
           !castsDirectional &&
           (lighting.spotShadowFrame != null ||
               lighting.pointShadowFrame != null);
-      if (group.sharedShadows &&
+      if (sharesTiles &&
           !debugDisableSharedShadowTiles &&
           (cascades != null || spotOrPointOnly)) {
         // The frame's own spot and point atlas already serves its anchor
@@ -4167,12 +4428,18 @@ base class Scene implements SceneGraph {
             : SharedShadowAtlas(cameras.first.position);
         shadows = _GroupShadows(atlas, combined, sizes.first);
       }
-      if (frustum == null && cascades == null && shadows == null) continue;
+      if (frustum == null &&
+          cascades == null &&
+          shadows == null &&
+          pages == null) {
+        continue;
+      }
       for (final view in group.views) {
         shared[view] = (
           cullingFrustum: frustum,
           cascades: cascades,
           shadows: shadows,
+          pages: pages,
         );
       }
     }
@@ -4530,6 +4797,7 @@ base class Scene implements SceneGraph {
     required PunctualLighting punctualLighting,
     required SpotShadowFrame? spotShadowFrame,
     required PointShadowFrame? pointShadowFrame,
+    required VirtualShadowLocalLights? virtualLights,
     bool capturePlanarReflections = false,
     _GroupShared? groupShared,
     Surface? surfaceOverride,
@@ -4628,6 +4896,7 @@ base class Scene implements SceneGraph {
       punctualLighting: punctualLighting,
       spotShadowFrame: spotShadowFrame,
       pointShadowFrame: pointShadowFrame,
+      virtualLights: virtualLights,
       capturer: capturer,
       viewIndex: viewIndex,
       capturePlanarReflections: capturePlanarReflections,
@@ -4945,6 +5214,8 @@ base class Scene implements SceneGraph {
     required PunctualLighting punctualLighting,
     required SpotShadowFrame? spotShadowFrame,
     required PointShadowFrame? pointShadowFrame,
+    // Set when the lights cast from a virtual shadow map.
+    VirtualShadowLocalLights? virtualLights,
     RenderGraphCapturer? capturer,
     // The screen view index for stats attribution, or -1 for an offscreen
     // render (a render texture, a probe, a warm-up frame).
@@ -5049,8 +5320,36 @@ base class Scene implements SceneGraph {
         projection.scaleX > 0.0 &&
         projection.scaleY > 0.0 &&
         projection.far > projection.near;
+    final virtualSettings = virtualLights == null ? null : virtualShadowMap;
+    final isEnvironmentCapture = viewIndex < 0 && view.target == null;
+    final virtualMaxPages = virtualSettings == null
+        ? null
+        : isEnvironmentCapture
+        ? virtualSettings.maxCapturePages
+        : view.target != null
+        ? _renderTexturePages(
+            virtualSettings,
+            pixelSize.width * pixelSize.height,
+          )
+        : virtualSettings.maxPages;
+    final virtualPool = virtualSettings == null
+        ? null
+        : VirtualShadowRenderer.poolOf(
+            virtualSettings,
+            gpu.gpuContext.maxTextureSize,
+            maxPages: virtualMaxPages,
+          );
+    final virtualShadowBlock = virtualPool == null
+        ? null
+        : (virtualPool.width, virtualPool.height);
+    if (virtualShadowBlock != null) {
+      // These lights cast from pages instead of tiles.
+      spotShadowFrame = null;
+      pointShadowFrame = null;
+    }
     final cascades =
         light != null &&
+            virtualShadowBlock == null &&
             sunShadow == DirectionalShadowState.active &&
             projectionValid
         ? groupShared?.cascades ??
@@ -5066,7 +5365,9 @@ base class Scene implements SceneGraph {
     final wantGodRays =
         godRays.enabled &&
         projectionValid &&
-        cascades.isNotEmpty &&
+        (cascades.isNotEmpty ||
+            (virtualShadowBlock != null &&
+                sunShadow == DirectionalShadowState.active)) &&
         !debugActive;
 
     // A pure display-referred image warp; no depth, shadow, or camera
@@ -5177,6 +5478,7 @@ base class Scene implements SceneGraph {
     }
     final useColoredShadowTransmission =
         light != null &&
+        virtualShadowBlock == null &&
         usesColoredShadowTransmission(
           hasColoredCasters: hasColoredShadowCasters,
           filter: light.shadowFilter,
@@ -5193,7 +5495,38 @@ base class Scene implements SceneGraph {
       sunShadow,
       spotShadowFrame,
       pointShadowFrame,
+      virtualShadowBlock: virtualShadowBlock,
     );
+    final sharedPages = groupShared?.pages;
+    final virtualShadowRenderer = virtualShadowBlock == null
+        ? null
+        : _virtualShadows[isEnvironmentCapture
+                  ? _captureShadowKey
+                  : view.target ?? sharedPages?.key ?? viewIndex] ??=
+              VirtualShadowRenderer();
+    final virtualSun = sunShadow == DirectionalShadowState.active
+        ? light
+        : null;
+    final virtualShadow =
+        virtualShadowBlock != null && shadowAtlas != null && projectionValid
+        ? virtualShadowRenderer!.update(
+            settings: virtualShadowMap!,
+            light: virtualSun,
+            lightDirection:
+                lightDirection ?? light?.direction ?? Vector3(0.0, -1.0, 0.0),
+            localLights: virtualLights!,
+            depthOfField: isEnvironmentCapture ? null : depthOfField,
+            center: sharedPages?.center,
+            viewCount: sharedPages?.viewCount ?? 1,
+            maxPages: virtualMaxPages,
+            isCapture: isEnvironmentCapture,
+            camera: camera,
+            projection: projection,
+            pixelSize: pixelSize,
+            renderScene: renderScene,
+            layout: shadowAtlas,
+          )
+        : null;
 
     ShadowCachePlan? shadowCachePlan;
     SpotShadowCachePlan? spotShadowCachePlan;
@@ -5569,6 +5902,7 @@ base class Scene implements SceneGraph {
 
     if (shadowAtlas != null &&
         (cascades.isNotEmpty ||
+            virtualShadow != null ||
             spotShadowFrame != null ||
             pointShadowFrame != null)) {
       graph.addPass(
@@ -5577,6 +5911,7 @@ base class Scene implements SceneGraph {
           cascades: effectiveCascades,
           cascadeReceiverPlanes: cascadeReceiverPlanes,
           layout: shadowAtlas,
+          virtualShadow: virtualShadow,
           casterFaces: cascades.isNotEmpty
               ? light!.shadowCasterFaces
               : ShadowCasterFaces.front,
@@ -5599,6 +5934,7 @@ base class Scene implements SceneGraph {
           shared:
               groupShadows?.atlas ??
               (cascades.isEmpty &&
+                      virtualShadow == null &&
                       (view.target != null ||
                           identical(view, _sharedShadowAnchor))
                   ? _sharedShadowAtlas
@@ -5606,7 +5942,7 @@ base class Scene implements SceneGraph {
           // PostShadowInfo describes the directional cascades, so publish it
           // only when they exist (a spot-only atlas has no directional light).
           shadowUniform:
-              cascades.isNotEmpty &&
+              (cascades.isNotEmpty || virtualSun != null) &&
                   customInputs.contains(RenderInput.shadowMap)
               ? packPostShadowInfo(
                   effectiveCascades,
@@ -5614,10 +5950,56 @@ base class Scene implements SceneGraph {
                   light!.color * light.intensity,
                   atlas: shadowAtlas,
                   shadowStrength: light.shadowStrength,
+                  virtualShadow: virtualShadow?.frame,
                 )
               : null,
         ),
       );
+    }
+    if (virtualShadow != null && _customPassReadsShadowMap) {
+      final tileCascades = virtualSun == null
+          ? const <ShadowCascade>[]
+          : virtualSun.computeCascades(
+              camera,
+              pixelSize.width / pixelSize.height,
+              lightDirection,
+            );
+      final tileAtlas = _planShadowAtlas(
+        lightComponent,
+        sunShadow,
+        _customPassSpotShadows,
+        _customPassPointShadows,
+      );
+      if (tileAtlas != null) {
+        graph.addPass(
+          ShadowPass(
+            renderScene: renderScene,
+            cascades: tileCascades,
+            layout: tileAtlas,
+            casterFaces:
+                virtualSun?.shadowCasterFaces ?? ShadowCasterFaces.front,
+            casterChannelMask: virtualSun?.shadowCasterChannelMask ?? 0xFF,
+            cameraPosition: camera.position,
+            spotShadows: _customPassSpotShadows,
+            pointShadows: _customPassPointShadows,
+            directionalFilter:
+                virtualSun?.effectiveShadowFilter ??
+                DirectionalShadowFilter.rotatedPoisson,
+            directionalSoftness: virtualSun?.shadowSoftness ?? 0.0,
+            canvasCamera: camera,
+            forCustomPasses: true,
+            shadowUniform: virtualSun == null
+                ? null
+                : packPostShadowInfo(
+                    tileCascades,
+                    lightDirection ?? virtualSun.direction,
+                    virtualSun.color * virtualSun.intensity,
+                    atlas: tileAtlas,
+                    shadowStrength: virtualSun.shadowStrength,
+                  ),
+          ),
+        );
+      }
     }
     if (catcherBakes != null) {
       graph.addPass(
@@ -5628,6 +6010,7 @@ base class Scene implements SceneGraph {
           directionalLightDirection: lightDirection,
           punctualLighting: punctualLighting,
           cascades: effectiveCascades,
+          virtualShadow: virtualShadow?.frame,
           holdShadowVariant: sunShadow == DirectionalShadowState.paused,
         ),
       );
@@ -5646,6 +6029,7 @@ base class Scene implements SceneGraph {
         sunShadow: sunShadow,
         punctualLighting: punctualLighting,
         cascades: effectiveCascades,
+        virtualShadow: virtualShadow?.frame,
         time: DateTime.now().millisecondsSinceEpoch.remainder(100000) / 1000.0,
       );
       for (final pass in capturePasses) {
@@ -5772,6 +6156,7 @@ base class Scene implements SceneGraph {
         enableTaa ||
         ambientOcclusion.enabled ||
         wantContactShadows ||
+        (virtualShadow != null && !isEnvironmentCapture) ||
         wantCustomDepth;
     final aoSvgfState = wantAoSvgf
         ? (_aoSvgfStateFor(view, viewIndex)..prepareForFrame(_svgfRenderFrame))
@@ -5887,6 +6272,27 @@ base class Scene implements SceneGraph {
             previousViewProjection: prevViewProj,
             currentJitterNdc: currentJitterNdc,
             previousJitterNdc: prevJitterNdc,
+            primaryView: viewIndex >= 0,
+          ),
+        );
+      }
+      if (virtualShadow != null && !isEnvironmentCapture) {
+        graph.addPass(
+          virtualShadowRenderer!.requestPass(
+            settings: virtualShadowMap!,
+            localLights: virtualLights!,
+            frame: virtualShadow.frame,
+            camera: camera,
+            projection: projection,
+            pixelSize: pixelSize,
+            filterReach: virtualSun == null
+                ? 0.0
+                : maxReceiverSoftness + virtualSun.shadowNormalBias.abs(),
+            renderScene: renderScene,
+            cameraForward: cameraForward,
+            layerMask: view.layerMask,
+            frustum: cullingFrustum ?? cullingFrustumOf(camera, pixelSize),
+            cullingPlanes: view.cullingPlanes,
             primaryView: viewIndex >= 0,
           ),
         );
@@ -6016,6 +6422,7 @@ base class Scene implements SceneGraph {
         excludeNodes: excludeNodes,
         punctualLighting: punctualLighting,
         cascades: effectiveCascades,
+        virtualShadow: virtualShadow?.frame,
         // The cone mode needs the bent normal; fall back to the simple
         // estimate when the chain does not carry one.
         specularOcclusionMode:
@@ -6509,6 +6916,24 @@ base class Scene implements SceneGraph {
           output: output,
           dimensions: pixelSize,
           reach: reach,
+        ),
+      );
+    }
+
+    if (virtualShadow != null &&
+        virtualShadowMap!.debugView != VirtualShadowDebugView.none) {
+      displaySteps.add(
+        (output) => virtualShadowRenderer!.debugPass(
+          settings: virtualShadowMap!,
+          light: light ?? DirectionalLight(),
+          lightDirection:
+              lightDirection ?? light?.direction ?? Vector3(0.0, -1.0, 0.0),
+          frame: virtualShadow.frame,
+          camera: camera,
+          projection: projection,
+          pixelSize: pixelSize,
+          localLights: virtualLights!,
+          output: output,
         ),
       );
     }

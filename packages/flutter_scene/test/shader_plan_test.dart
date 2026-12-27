@@ -146,6 +146,7 @@ void main() {
       'FLUTTER_SCENE_NO_PARALLAX_REFLECTION',
       'FLUTTER_SCENE_NO_POINT_SHADOWS',
       'FLUTTER_SCENE_NO_SPOT_SHADOWS',
+      'FLUTTER_SCENE_NO_VIRTUAL_SHADOWS',
     ]);
     expect(
       shadowed.source,
@@ -155,6 +156,7 @@ void main() {
       '#define FLUTTER_SCENE_NO_PARALLAX_REFLECTION\n'
       '#define FLUTTER_SCENE_NO_POINT_SHADOWS\n'
       '#define FLUTTER_SCENE_NO_SPOT_SHADOWS\n'
+      '#define FLUTTER_SCENE_NO_VIRTUAL_SHADOWS\n'
       '#include <flutter_scene_standard.frag>\n',
     );
     final cubeUnshadowed = plan.variants.firstWhere(
@@ -219,13 +221,32 @@ void main() {
     expect({for (final v in withoutParallax.variants) v.family}, {'Standard'});
   });
 
+  test('only an app that makes a virtual shadow map carries its lookup', () {
+    Iterable<bool> carries(List<String> entryPoints) => [
+      for (final variant in planShaders3D([
+        _standard,
+        for (final entryPoint in entryPoints) _entry(entryPoint),
+      ]).variants)
+        if (variant.features.has(ShaderFeature3D.shadows))
+          !variant.defines.contains(LightingFeature.virtualShadows.define),
+    ];
+    expect(carries([SceneEntryPoint.directionalLight]), [false, false]);
+    expect(
+      carries([
+        SceneEntryPoint.directionalLight,
+        SceneEntryPoint.virtualShadowMap,
+      ]),
+      [true, true],
+    );
+  });
+
   test('a feature the build compiled out is never planned', () {
     final plan = planShaders3D(
       [_standard, _entry(SceneEntryPoint.directionalLight)],
       compiledOutLighting: {LightingFeature.ambientOcclusion},
     );
-    // None of the six is left, so only the variants that sample the shadow
-    // atlas differ from the generic ones, in leaving out spot shadows.
+    // None of the lean ones is left, so only the variants that sample the
+    // shadow atlas differ from the generic ones, in leaving out spot shadows.
     expect(plan.variants, hasLength(2));
     for (final variant in plan.variants) {
       expect(variant.features.has(ShaderFeature3D.shadows), isTrue);

@@ -387,7 +387,7 @@ ShaderPlan3D planShaders3D(
 
   final sceneFeatures = sceneFeaturesReachableFrom(entryPoints);
   // The lighting features this build has that a variant can leave out, and
-  // the ones of them the app can reach. The first six are what a lean
+  // the ones of them the app can reach. The first are what a lean
   // generic variant leaves out, and the paths are the parts of shadow
   // sampling, which exist only in a variant that samples the shadow atlas.
   var lean = 0;
@@ -476,7 +476,7 @@ ShaderPlan3D planShaders3D(
     for (final set in lightingSets) {
       for (final shadows in set.shadowOptions) {
         final lighting = set.lean | set.base | (shadows ? set.paths : 0);
-        // The generic lean variant has none of the six and the full one all
+        // The generic lean variant has none of them and the full one all
         // of them, each with the base and every part of shadow sampling, so
         // either may be this variant already.
         final rest = base | (shadows ? paths : 0);

@@ -215,9 +215,17 @@ class EngineLightingUniforms {
       );
       fragInfo[116 + i] = cascades[i].boxSize;
     }
+    // A virtual shadow map takes the matrices and a negative count instead.
+    final virtualShadow = lighting.shadowMap == null
+        ? null
+        : lighting.virtualShadow;
+    virtualShadow
+      ?..pack(fragInfo, 52)
+      ..packSuns(fragInfo, 84);
     fragInfo[126] = lighting.environmentIntensity;
     fragInfo[127] = light != null ? 1.0 : 0.0;
-    fragInfo[128] = cascades.isEmpty ? 0.0 : 1.0;
+    final hasVirtualSun = virtualShadow?.hasDirectional ?? false;
+    fragInfo[128] = cascades.isEmpty && !hasVirtualSun ? 0.0 : 1.0;
     fragInfo[129] = light?.shadowDepthBias ?? 0.0;
     fragInfo[130] = light?.shadowNormalBias ?? 0.0;
     final atlas = lighting.shadowAtlas;
@@ -227,7 +235,7 @@ class EngineLightingUniforms {
     fragInfo[131] = cascadeResolution == null ? 0.0 : 1.0 / cascadeResolution;
     fragInfo[134] = light?.shadowFadeRange ?? 0.0;
     fragInfo[135] = light?.shadowSoftness ?? 0.0;
-    fragInfo[136] = cascades.length.toDouble();
+    fragInfo[136] = virtualShadow != null ? -1.0 : cascades.length.toDouble();
     // Geometric specular antialiasing at [138]/[139] (specular_aa_variance and
     // specular_aa_threshold). Defaults for every lit material; a material with
     // its own knobs overwrites these after packInto.
@@ -371,10 +379,14 @@ class EngineLightingUniforms {
     fragInfo[214] = light?.shadowLightBleedReduction.clamp(0.0, 0.95) ?? 0.2;
     fragInfo[215] = lighting.hasColoredShadowTransmission ? 1.0 : 0.0;
     // shadow_atlas_params [12..15] (more of the unused SH region). x is the
-    // spot plus point-shadow tile count, 0 disabling both; yz one cascade
-    // tile's extent in atlas UV, and w the cascades per atlas row.
-    fragInfo[12] = (lighting.spotShadowCount + lighting.pointShadowTileCount)
-        .toDouble();
+    // spot plus point-shadow tile count, plus the additional directional lights
+    // in a virtual shadow map, 0 disabling them all; yz one cascade tile's
+    // extent in atlas UV, and w the cascades per atlas row.
+    fragInfo[12] =
+        (lighting.spotShadowCount +
+                lighting.pointShadowTileCount +
+                (virtualShadow?.suns.length ?? 0))
+            .toDouble();
     final cascadeExtent = atlas?.cascadeUvExtent;
     fragInfo[13] = cascadeExtent?.x ?? 0.0;
     fragInfo[14] = cascadeExtent?.y ?? 0.0;
