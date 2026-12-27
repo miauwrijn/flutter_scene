@@ -55,6 +55,7 @@ class StreamedVirtualTexture extends VirtualTexture {
     int requestLifetime = 12,
     double lodBias = 0,
     int maxAnisotropy = 4,
+    Duration fadeDuration = const Duration(milliseconds: 250),
   }) {
     if (source.width < 1 || source.height < 1) {
       throw ArgumentError.value(source, 'source', 'has no texels');
@@ -105,6 +106,7 @@ class StreamedVirtualTexture extends VirtualTexture {
       requestLifetime: requestLifetime,
       lodBias: lodBias,
       maxAnisotropy: maxAnisotropy,
+      fadeDuration: fadeDuration,
     );
   }
 
@@ -119,6 +121,7 @@ class StreamedVirtualTexture extends VirtualTexture {
     required super.requestLifetime,
     required super.lodBias,
     required super.maxAnisotropy,
+    required super.fadeDuration,
   }) : super(
          atlasFormats: [
            for (var i = 0; i < layers.length; i++)
@@ -193,8 +196,11 @@ class StreamedVirtualTexture extends VirtualTexture {
     final missing = <VirtualTexturePage>[];
     for (final page in requested) {
       final load = _loads[page];
-      if (pool.isResident(page) || load?.layers != null) {
+      if (pool.isResident(page)) {
         available.add(page);
+      } else if (load?.layers != null) {
+        // It fades in from the page over it, so it waits for one on its way.
+        if (!_isLoading(page.parent)) available.add(page);
       } else if (load == null || load.shouldRetry(_clock.elapsed)) {
         missing.add(page);
       }
@@ -213,6 +219,9 @@ class StreamedVirtualTexture extends VirtualTexture {
     }
     return available;
   }
+
+  bool _isLoading(VirtualTexturePage page) =>
+      !pool.isResident(page) && (_loads[page]?.isOnItsWay ?? false);
 
   Future<void> _load(VirtualTexturePage page, _PageLoad load) async {
     final source = this.source;
@@ -408,6 +417,7 @@ Future<StreamedVirtualTexture> loadVirtualTexture(
   int requestLifetime = 12,
   double lodBias = 0,
   int maxAnisotropy = 4,
+  Duration fadeDuration = const Duration(milliseconds: 250),
 }) async {
   final prefix = '$name#';
   final packages = <String>{};
@@ -450,5 +460,6 @@ Future<StreamedVirtualTexture> loadVirtualTexture(
     requestLifetime: requestLifetime,
     lodBias: lodBias,
     maxAnisotropy: maxAnisotropy,
+    fadeDuration: fadeDuration,
   );
 }

@@ -114,6 +114,72 @@ void main() {
       expect(p.pendingCount, everything.length - 8);
     });
 
+    test('fades pages in from their parents, one level at a time', () {
+      final p = pool();
+      final wanted = _chain(p.layout, const VirtualTexturePage(0, 5, 2));
+      // The coarsest page has nothing to fade from.
+      p.update({const VirtualTexturePage(3, 0, 0)}, budget: 9, fadeStep: 0.1);
+      expect(p.fadingCount, 0);
+
+      Map<int, double> fades() => {
+        for (final e in p.entries) e.page.level: e.fade,
+      };
+      final first = p.update(wanted, budget: 9, fadeStep: 0.1);
+      // Two pages wait for the first, so it goes three times as fast.
+      expect(first.faded.single.page.level, 2);
+      expect(first.faded.single.fade, closeTo(0.3, 1e-9));
+      expect(fades(), {3: 1, 2: closeTo(0.3, 1e-9), 1: 0, 0: 0});
+      expect(p.fadingCount, 3);
+
+      var before = fades();
+      for (var i = 0; p.fadingCount > 0; i++) {
+        expect(i, lessThan(30));
+        final update = p.update(wanted, budget: 9, fadeStep: 0.1);
+        expect(update.mappingChanged, isFalse);
+        final now = fades();
+        for (var level = 0; level < 3; level++) {
+          expect(now[level]! - before[level]!, inInclusiveRange(0, 0.31));
+          if (now[level]! > 0) expect(now[level + 1], 1);
+        }
+        before = now;
+      }
+      expect(before.values.toSet(), {1});
+      expect(p.update(wanted, budget: 9, fadeStep: 0.1).faded, isEmpty);
+    });
+
+    test('a page that comes back under a finer one shows at once', () {
+      final p = pool();
+      const parent = VirtualTexturePage(1, 2, 1);
+      final wanted = _chain(p.layout, const VirtualTexturePage(0, 5, 2));
+      p
+        ..update(wanted, budget: 99)
+        ..invalidate((page) => page == parent)
+        ..update({const VirtualTexturePage(3, 0, 0)}, budget: 99);
+      expect(p.isResident(parent), isFalse);
+      final update = p.update(wanted, budget: 99, fadeStep: 0.1);
+      expect(update.bakes.single.page, parent);
+      expect(update.mappingChanged, isTrue);
+      expect(p.fadingCount, 0);
+    });
+
+    test('drops finer pages before the ones they fade in from', () {
+      final p = pool();
+      // The parents are asked for first here.
+      final a = _chain(p.layout, const VirtualTexturePage(0, 0, 0));
+      p
+        ..update(a.toList().reversed.toSet(), budget: 99)
+        ..update(a.toList().reversed.toSet(), budget: 99);
+      // Five more for the four slots left.
+      p.update({
+        ..._chain(p.layout, const VirtualTexturePage(0, 7, 7)),
+        const VirtualTexturePage(0, 6, 6),
+        const VirtualTexturePage(0, 7, 6),
+      }, budget: 99);
+      expect(p.residentCount, 8);
+      expect(p.isResident(const VirtualTexturePage(0, 0, 0)), isFalse);
+      expect(p.isResident(const VirtualTexturePage(1, 0, 0)), isTrue);
+    });
+
     test('bakes changed pages again in place', () {
       final p = pool();
       final wanted = _chain(p.layout, const VirtualTexturePage(0, 0, 0));

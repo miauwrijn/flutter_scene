@@ -30,7 +30,8 @@ struct VirtualTexture {
   highp vec4 sampling;
 };
 
-// Where to read: two neighboring levels and how far to blend to the second.
+// Where to read: the page found, the next coarser level, and how far to blend to
+// that one.
 struct VirtualTextureLookup {
   highp vec2 uv0;
   highp vec2 uv1;
@@ -91,9 +92,9 @@ void RequestVirtualTexturePage(VirtualTexture source, highp vec2 at,
 #endif
 
 // Finds the page for `at` (0 to 1 over the area) at `level`, or the nearest
-// coarser one that is in. Returns its atlas position in texels and the level
-// found.
-highp vec3 VirtualTextureFind(VirtualTexture source, sampler2D pages,
+// coarser one that is in. Returns its atlas position in texels, the level
+// found, and how far that page has faded in.
+highp vec4 VirtualTextureFind(VirtualTexture source, sampler2D pages,
                               highp vec2 at, highp float level) {
   // The levels sit in one texture: the finest at the left, the rest in a
   // column beside it.
@@ -102,17 +103,17 @@ highp vec3 VirtualTextureFind(VirtualTexture source, sampler2D pages,
   highp vec2 corner =
       level < 0.5 ? vec2(0.0) : vec2(finest, finest - 2.0 * side);
   highp vec2 cell = min(floor(at * side), vec2(side - 1.0));
-  highp vec4 entry =
-      floor(texelFetch(pages, ivec2(corner + cell), 0) * 255.0 + 0.5);
+  highp vec4 texel = texelFetch(pages, ivec2(corner + cell), 0);
+  highp vec4 entry = floor(texel * 255.0 + 0.5);
   highp float found = entry.z;
   highp float found_side = max(floor(finest / exp2(found) + 0.5), 1.0);
   highp vec2 in_page =
       at * found_side - min(floor(at * found_side), vec2(found_side - 1.0));
   highp float page_size = source.pool.x;
   highp float border = source.pool.y;
-  return vec3(entry.xy * (page_size + 2.0 * border) + border +
+  return vec4(entry.xy * (page_size + 2.0 * border) + border +
                   in_page * page_size,
-              found);
+              found, texel.w);
 }
 
 // The footprint in texels of `level`, cut off where filtering would leave the
@@ -122,7 +123,7 @@ highp vec4 VirtualTextureGradient(VirtualTexture source, highp float level,
   highp float texels = source.area.w * source.pool.x / exp2(level);
   highp vec2 x = dx * texels;
   highp vec2 y = dy * texels;
-  highp float reach = max(source.pool.y, 1.0);
+  highp float reach = 2.0 * source.pool.y - 1.0;
   x *= min(1.0, reach / max(length(x), 1e-6));
   y *= min(1.0, reach / max(length(y), 1e-6));
   return vec4(x / source.pool.zw, y / source.pool.zw);
@@ -135,17 +136,20 @@ VirtualTextureLookup VirtualTextureLookupLevel(VirtualTexture source,
   highp float last = max(source.sampling.z, 0.0);
   highp float wanted = clamp(level, 0.0, last);
   highp float level0 = floor(wanted);
-  highp vec3 found0 = VirtualTextureFind(source, pages, at, level0);
-  highp vec3 found1 =
-      VirtualTextureFind(source, pages, at, min(level0 + 1.0, last));
+  highp vec4 found0 = VirtualTextureFind(source, pages, at, level0);
+  // The level over the one found, since that is what a page fades in from. A
+  // page shows only once its parent is all the way in, so two are enough.
+  highp vec4 found1 =
+      VirtualTextureFind(source, pages, at, min(found0.z + 1.0, last));
   VirtualTextureLookup result;
   result.uv0 = found0.xy / source.pool.zw;
   result.uv1 = found1.xy / source.pool.zw;
   result.gradient0 = VirtualTextureGradient(source, found0.z, dx, dy);
   result.gradient1 = VirtualTextureGradient(source, found1.z, dx, dy);
-  result.blend = float(wanted - level0);
+  highp float blend = 1.0 - found0.w * (1.0 - max(wanted - found0.z, 0.0));
+  result.blend = float(blend);
   result.wanted_level = wanted;
-  result.level = mix(found0.z, found1.z, wanted - level0);
+  result.level = mix(found0.z, found1.z, blend);
   return result;
 }
 

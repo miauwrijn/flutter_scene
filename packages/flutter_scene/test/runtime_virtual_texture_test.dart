@@ -34,6 +34,18 @@ void main() {
 }
 ''';
 
+// The position again, in steps finer than a texel, and a wave of half a unit
+// around 0.5 in blue.
+const _steep = '''
+#include <virtual_texture_bake.glsl>
+out vec4 frag_color;
+void main() {
+  highp vec2 p = VirtualTexturePosition();
+  float wave = sin(p.x * 12.5663706) * VirtualTextureDetail(0.5);
+  frag_color = vec4(0.5 + p * 0.25, 0.5 + 0.5 * wave, 1.0);
+}
+''';
+
 // Neither the layer nor the texel size, so it reflects no bake block.
 const _plain = '''
 precision highp float;
@@ -118,6 +130,7 @@ fragment {
 
 const _shaders = {
   'position': _position,
+  'steep': _steep,
   'plain': _plain,
   'read': _read,
   'ask': _ask,
@@ -201,12 +214,14 @@ void main() async {
     int pageBudget = 1000,
     String shader = 'position',
     List<VirtualTextureLayer> layers = const [VirtualTextureLayer()],
+    Duration fadeDuration = Duration.zero,
   }) {
     final texture = RuntimeVirtualTexture(
       bakeShader: library[shader]!,
       layout: size ?? layout(),
       layers: layers,
       pageBudget: pageBudget,
+      fadeDuration: fadeDuration,
     );
     if (shader == 'position') {
       texture.setUniformBlockFromFloats('Paint', [0, 0, 0, 0]);
@@ -223,7 +238,8 @@ void main() async {
     2,
   );
 
-  // Draws [side] units of the surface around ([u], [v]) into 32 by 32 pixels.
+  // Draws [side] units of the surface around ([u], [v]) into 32 by 32 pixels,
+  // or [stretch] times as many of v.
   Future<Uint8List> draw(
     VirtualTexture texture,
     String shader,
@@ -231,6 +247,7 @@ void main() async {
     double v,
     double side, {
     int layer = 0,
+    double stretch = 1,
   }) {
     final target = gpu.gpuContext.createTexture(
       gpu.StorageMode.devicePrivate,
@@ -243,7 +260,7 @@ void main() async {
       for (final (x, y) in const [
         (-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), //
         (-1.0, -1.0), (1.0, 1.0), (1.0, -1.0), //
-      ]) ...[x, y, u + x * half, v - y * half],
+      ]) ...[x, y, u + x * half, v - y * half * stretch],
     ]);
     final commandBuffer = gpu.gpuContext.createCommandBuffer();
     final pass = commandBuffer.createRenderPass(
@@ -280,6 +297,8 @@ void main() async {
         sampler: gpu.SamplerOptions(
           minFilter: gpu.MinMagFilter.linear,
           magFilter: gpu.MinMagFilter.linear,
+          mipFilter: gpu.MipFilter.linear,
+          maxAnisotropy: texture.maxAnisotropy,
         ),
       );
     } else {
@@ -345,6 +364,99 @@ void main() async {
     expect(after[3], lessThanOrEqualTo(1));
   }, skip: skip);
 
+  test('a new page fades in, and then stays', () async {
+    final texture = create(fadeDuration: const Duration(hours: 1))..update();
+    expect(texture.isSettled, isTrue);
+    await look(texture, 5, 5, 2);
+    // Baked, and still see-through.
+    expect(texture.pool.pendingCount, 0);
+    expect(texture.pool.fadingCount, greaterThan(0));
+    expect(texture.isSettled, isFalse);
+    final before = await draw(texture, 'read', 5, 5, 2);
+    expect(before[3], greaterThanOrEqualTo(3));
+    expect(before[0], closeTo(127.5 + 5, 1.6));
+
+    texture
+      ..fadeDuration = const Duration(microseconds: 1)
+      ..update();
+    expect(texture.isSettled, isTrue);
+    expect((await draw(texture, 'read', 5, 5, 2))[3], lessThanOrEqualTo(1));
+    expect(
+      () => texture.fadeDuration = const Duration(seconds: -1),
+      throwsArgumentError,
+    );
+  }, skip: skip);
+
+  test('every level puts the surface in the same place', () async {
+    final texture = create(shader: 'steep')..update();
+    // Half a texel is 2 steps on the finest level and 8 two levels up.
+    for (final bias in [0.0, 0.5, 1.0, 1.7, 2.0]) {
+      texture.lodBias = bias;
+      await look(texture, 0.1, -0.2, 2);
+      final pixels = await draw(texture, 'read', 0.1, -0.2, 2);
+      expect(pixels[3], closeTo(bias, 1));
+      for (var i = 0; i < 32; i += 3) {
+        final at = (i * 32 + i) * 4;
+        final along = ((i + 0.5) / 32 - 0.5) * 2;
+        final reason = 'pixel $i at $bias';
+        expect(
+          pixels[at],
+          closeTo(127.5 + (0.1 + along) * 63.75, 1.2),
+          reason: reason,
+        );
+        expect(
+          pixels[at + 1],
+          closeTo(127.5 + (along - 0.2) * 63.75, 1.2),
+          reason: reason,
+        );
+      }
+    }
+  }, skip: skip);
+
+  test('detail fades out over the levels', () async {
+    final texture = create(shader: 'steep')..update();
+    final strengths = <double>[];
+    for (var level = 0; level < 4; level++) {
+      texture.lodBias = level.toDouble();
+      await look(texture, 0, 0, 2);
+      final pixels = await draw(texture, 'read', 0, 0, 2);
+      var strongest = 0.0;
+      for (var x = 0; x < 32; x++) {
+        final off = (pixels[(16 * 32 + x) * 4 + 2] - 127.5).abs();
+        strongest = off > strongest ? off : strongest;
+      }
+      strengths.add(strongest / 127.5);
+    }
+    // Texels of an eighth, a quarter, a half and all of the wave.
+    expect(strengths[0], greaterThan(0.8));
+    expect(strengths[1], inInclusiveRange(0.6, 0.95));
+    expect(strengths[2], inInclusiveRange(0.2, 0.7));
+    expect(strengths[3], lessThan(0.02));
+  }, skip: skip);
+
+  test('filtering a stretched footprint stays on its page', () async {
+    for (final anisotropy in [1, 4, 16]) {
+      final texture = create()
+        ..maxAnisotropy = anisotropy
+        ..update();
+      for (final stretch in [3.0, 7.9, 15.0]) {
+        VirtualTextureFeedback.decode(
+          await draw(texture, 'ask', 0, 0, 3.8, stretch: stretch),
+        );
+        texture.update();
+        final pixels = await draw(texture, 'read', 0, 0, 3.8, stretch: stretch);
+        for (var y = 0; y < 32; y++) {
+          final wantV = 127.5 + ((y + 0.5) / 32 - 0.5) * 3.8 * stretch;
+          expect(
+            pixels[(y * 32 + 16) * 4 + 1],
+            closeTo(wantV, 1.6),
+            reason: 'row $y stretched $stretch with $anisotropy',
+          );
+        }
+      }
+    }
+  }, skip: skip);
+
   test('the budget spreads the bakes over updates', () async {
     final texture = create(pageBudget: 2)..update();
     await look(texture, 0, 0, 4);
@@ -373,6 +485,32 @@ void main() async {
     expect(texture.isSettled, isTrue);
     for (var i = 0; i <= texture.requestLifetime; i++) {
       texture.update();
+    }
+    expect(texture.residencyBias, 0);
+  }, skip: skip);
+
+  test('pixels that want too much get coarser texels bit by bit', () async {
+    final texture = create(size: layout(columns: 8, rows: 6))
+      ..requestLifetime = 2
+      ..lodBias = -4
+      ..update();
+    // 64 pages of the finest level and their parents, for a pool of 48.
+    for (var i = 0; i < 35; i++) {
+      await look(texture, 0.1, 0.1, 31);
+    }
+    final bias = texture.residencyBias;
+    expect(bias, inExclusiveRange(1, 1.6));
+    expect(texture.isSettled, isTrue);
+    expect(texture.pool.requestedCount, lessThanOrEqualTo(48));
+    // It holds there instead of trying the finer level over and over.
+    for (var i = 0; i < 20; i++) {
+      await look(texture, 0.1, 0.1, 31);
+      expect(texture.residencyBias, bias);
+    }
+
+    texture.lodBias = 0;
+    for (var i = 0; i < 40; i++) {
+      await look(texture, 0.1, 0.1, 2);
     }
     expect(texture.residencyBias, 0);
   }, skip: skip);

@@ -788,8 +788,27 @@ void main() {
 ```
 
 Read tiling textures with
-`textureLod(map, p / tiling, VirtualTextureLod(tiling, map_size))`, and leave
-out procedural detail finer than `VirtualTextureTexelSize()`. Layers are RGBA8
+`textureLod(map, p / tiling, VirtualTextureLod(tiling, map_size))`.
+
+Every level is baked on its own and blended with the next, so each has to look
+like the finer one from farther away. Detail that is there on one level and gone
+on the next, such as stones left out above some texel size, appears out of
+nowhere as the camera comes closer. Fade procedural detail to its average
+instead. `VirtualTextureDetail(size)` is what a texel leaves of a pattern that
+repeats every `size` units, from 1 down to 0:
+
+```glsl
+// Pebbles that cover a fifth of the ground.
+float pebbles = mix(0.2, Pebbles(p), VirtualTextureDetail(pebble_spacing));
+
+// Noise averages to 0, so scale each octave.
+height += amplitude * VirtualTextureDetail(size) * NoiseSimplex2(p / size, i);
+```
+
+Take the slope of a height from both sides of the texel, a texel apart. A
+one-sided difference moves bumps by half a texel, which differs per level.
+
+Layers are RGBA8
 by default, so store linear colors gamma encoded, or give a layer another
 format with `layers: [VirtualTextureLayer(format: ...), ...]`.
 
@@ -910,7 +929,8 @@ The rest can change at any time:
 | --- | --- | --- |
 | `pageBudget` | 32 | Pages baked per update, in every layer. |
 | `lodBias` | 0 | Negative is sharper and may shimmer, positive is softer. |
-| `maxAnisotropy` | 4 | Higher keeps shallow angles sharper, for more pages. |
+| `maxAnisotropy` | 4 | Higher keeps shallow angles sharper, for more pages. Give a border of half of it. |
+| `fadeDuration` | 250 ms | How long a new page fades in over the coarser one it replaces. Zero shows it at once. |
 | `requestLifetime` | 12 | Updates a page stays wanted after a pixel asked for it. |
 
 | `scene.virtualTextureFeedback` | Default | What it does |
@@ -921,8 +941,8 @@ The rest can change at any time:
 | `maxInFlight` | 3 | Readbacks waited for at once. |
 | `occlusion` | true | Draws the rest of the scene too, so hidden surfaces ask for nothing. |
 
-When the pool cannot hold every page asked for, the finest levels are left out
-until the rest fits, and `residencyBias` says how many. Give it more pages, or
+When the pool cannot hold every page asked for, everything is read a little
+coarser until it fits, and `residencyBias` says by how many levels. Give it more pages, or
 raise `lodBias`. `requestRegion` asks for an area ahead of the camera, and
 `pool` lists what is in for a debug view.
 

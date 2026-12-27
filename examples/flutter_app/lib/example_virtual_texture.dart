@@ -66,6 +66,9 @@ class _ExampleVirtualTextureState extends State<ExampleVirtualTexture> {
       final ground = RuntimeVirtualTexture(
         bakeShader: library!['GroundBakeFragment']!,
         layout: VirtualTextureLayout(extent: _extent),
+        // The ground is seen at a shallow angle, where fewer samples blur the
+        // pebbles away while they are still large on screen.
+        maxAnisotropy: 8,
       );
       ground.bind(
         material.parameters,
@@ -148,7 +151,10 @@ class _ExampleVirtualTextureState extends State<ExampleVirtualTexture> {
   /// Lays round stones down the path as decals.
   static void _addStones(RuntimeVirtualTexture ground) {
     const size = 64;
-    Texture2D paint(List<double> Function(double x, double y) color) {
+    Texture2D paint(
+      TextureContent content,
+      List<double> Function(double x, double y) color,
+    ) {
       final bytes = Uint8List(size * size * 4);
       for (var i = 0; i < size * size; i++) {
         final x = (i % size + 0.5) / size * 2 - 1;
@@ -159,16 +165,16 @@ class _ExampleVirtualTextureState extends State<ExampleVirtualTexture> {
           bytes[i * 4 + channel] = (value * 255).round().clamp(0, 255);
         }
       }
-      return Texture2D.fromPixels(bytes, size, size);
+      return Texture2D.fromPixels(bytes, size, size, content: content);
     }
 
     final random = math.Random(3);
-    final color = paint((x, y) {
+    final color = paint(TextureContent.color, (x, y) {
       final shade = 0.62 + 0.08 * random.nextDouble();
       return [shade, shade * 0.98, shade * 0.93];
     });
     // The normal's x and z, then the roughness, as the bake shader stores them.
-    final normal = paint((x, y) {
+    final normal = paint(TextureContent.data, (x, y) {
       final rim = math.pow(math.sqrt(x * x + y * y), 8) * 0.35;
       return [0.5 + x * rim, 0.5 + y * rim, 0.7];
     });

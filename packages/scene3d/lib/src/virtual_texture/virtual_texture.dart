@@ -67,6 +67,7 @@ abstract class VirtualTexture {
     required int requestLifetime,
     required double lodBias,
     required int maxAnisotropy,
+    required Duration fadeDuration,
   }) : layers = List.unmodifiable(layers),
        pool = VirtualTexturePagePool(layout) {
     if (layers.isEmpty) {
@@ -83,6 +84,7 @@ abstract class VirtualTexture {
     this.requestLifetime = requestLifetime;
     this.lodBias = lodBias;
     this.maxAnisotropy = maxAnisotropy;
+    this.fadeDuration = fadeDuration;
     _id = _claimId(this);
     for (final format in atlasFormats) {
       _atlases.add(
@@ -222,7 +224,8 @@ abstract class VirtualTexture {
 
   /// How stretched a pixel's footprint may be before its level follows the long
   /// side, 1 to 16. Higher keeps surfaces at a shallow angle sharper, for more
-  /// samples and more pages. A border narrower than this blurs the difference.
+  /// samples and more pages. Filtering reaches up to twice the layout's border,
+  /// so a border of half this makes good use of it.
   int get maxAnisotropy => _maxAnisotropy;
   int _maxAnisotropy = 1;
   set maxAnisotropy(int value) {
@@ -234,19 +237,44 @@ abstract class VirtualTexture {
     }
   }
 
+  /// How long a page that comes in takes to fade in over the coarser one it
+  /// replaces, so that it does not pop. A page several levels finer than what is
+  /// there takes a little longer. Zero shows pages at once.
+  Duration get fadeDuration => _fadeDuration;
+  Duration _fadeDuration = Duration.zero;
+  set fadeDuration(Duration value) {
+    if (value.isNegative) {
+      throw ArgumentError.value(value, 'fadeDuration', 'must not be negative');
+    }
+    _fadeDuration = value;
+  }
+
+  // Since the last update.
+  final Stopwatch _sinceUpdate = Stopwatch()..start();
+
   final List<gpu.Texture> _atlases = [];
   late final gpu.Texture _pageTable;
   final List<_BoundMaterial> _bound = [];
   late final void Function() _onContextLost;
 
-  // When each page was last asked for, by update.
+  // When each page was last asked for, by update, and by a pixel.
   final Map<VirtualTexturePage, int> _requests = {};
+  final Map<VirtualTexturePage, int> _seen = {};
   int _updates = 0;
 
-  /// How many of the finest levels are left out because the pool cannot hold
-  /// every page asked for. Zero when it can. A larger pool lowers it.
-  int get residencyBias => _residencyBias;
-  int _residencyBias = 0;
+  /// How many levels coarser everything is than asked for, because the pool
+  /// cannot hold every page. Zero when it can. A larger pool lowers it.
+  ///
+  /// It follows what the pixels want a little at a time, so it does not show as
+  /// a jump. More pages at once than fit leave out the finest levels until it
+  /// has caught up.
+  double get residencyBias => _pressure + _droppedLevels;
+  double _pressure = 0;
+  // When, by update, it may go down again.
+  int _easeAt = 0;
+  int _easeDelay = 60;
+  bool _isEasing = false;
+  int _droppedLevels = 0;
 
   /// The pages the last [update] filled in.
   List<VirtualTexturePage> get lastFilled => _lastFilled;
@@ -266,8 +294,9 @@ abstract class VirtualTexture {
   /// everywhere. False until the first [update].
   bool get isReady => pool.isReady;
 
-  /// Whether every page asked for is in and up to date.
-  bool get isSettled => isReady && pool.pendingCount == 0;
+  /// Whether every page asked for is in, up to date, and done fading in.
+  bool get isSettled =>
+      isReady && pool.pendingCount == 0 && pool.fadingCount == 0;
 
   /// Whether [page], its border included, overlaps the rectangle.
   @internal
@@ -303,9 +332,20 @@ abstract class VirtualTexture {
     final side = layout.pagesPerSide(page.level);
     if (page.x < 0 || page.y < 0 || page.x >= side || page.y >= side) return;
     if (!hasPage(page)) return;
+    _request(page, _requests);
+  }
+
+  /// [requestPage], for a pixel that wants [page].
+  @internal
+  void requestSeenPage(VirtualTexturePage page) {
+    requestPage(page);
+    if (_requests[page] == _updates) _request(page, _seen);
+  }
+
+  void _request(VirtualTexturePage page, Map<VirtualTexturePage, int> into) {
     var wanted = page;
-    while (_requests[wanted] != _updates) {
-      _requests[wanted] = _updates;
+    while (into[wanted] != _updates) {
+      into[wanted] = _updates;
       if (wanted.level == layout.levelCount - 1) break;
       wanted = wanted.parent;
     }
@@ -363,10 +403,23 @@ abstract class VirtualTexture {
     requestPage(VirtualTexturePage(layout.levelCount - 1, 0, 0));
     final requested = _collectRequests();
     _updates++;
-    final update = pool.update(preparePages(requested), budget: pageBudget);
+    final fade = _fadeDuration.inMicroseconds;
+    final update = pool.update(
+      preparePages(requested),
+      budget: pageBudget,
+      fadeStep: fade == 0 ? 1 : _sinceUpdate.elapsedMicroseconds / fade,
+    );
+    _sinceUpdate.reset();
     _lastFilled = [for (final entry in update.bakes) entry.page];
     if (update.bakes.isNotEmpty) fillPages(update.bakes);
-    if (update.mappingChanged) _drawPageTable();
+    if (update.mappingChanged) {
+      _drawPageTable([
+        for (final entry in pool.entries)
+          if (entry.fade > 0) entry,
+      ]);
+    } else if (update.faded.isNotEmpty) {
+      _drawPageTable(update.faded);
+    }
     _packUniforms();
     for (final bound in _bound) {
       bound.push(this);
@@ -384,7 +437,11 @@ abstract class VirtualTexture {
   void fillPages(List<VirtualTexturePoolEntry> entries);
 
   Set<VirtualTexturePage> _collectRequests() {
-    _requests.removeWhere((_, asked) => _updates - asked >= _requestLifetime);
+    bool isOver(VirtualTexturePage _, int asked) =>
+        _updates - asked >= _requestLifetime;
+    _requests.removeWhere(isOver);
+    _seen.removeWhere(isOver);
+    _followPressure();
     final perLevel = List.filled(layout.levelCount, 0);
     for (final page in _requests.keys) {
       perLevel[page.level]++;
@@ -394,16 +451,51 @@ abstract class VirtualTexture {
     var bias = 0;
     var count = _requests.length;
     bool fits() =>
-        count <= layout.poolPageCount * (bias < _residencyBias ? 0.9 : 1);
+        count <= layout.poolPageCount * (bias < _droppedLevels ? 0.9 : 1);
     while (bias < layout.levelCount - 1 && !fits()) {
       count -= perLevel[bias];
       bias++;
     }
-    _residencyBias = bias;
+    _droppedLevels = bias;
     return {
       for (final page in _requests.keys)
         if (page.level >= bias) page,
     };
+  }
+
+  // Makes the pixels want coarser levels while the pages they ask for come close
+  // to filling the pool, and finer ones again when there is room. What was asked
+  // before a change counts until it lapses, so it takes slow steps, or it would
+  // swing back and forth.
+  void _followPressure() {
+    final askedAhead = _requests.length - _seen.length;
+    final room = math.max(
+      layout.poolPageCount - askedAhead,
+      layout.poolPageCount / 4,
+    );
+    final share = _seen.length / room;
+    if (share > 0.9) {
+      // Finer did not fit, so wait longer before trying it again.
+      if (_isEasing) _easeDelay = math.min(_easeDelay * 2, 600);
+      _isEasing = false;
+      _easeAt = _updates + _easeDelay;
+    } else if (_pressure == 0 || share >= 0.75) {
+      return;
+    } else if (share > 0.22 && _updates < _easeAt) {
+      // Where all pixels want one level, the next finer one takes four times as
+      // many pages at once.
+      return;
+    } else {
+      _isEasing = true;
+    }
+    // A level up, a quarter as many pages cover the same pixels.
+    final levels = (0.5 * math.log(math.max(share, 0.01) / 0.82) / math.ln2)
+        .clamp(-1.0, 1.0);
+    _pressure = (_pressure + levels / (2 * _requestLifetime)).clamp(
+      0.0,
+      layout.levelCount - 1.0,
+    );
+    if (_pressure == 0) _easeDelay = 60;
   }
 
   /// Keeps [parameters]'s samplers and uniforms pointed at this texture, until
@@ -477,7 +569,10 @@ abstract class VirtualTexture {
   /// Forgets every page, as after the GPU lost its textures.
   @protected
   @mustCallSuper
-  void reset() => pool.reset();
+  void reset() {
+    pool.reset();
+    _pressure = 0;
+  }
 
   /// What `virtual_texture.glsl` reads, for a raw shader's own uniform block of
   /// `vec4 area`, `vec4 pool`, and `vec4 sampling`. Refreshed by [update]; do
@@ -498,7 +593,7 @@ abstract class VirtualTexture {
       ..[5] = layout.borderSize.toDouble()
       ..[6] = layout.atlasWidth.toDouble()
       ..[7] = layout.atlasHeight.toDouble()
-      ..[8] = math.pow(2, _lodBias).toDouble()
+      ..[8] = math.pow(2, _lodBias + _pressure).toDouble()
       ..[9] = 1 / _maxAnisotropy
       ..[10] = isReady ? layout.levelCount - 1 : -1
       ..[11] = _id.toDouble();
@@ -513,19 +608,18 @@ abstract class VirtualTexture {
     }
   }
 
-  // Points every entry at the finest page over it. Coarse pages go
-  // first, so finer ones land on top.
-  void _drawPageTable() {
+  // Points every table entry under [entries] at them. Coarse pages go first, so
+  // finer ones land on top.
+  void _drawPageTable(List<VirtualTexturePoolEntry> entries) {
     final (width, height) = _pageTableSize(layout);
-    final entries = pool.entries.toList()
-      ..sort((a, b) => b.page.level.compareTo(a.page.level));
+    entries.sort((a, b) => b.page.level.compareTo(a.page.level));
     final count = entries.fold(0, (sum, entry) => sum + entry.page.level + 1);
     final quads = VirtualTextureQuads(count, width, height);
     final finest = layout.pagesPerSide(0);
     for (final entry in entries) {
       final page = entry.page;
       final slot = (entry.column + entry.row * 256).toDouble();
-      final level = page.level.toDouble();
+      final level = page.level + 0.5 * entry.fade;
       for (var table = 0; table <= page.level; table++) {
         final cells = 1 << (page.level - table);
         final cornerX = table == 0 ? 0 : finest;
@@ -543,7 +637,13 @@ abstract class VirtualTexture {
     final commandBuffer = gpu.gpuContext.createCommandBuffer();
     final pass = commandBuffer.createRenderPass(
       gpu.RenderTarget.singleColor(
-        gpu.ColorAttachment(texture: _pageTable, clearValue: Vector4.zero()),
+        gpu.ColorAttachment(
+          texture: _pageTable,
+          // Never cleared, even to start over: the coarsest page covers every
+          // entry. On Vulkan a texture first drawn with a clear is cleared again
+          // by every later pass.
+          loadAction: gpu.LoadAction.load,
+        ),
       ),
     );
     pass.bindPipeline(

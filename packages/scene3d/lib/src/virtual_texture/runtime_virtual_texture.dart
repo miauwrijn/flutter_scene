@@ -95,6 +95,7 @@ class RuntimeVirtualTexture extends VirtualTexture {
     super.requestLifetime = 12,
     super.lodBias = 0,
     super.maxAnisotropy = 4,
+    super.fadeDuration = const Duration(milliseconds: 250),
   }) : super(
          atlasFormats: [for (final layer in layers) layer.format],
          origin: Vector2(

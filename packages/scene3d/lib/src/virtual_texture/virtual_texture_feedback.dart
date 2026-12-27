@@ -125,7 +125,7 @@ class VirtualTextureFeedback {
       previous = word;
       if (word & 0xff == 0 || !seen.add(word)) continue;
       final high = word >> 24;
-      VirtualTexture.withId(word & 0xff)?.requestPage(
+      VirtualTexture.withId(word & 0xff)?.requestSeenPage(
         VirtualTexturePage(
           high >> 4,
           ((word >> 8) & 0xff) | ((high & 3) << 8),
