@@ -44,6 +44,7 @@
 * `MeshGeometry.sharingVertices` draws another fixed mesh's vertices with indices of its own, uploading only the indices, so one mesh can be drawn many times with a different subset of its triangles (a level-of-detail cut, a culled subset) without copying its vertices. `MeshGeometry.setIndexData` replaces a mesh's indices without uploading its vertices again, on fixed and updatable storage alike.
 * `buildMaterials` takes `includeDirectories`, directories of the app's own GLSL put on the include path after flutter_scene's `shaders/`, so `.fmat` materials can share code through `#include`. Editing a `.glsl` file in them recompiles the materials.
 * `RenderPassContext.drawObjects` draws the instances the color pass draws: those in view for a batch with `cullInstances`, cut to the mesh's `drawSelector`. It drew every instance of any batch whose bounds reached the view, so a large culled or level-of-detail batch cost a mask far more than it cost the color pass. A batch drawn whole binds the instance data the color pass already retains instead of packing it again. `RenderPassContext.primaryView` says whether a custom pass draws for a screen view.
+* `RenderPassContext.cameraInfo` (`PostCameraInfo`) carries the near plane the frame rasterizes with. A view fits its near plane to the visible content, but the block held the camera's own, so a custom pass that reconstructed points on the near plane put them where no geometry was clipped.
 
 ## 0.25.1
 

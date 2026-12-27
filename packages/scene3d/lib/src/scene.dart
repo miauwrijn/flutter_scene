@@ -6909,6 +6909,7 @@ base class Scene implements SceneGraph {
       previousJitterNdc: prevJitterNdc,
       historyStore: customHistoryStore,
       subSceneRenderer: subSceneRenderer,
+      primaryView: viewIndex >= 0,
     );
 
     // Custom effects on the linear HDR scene color, ping-ponging through
