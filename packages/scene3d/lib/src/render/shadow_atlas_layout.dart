@@ -1,5 +1,7 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
+import 'package:scene3d/src/light.dart';
 import 'package:vector_math/vector_math.dart';
 
 /// The largest edge the shadow atlas may take. 8192 is the common limit on
@@ -60,6 +62,7 @@ class ShadowAtlasLayout {
     required this.cascadeTransmissionTiles,
     required this.spotTiles,
     required this.pointTiles,
+    this.cookieTile,
   });
 
   /// Plans the atlas for [cascadeCount] cascades at [cascadeResolution], one
@@ -68,8 +71,9 @@ class ShadowAtlasLayout {
   /// an additional companion tile per cascade (indices `cascadeCount` to
   /// `2 * cascadeCount - 1` in the cascade grid) for colored translucent
   /// transmittance and nearest translucent depth. [reservedBlock] takes the
-  /// cascades' corner for something else, a virtual shadow map's pages. Returns
-  /// null when nothing casts.
+  /// cascades' corner for something else, a virtual shadow map's pages. A
+  /// nonzero [cookieResolution] adds the directional light's cookie tile.
+  /// Returns null when nothing casts.
   static ShadowAtlasLayout? plan({
     int cascadeCount = 0,
     int cascadeResolution = 0,
@@ -77,6 +81,7 @@ class ShadowAtlasLayout {
     List<int> spotResolutions = const [],
     List<int> pointFaceResolutions = const [],
     (int width, int height)? reservedBlock,
+    int cookieResolution = 0,
     int maxDimension = kShadowAtlasMaxDimension,
   }) {
     if (cascadeResolution <= 0 || reservedBlock != null) cascadeCount = 0;
@@ -95,6 +100,9 @@ class ShadowAtlasLayout {
         clampEdge(r * 2),
         clampEdge(r * 2),
       ],
+      // The directional light's cookie, after every shadow tile (see
+      // DirectionalLight.cookie).
+      if (cookieResolution > 0) clampEdge(cookieResolution),
     ];
     final cascadeRequest = cascadeCount == 0 ? 0 : clampEdge(cascadeResolution);
 
@@ -123,6 +131,7 @@ class ShadowAtlasLayout {
           // does, the layout grows past the limit rather than failing.
           atMinimum ? 1 << 30 : maxDimension,
           reservedBlock,
+          cookie: cookieResolution > 0,
         );
         if (layout != null) return layout;
         if (itemsAtMinimum) break;
@@ -137,8 +146,9 @@ class ShadowAtlasLayout {
     List<int> sizes,
     int spotCount,
     int maxDimension,
-    (int, int)? reservedBlock,
-  ) {
+    (int, int)? reservedBlock, {
+    bool cookie = false,
+  }) {
     final columns = totalCascadeSlots == 0
         ? 0
         : math.min(totalCascadeSlots, math.max(1, maxDimension ~/ cascadeEdge));
@@ -196,7 +206,11 @@ class ShadowAtlasLayout {
           ? allCascadeTiles.sublist(cascadeCount)
           : const [],
       spotTiles: best.tiles.sublist(0, spotCount),
-      pointTiles: best.tiles.sublist(spotCount),
+      pointTiles: best.tiles.sublist(
+        spotCount,
+        best.tiles.length - (cookie ? 1 : 0),
+      ),
+      cookieTile: cookie ? best.tiles.last : null,
     );
   }
 
@@ -266,7 +280,39 @@ class ShadowAtlasLayout {
   /// top half.
   final List<ShadowAtlasTile> pointTiles;
 
+  /// The directional light's cookie tile (see `DirectionalLight.cookie`),
+  /// null when the frame has none. The shadow pass copies the cookie into it
+  /// each frame.
+  final ShadowAtlasTile? cookieTile;
+
   /// A cascade tile's extent in atlas UV.
   Vector2 get cascadeUvExtent =>
       Vector2(cascadeResolution / width, cascadeResolution / height);
+}
+
+/// Writes [light]'s cookie to eight floats of [out] at [offset], as the two
+/// vec4s `SampleShadowCookie` (shadow_cookie.glsl) takes: the tile's edge in
+/// texels (0 for none), whether it repeats, and its top-left corner in atlas
+/// UV, then one over the cookie's size and its offset.
+void packShadowCookie(
+  Float32List out,
+  int offset,
+  DirectionalLight? light,
+  ShadowAtlasLayout? atlas,
+) {
+  final tile = atlas?.cookieTile;
+  if (light?.cookie == null || atlas == null || tile == null) {
+    out.fillRange(offset, offset + 8, 0.0);
+    return;
+  }
+  final rect = tile.uvRect(atlas.width, atlas.height);
+  out
+    ..[offset] = tile.size.toDouble()
+    ..[offset + 1] = light!.cookieRepeat ? 1.0 : 0.0
+    ..[offset + 2] = rect.x
+    ..[offset + 3] = rect.y
+    ..[offset + 4] = 1.0 / light.cookieSize.x
+    ..[offset + 5] = 1.0 / light.cookieSize.y
+    ..[offset + 6] = light.cookieOffset.x
+    ..[offset + 7] = light.cookieOffset.y;
 }

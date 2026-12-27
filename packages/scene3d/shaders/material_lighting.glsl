@@ -770,7 +770,8 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
     !defined(FLUTTER_SCENE_NO_DIRECTIONAL_LIGHT)
   if (frag_info.has_directional_light > 0.5 && frag_info.casts_shadow > 0.5 &&
       facing > 0.0) {
-    shadow = SampleShadow(v_position, GetWorldNormal());
+    shadow = SampleShadow(v_position, GetWorldNormal()) *
+             SampleDirectionalCookie(v_position);
 #ifndef FLUTTER_SCENE_NO_SHADOW_TRANSMISSION
     if (frag_info.cloud_shadow_offset.w > 0.5) {
       shadow_tint = SampleDirectionalShadowTransmission(

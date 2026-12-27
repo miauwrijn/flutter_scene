@@ -41,8 +41,11 @@ import 'package:scene3d/src/virtual_shadow/virtual_shadow_frame.dart';
 /// cascade_splits` (view-space split distance per cascade), `vec4
 /// light_direction` (xyz direction, w = cascade count), `vec4 light_color`,
 /// `vec4 cascade_atlas` (see [RenderPassContext.shadowInfo]), whose w is
-/// the light's [shadowStrength]. A [virtualShadow] takes the first two
-/// matrices' place and a count of -1, which only the engine's god rays read.
+/// the light's [shadowStrength], then the [cookieLight]'s cookie as `vec4
+/// cookie` and `vec4 cookie_transform` (see [packShadowCookie]). A
+/// [virtualShadow] takes the first two matrices' place and a count of -1,
+/// which only the engine's god rays read. A shader may declare only the
+/// leading fields it reads.
 ByteData packPostShadowInfo(
   List<ShadowCascade> cascades,
   Vector3 direction,
@@ -50,8 +53,9 @@ ByteData packPostShadowInfo(
   ShadowAtlasLayout? atlas,
   double shadowStrength = 1.0,
   VirtualShadowFrame? virtualShadow,
+  DirectionalLight? cookieLight,
 }) {
-  final f = Float32List(80); // 4 mat4 + 4 vec4
+  final f = Float32List(88); // 4 mat4 + 6 vec4
   final count = cascades.length < 4 ? cascades.length : 4;
   for (var i = 0; i < count; i++) {
     f.setRange(i * 16, i * 16 + 16, cascades[i].lightSpaceMatrix.storage);
@@ -75,6 +79,7 @@ ByteData packPostShadowInfo(
     f[78] = atlas.cascadeColumns.toDouble();
   }
   f[79] = shadowStrength.clamp(0.0, 1.0);
+  packShadowCookie(f, 80, cookieLight, atlas);
   return ByteData.sublistView(f);
 }
 

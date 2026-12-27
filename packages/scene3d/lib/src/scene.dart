@@ -248,9 +248,10 @@ enum AntiAliasingMode {
 
 /// Packs the frame's shadows into the shared atlas: the primary directional
 /// light's cascades when [sunShadow] is active, then each casting spot and
-/// point light at its own `shadowMapResolution`. Pure, and [sunShadow] is
-/// decided once per frame, so every view and capture of a frame plans the
-/// same layout the punctual light rows were stamped with. Transmission tiles
+/// point light at its own `shadowMapResolution`, then the directional light's
+/// cookie. Pure, and [sunShadow] is decided once per frame, so every view and
+/// capture of a frame plans the same layout the punctual light rows were
+/// stamped with. Transmission tiles
 /// are added when [hasColoredShadowCasters] and the light draws them (see
 /// [usesColoredShadowTransmission]).
 ///
@@ -288,6 +289,9 @@ ShadowAtlasLayout? planShadowAtlas(
       for (final caster in pointShadowFrame?.casters ?? const [])
         caster.light.shadowMapResolution,
     ],
+    cookieResolution: cascaded && light.cookie != null
+        ? light.shadowMapResolution
+        : 0,
   );
   final layout = plan(kShadowAtlasMaxDimension);
   if (layout == null || deviceMaxDimension == null) return layout;
@@ -6086,6 +6090,7 @@ base class Scene implements SceneGraph {
           hasColoredShadowCasters: useColoredShadowTransmission,
           onDemandStaticOnly: onDemandShadows,
           canvasCamera: camera,
+          cookieLight: light,
           shared:
               groupShadows?.atlas ??
               (cascades.isEmpty &&
@@ -6106,6 +6111,7 @@ base class Scene implements SceneGraph {
                   atlas: shadowAtlas,
                   shadowStrength: light.shadowStrength,
                   virtualShadow: virtualShadow?.frame,
+                  cookieLight: light,
                 )
               : null,
         ),

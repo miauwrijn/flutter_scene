@@ -198,6 +198,7 @@ const _frameworkShaderFiles = <String>[
   'surface_sway.glsl',
   'velocity_deformation.glsl',
   'ground_blend.glsl',
+  'shadow_cookie.glsl',
   'virtual_geometry_attributes.glsl',
   'virtual_geometry_cluster_state.glsl',
   'virtual_geometry_common.glsl',

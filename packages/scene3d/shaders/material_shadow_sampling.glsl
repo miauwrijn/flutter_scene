@@ -8,6 +8,7 @@
 // material_engine_lighting.glsl.
 
 #ifndef FLUTTER_SCENE_SKIP_SHADOWS
+#include <shadow_cookie.glsl>
 #define SHADOW_TEXEL_SIZE frag_info.shadow_texel_size
 #include <perspective_shadow_slope.glsl>
 #include <directional_shadow.glsl>
@@ -389,6 +390,17 @@ float SampleShadow(highp vec3 world_pos, vec3 n) {
   // Weight no cascade covered reads as lit.
   float shadow = shadow_sum + (1.0 - weight);
   return mix(shadow, 1.0, fade);
+}
+
+// The directional light's cookie at [world_pos] (1 = unaffected): its tile
+// of the shadow atlas, when the light has one (see shadow_cookie.glsl).
+float SampleDirectionalCookie(highp vec3 world_pos) {
+  float cookie = SampleShadowCookie(
+      shadow_map, world_pos, frag_info.directional_light_direction.xyz,
+      frag_info.directional_cookie, frag_info.directional_cookie_transform);
+  // Eased by the light's shadow strength (camera_position.w), at 0 of which
+  // the shadow atlas the cookie rides stops rendering.
+  return mix(1.0, cookie, frag_info.camera_position.w);
 }
 
 // Samples RGB shadow transmittance from colored translucent casters stored in

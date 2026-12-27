@@ -13,6 +13,7 @@ import 'package:scene3d/src/material/physically_based_material.dart'
 import 'package:scene3d/src/render/custom_render_pass.dart';
 import 'package:scene3d/src/render/frame_transients.dart';
 import 'package:scene3d/src/render/irradiance_field.dart';
+import 'package:scene3d/src/render/shadow_atlas_layout.dart';
 import 'package:scene3d/src/render/uniform_slots.dart';
 
 /// Packs the engine lighting half of the shared `FragInfo` uniform block and
@@ -26,8 +27,8 @@ import 'package:scene3d/src/render/uniform_slots.dart';
 /// [PhysicallyBasedMaterial] and `FmatMaterial` use it so the lighting
 /// packing lives in one place.
 class EngineLightingUniforms {
-  /// The float count of the full `FragInfo` block (864 bytes / 216 floats).
-  static const fragInfoFloatCount = 216;
+  /// The float count of the full `FragInfo` block (896 bytes / 224 floats).
+  static const fragInfoFloatCount = 224;
 
   /// Index of the `dielectric_f0` vec4 in `FragInfo`. [packInto] writes the
   /// standard 0.04 dielectric reflectance; a material with a non-default
@@ -386,6 +387,11 @@ class EngineLightingUniforms {
     fragInfo[213] = light?.cloudShadowOffset.y ?? 0.0;
     fragInfo[214] = light?.shadowLightBleedReduction.clamp(0.0, 0.95) ?? 0.2;
     fragInfo[215] = lighting.hasColoredShadowTransmission ? 1.0 : 0.0;
+    // directional_cookie [216..219] and directional_cookie_transform
+    // [220..223]: the cookie's atlas tile (its edge in texels, 0 for none;
+    // repeat; top-left corner in atlas UV) and its projection. A node outside
+    // the light's channels gets no sun and so no cookie.
+    packShadowCookie(fragInfo, 216, light, atlas);
     // shadow_atlas_params [12..15] (more of the unused SH region). x is the
     // spot plus point-shadow tile count, plus the additional directional lights
     // in a virtual shadow map, 0 disabling them all; yz one cascade tile's

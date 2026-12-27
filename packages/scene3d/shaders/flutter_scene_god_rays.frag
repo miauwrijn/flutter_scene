@@ -34,17 +34,22 @@ uniform PostCameraInfo {
 cam;
 
 // Per-cascade world->light-clip matrices, view-space split distances, the light
-// travel direction (xyz) with the cascade count in w, the light color, and the
+// travel direction (xyz) with the cascade count in w, the light color, the
 // cascades' atlas placement (xy one tile's UV extent, z cascades per row, w the
-// light's shadow strength).
+// light's shadow strength), and the light's cookie (see shadow_cookie.glsl and
+// packPostShadowInfo).
 uniform PostShadowInfo {
   mat4 light_space_matrix[4];
   vec4 cascade_splits;
   vec4 light_direction;
   vec4 light_color;
   vec4 cascade_atlas;
+  vec4 cookie;
+  vec4 cookie_transform;
 }
 shadow;
+
+#include <shadow_cookie.glsl>
 
 // params0: (intensity, density, anisotropy g, step count).
 // params1: (max distance, jitter, -, -). color: rgb tint * the light color.
@@ -213,10 +218,17 @@ void main() {
   float lit_sum = 0.0;
   for (int i = 0; i < kMaxSteps; i++) {
     if (i >= steps) break;
-    lit_sum += is_virtual
+    float lit = is_virtual
         ? VirtualShadowVisibility(virtual_start + float(i) * virtual_step)
         : ShadowVisibilityStep(lc0_0, dlc_0, lc0_1, dlc_1, lc0_2, dlc_2, lc0_3,
                                dlc_3, float(i), count);
+    // The light's cookie shapes the shafts as it shapes the lit surfaces.
+    if (lit > 0.0) {
+      lit *= SampleShadowCookie(
+          input_shadow, start_pos + step_vec * float(i),
+          shadow.light_direction.xyz, shadow.cookie, shadow.cookie_transform);
+    }
+    lit_sum += lit;
   }
   float avg_lit = lit_sum / float(steps);
 
