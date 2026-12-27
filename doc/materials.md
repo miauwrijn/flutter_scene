@@ -1354,6 +1354,71 @@ an optional extension that software rasterizers and some mobile drivers
 lack. Data and depth textures are sampled nearest; interpolate in the shader
 if needed.
 
+**A render texture can publish its view's depth.** There are no hardware
+depth textures or comparison samplers to rely on, so
+`RenderTexture(captureDepth: true)` publishes linear depth in an `r32Float`
+color texture, as `depthTexture` and as the live `depthSource` (nearest,
+clamped). Red holds the distance from the capture's camera along its forward
+axis, in world units, and the camera's far distance where nothing drew. The
+value does not depend on reversed depth or the fitted near plane.
+
+A material that compares against it has to work in the capture camera's space,
+not the camera drawing the material. Hand the material that camera's
+view-projection, position, and forward axis:
+
+```dart
+final depthTarget = RenderTexture(width: 512, height: 512, captureDepth: true);
+scene.views.add(RenderView(camera: lightCamera, target: depthTarget));
+
+material.parameters
+  ..setTextureSource('capture_depth', depthTarget.depthSource)
+  ..setMat4(
+    'capture_view_projection',
+    lightCamera.getViewTransform(Size2D(512, 512)),
+  )
+  ..setVec3('capture_position', lightCamera.position)
+  ..setVec3('capture_forward', lightCamera.forward);
+```
+
+```glsl
+material {
+  name: "DepthReceiver",
+  shading_model: unlit,
+  parameters: [
+    { type: sampler2d, name: capture_depth, hint: default_white },
+    { type: mat4, name: capture_view_projection },
+    { type: vec3, name: capture_position },
+    { type: vec3, name: capture_forward },
+    { type: float, name: depth_bias, default: 0.05 },
+  ],
+}
+
+fragment {
+  void Surface(inout MaterialInputs material) {
+    highp vec3 world = GetWorldPosition();
+    // Where the capture saw this point, and how far along its forward axis.
+    highp vec4 clip =
+        material_params.capture_view_projection * vec4(world, 1.0);
+    highp vec2 uv = clip.xy / clip.w * vec2(0.5, -0.5) + 0.5;
+    highp float receiver = dot(world - material_params.capture_position,
+                               material_params.capture_forward);
+    highp float occluder = texture(capture_depth, uv).r;
+    // One tap. A soft edge averages several.
+    float lit =
+        receiver - material_params.depth_bias <= occluder ? 1.0 : 0.0;
+    material.base_color = vec4(vec3(lit), 1.0);
+    PrepareMaterial(material);
+  }
+}
+```
+
+A point outside the capture's frustum reads its edge texels, so a real
+receiver also rejects `uv` outside 0 to 1 and `clip.w` at or below zero. An
+`.fmat` sampler parameter is `mediump`, which rounds the depth it returns to
+about three significant digits on mobile GPUs, so size `depth_bias` for that
+or read the capture through a `highp` sampler in a `ShaderMaterial` or a
+custom pass.
+
 **Declare `highp` on samplers that carry depth or data.** Samplers default to
 `mediump`, and mobile GPUs honor it (desktop drivers ignore it, which hides
 the bug). fp16 precision quantizes depth and packed data hard enough to break

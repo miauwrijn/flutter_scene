@@ -4128,9 +4128,13 @@ base class Scene implements SceneGraph {
       }
       final deferred = deferredPipelineBuilds;
       final outputTexture = target.acquireNextTexture();
+      final outputDepth = target.captureDepth
+          ? target.acquireNextDepthTexture()
+          : null;
       _renderViewToTexture(
         view: view,
         outputColor: outputTexture,
+        outputDepth: outputDepth,
         pixelSize: Size2D(target.width.toDouble(), target.height.toDouble()),
         pool: target.transientTexturePool,
         environmentMap: environmentMap,
@@ -4607,14 +4611,20 @@ base class Scene implements SceneGraph {
     required bool regionEmpty,
     required bool noViews,
   }) {
-    // Cheap draw test. A skybox fills the frame; otherwise a frame draws when
-    // some on-screen view has a visible node on its layer mask. A blank frame
-    // from a degenerate camera basis or a frustum-excluded camera aim is left
-    // to the camera asserts (a per-frame frustum cull here would tax the
-    // drawing path), so this test intentionally ignores the frustum.
+    // Cheap draw test. A skybox or a view's clear color fills the frame;
+    // otherwise a frame draws when some on-screen view has a visible node on
+    // its layer mask. A blank frame from a degenerate camera basis or a
+    // frustum-excluded camera aim is left to the camera asserts (a per-frame
+    // frustum cull here would tax the drawing path), so this test
+    // intentionally ignores the frustum.
     var drewSomething = false;
     if (!regionEmpty && !noViews && screenViews.isNotEmpty) {
-      if (skybox != null) {
+      final hasSkybox = skybox != null;
+      if (screenViews.any(
+        (view) =>
+            (hasSkybox && view.includeSkybox) ||
+            (view.clearColor?.w ?? 0.0) > 0.0,
+      )) {
         drewSomething = true;
       } else {
         outer:
@@ -5251,6 +5261,7 @@ base class Scene implements SceneGraph {
   void _renderViewToTexture({
     required RenderView view,
     required gpu.Texture outputColor,
+    gpu.Texture? outputDepth,
     required Size2D pixelSize,
     // The view's logical size, which the camera projection resolves against
     // (see CameraProjection.getProjectionMatrixForViewport). Defaults to
@@ -5370,6 +5381,7 @@ base class Scene implements SceneGraph {
     // depth at any stage (a water composite fogs to the nearest surface, so
     // a translucent fish must be in it) and depth of field.
     final patchTranslucentDepth =
+        outputDepth != null ||
         wantDof ||
         _passesWithInputs.any(
           (pass) => pass.inputs.contains(RenderInput.depth),
@@ -6223,6 +6235,7 @@ base class Scene implements SceneGraph {
         light.contactShadows &&
         (lightDirection ?? light.direction).length2 > 0.0;
     final wantDepthPrepass =
+        outputDepth != null ||
         bindSceneDepth ||
         wantCustomNormals ||
         wantSsr ||
@@ -6330,7 +6343,8 @@ base class Scene implements SceneGraph {
                 !wantSsr &&
                 !wantCustomNormals &&
                 !wantScreenSpaceIrradiance &&
-                !bindSceneDepth)
+                !bindSceneDepth &&
+                outputDepth == null)
             ? ambientOcclusionTargetSize(pixelSize, ambientOcclusion)
             : pixelSize;
         // Reflections need the interpolated view-space normal, so the prepass
@@ -6507,7 +6521,8 @@ base class Scene implements SceneGraph {
         environmentBlend: _crossfadeBlend,
         environmentIntensity: environmentIntensity,
         environmentTransform: environmentTransform,
-        skybox: skybox,
+        skybox: view.includeSkybox ? skybox : null,
+        clearColor: view.clearColor,
         enableMsaa: enableMsaa,
         directionalLight: light,
         directionalLightDirection: lightDirection,
@@ -6585,6 +6600,24 @@ base class Scene implements SceneGraph {
       }
     }
     if (captureLinearColor) {
+      if (outputDepth != null) {
+        if (patchTranslucentDepth) {
+          graph.addPass(
+            TranslucentDepthPatchPass(
+              camera: camera,
+              renderScene: renderScene,
+              cameraForward: camera.forward,
+              layerMask: view.layerMask,
+              cullingPlanes: view.cullingPlanes,
+              cullingFrustum: cullingFrustum,
+              primaryView: viewIndex >= 0,
+            ),
+          );
+        }
+        graph.addPass(
+          _LinearDepthCapturePass(outputDepth, fallbackDepth: projection.far),
+        );
+      }
       graph.addPass(SceneColorBlitPass(output: outputColor));
       graph.execute(
         transientsBuffer: transientsBuffer,
@@ -6681,6 +6714,13 @@ base class Scene implements SceneGraph {
           cullingFrustum: cullingFrustum,
           primaryView: viewIndex >= 0,
         ),
+      );
+    }
+    // Copy the visible linear depth into a RenderTexture's persistent ring
+    // slot after any translucent depth patch, before scene-reading effects.
+    if (outputDepth != null) {
+      graph.addPass(
+        _LinearDepthCapturePass(outputDepth, fallbackDepth: projection.far),
       );
     }
 
@@ -7347,6 +7387,43 @@ base class Scene implements SceneGraph {
       );
       i++;
     }
+  }
+}
+
+// Copies the frame's published linear view-space depth into a RenderTexture's
+// persistent depth-ring slot, so its consumers can sample it next frame.
+class _LinearDepthCapturePass extends RenderGraphPass {
+  _LinearDepthCapturePass(this._output, {required double fallbackDepth})
+    : _fallbackDepth = fallbackDepth;
+
+  final gpu.Texture _output;
+  final double _fallbackDepth;
+
+  @override
+  String get name => 'LinearDepthCapturePass';
+
+  @override
+  void execute(RenderGraphContext context) {
+    final source = context.blackboard.get<gpu.Texture>(
+      kLinearDepthBlackboardKey,
+    );
+    final commandBuffer = context.beginCommandBuffer();
+    final renderPass = commandBuffer.createRenderPass(
+      gpu.RenderTarget.singleColor(
+        gpu.ColorAttachment(
+          texture: _output,
+          clearValue: Vector4(_fallbackDepth, 0.0, 0.0, 1.0),
+        ),
+      ),
+    );
+    if (source == null) {
+      // No depth prepass ran (for example a degenerate camera): leave the far
+      // depth so consumers see empty space instead of stale pixels.
+      context.finishCommandBuffer(commandBuffer);
+      return;
+    }
+    drawTextureCopy(renderPass, source);
+    context.finishCommandBuffer(commandBuffer);
   }
 }
 

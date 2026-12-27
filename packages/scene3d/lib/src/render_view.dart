@@ -5,7 +5,7 @@ import 'package:scene3d/src/external_render_target.dart';
 import 'package:scene3d/src/render/render_layers.dart';
 import 'package:scene3d/src/render_texture.dart';
 import 'package:scene3d/src/scene.dart' show AntiAliasingMode, Scene;
-import 'package:vector_math/vector_math.dart' show Frustum, Plane;
+import 'package:vector_math/vector_math.dart' show Frustum, Plane, Vector4;
 
 /// One view of a `Scene`: a [camera] plus where and how its image is drawn.
 ///
@@ -27,6 +27,8 @@ class RenderView {
     this.antiAliasingMode,
     this.renderScale,
     this.filterQuality,
+    this.clearColor,
+    this.includeSkybox = true,
     this.reversedDepth,
     this.fitNearPlane,
     this.cullingPlanes = const [],
@@ -102,6 +104,26 @@ class RenderView {
   /// Ignored when [target] is set; display filtering of a render texture
   /// belongs to its consumer (for example `RenderTextureView`).
   SamplingQuality? filterQuality;
+
+  // TODO(view-skybox): Let a view carry its own Skybox, and add a
+  // screen-space image SkySource, so a view can show a backdrop image with
+  // Skybox.intensity instead of drawing a quad.
+  /// The color this view's scene color is cleared to before anything draws,
+  /// or null (the default) to clear transparent.
+  ///
+  /// Linear, premultiplied by its alpha, and scene-referred, so exposure, tone
+  /// mapping, and every custom pass apply to it like any drawn surface. An
+  /// alpha below 1 lets what is behind the view show through. The skybox
+  /// covers it wherever the skybox draws, so set [includeSkybox] false to see
+  /// it on a scene that has one.
+  Vector4? clearColor;
+
+  /// Whether `Scene.skybox` draws in this view. Defaults to true.
+  ///
+  /// Set false on a view that should keep a transparent or [clearColor]
+  /// background while other views show the sky, a minimap or an auxiliary
+  /// capture say.
+  bool includeSkybox;
 
   /// Whether this view's camera passes store depth reversed, 1 at the near
   /// plane and 0 at the far plane, or null (the default) to inherit

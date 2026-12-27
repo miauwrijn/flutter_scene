@@ -612,11 +612,20 @@ and `ShadowCatcherMaterial`, and the SMAA tables, which otherwise load on first 
 
 `RenderView({required Camera camera, RenderTexture? target, Rect2D? viewport /*normalized 0..1,
 ignored when target set*/, int layerMask = kRenderLayerAll, order = 0, AntiAliasingMode?
-antiAliasingMode, double? renderScale, SamplingQuality? filterQuality, List<Plane> cullingPlanes})`.
+antiAliasingMode, double? renderScale, SamplingQuality? filterQuality, Vector4? clearColor, bool
+includeSkybox = true, bool? reversedDepth, bool? fitNearPlane, List<Plane> cullingPlanes})`.
+`clearColor` (linear, premultiplied) clears that view's HDR scene color, so exposure and tone
+mapping apply to it and the skybox covers it; `includeSkybox: false` leaves `Scene.skybox` out of
+one view. There is no per-view background image; draw a quad or use a `ShaderSkySource`.
 `kRenderLayerDefault = 1`, `kRenderLayerAll = 0xFFFFFFFF`.
 
-`RenderTexture`, `RenderTextureSampling`, `RenderTextureUpdate`, `RenderTextureView(renderTexture,
-{fit = contain, filterQuality = medium, followLayout = false})`.
+`RenderTexture({required int width, required int height, update = everyFrame, sampling,
+linearColor = false, generateMipmaps = false, captureDepth = false})`. With
+`captureDepth: true`, `depthTexture` (`r32Float` linear view-space depth in world units, far
+depth where empty) and `depthSource` (nearest/clamped `TextureSource`) expose the completed
+frame's depth for material or custom-pass sampling. `RenderTextureSampling`,
+`RenderTextureUpdate`, `RenderTextureView(renderTexture, {fit = contain, filterQuality = medium,
+followLayout = false})`.
 
 Widgets:
 - `SceneView(Scene scene, {Camera? camera, SceneCameraBuilder? cameraBuilder, SceneViewsBuilder?

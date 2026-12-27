@@ -358,6 +358,14 @@ A few things about those inputs and `applyShader`:
   moved, and includes skinned meshes. A mesh that a material moves in its
   vertex stage reports only its node's motion.
 
+### What a view draws behind the scene
+
+`RenderView.clearColor` clears one view's scene color to a color in place of
+transparent, and `RenderView.includeSkybox: false` leaves `Scene.skybox` out
+of that view, a minimap or an auxiliary capture say. The color is linear and
+premultiplied, and it lands in the HDR scene color, so custom passes, exposure,
+and tone mapping apply to it. The skybox covers it wherever the skybox draws.
+
 ## Limitations
 
 - **One pass per custom effect.** Each `PostEffect` or `CustomRenderPass`
