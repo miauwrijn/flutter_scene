@@ -21,6 +21,7 @@ import 'package:scene_core/src/gpu/shared/wgsl_bindings.dart';
 import 'package:scene_core/src/gpu/web/shader_bundle_generated.dart' as fb;
 import 'spirv_constant_arrays.dart';
 import 'spirv_storage_access.dart';
+import 'spirv_unused_resources.dart';
 import 'tint_binary.dart';
 
 /// The pubspec user-define that turns WGSL translation on.
@@ -35,7 +36,7 @@ const int kWgslSidecarFormat = 2;
 /// Names the SPIR-V preprocessing ahead of the translator, recorded beside
 /// its revision. Bump it when the preprocessing changes what Tint sees.
 const String kSpirvPreprocessing =
-    'hoist-constant-arrays-1, drop-non-readable-1';
+    'hoist-constant-arrays-1, drop-non-readable-1, drop-unused-resources-1';
 
 /// The shader bundle format that first reflects storage buffers and compute
 /// workgroup sizes, which a compute shader's sidecar entry is built from.
@@ -136,7 +137,12 @@ Future<String> buildWgslSidecar(
     if (name == null || vulkan == null) continue;
     final words = vulkan.shader;
     if (words == null || words.isEmpty) continue;
-    final resources = reflectedResources(vulkan);
+    final spirv = dropUnusedResources(Uint8List.fromList(words));
+    final bindings = resourceBindings(spirv);
+    final resources = [
+      for (final resource in reflectedResources(vulkan))
+        if (bindings?.contains(resource.binding) ?? true) resource,
+    ];
     final map = WgslBindingMap.mapped(resources);
     maps[name] = map;
     reflections[name] = vulkan;
@@ -147,7 +153,7 @@ Future<String> buildWgslSidecar(
     };
     jobs.add((
       name: name,
-      spirv: hoistConstantArrays(dropNonReadable(Uint8List.fromList(words))),
+      spirv: hoistConstantArrays(dropNonReadable(spirv)),
       samplerBindings: map.samplerMappings,
     ));
   }
@@ -232,7 +238,7 @@ Map<String, Object?> _sidecarEntry({
   'uniforms': [
     for (final s
         in reflection.uniformStructs ?? const <fb.ShaderUniformStruct>[])
-      if (s.name != null)
+      if (map[s.name ?? ''] != null)
         {
           'name': s.name,
           'group': map[s.name!]!.group,
@@ -255,7 +261,7 @@ Map<String, Object?> _sidecarEntry({
   'textures': [
     for (final t
         in reflection.uniformTextures ?? const <fb.ShaderUniformTexture>[])
-      if (t.name != null)
+      if (map[t.name ?? ''] != null)
         {
           'name': t.name,
           'group': map[t.name!]!.group,
@@ -268,7 +274,7 @@ Map<String, Object?> _sidecarEntry({
     'storageBuffers': [
       for (final b
           in reflection.storageBuffers ?? const <fb.ShaderStorageBuffer>[])
-        if (b.name != null)
+        if (map[b.name ?? ''] != null)
           {
             'name': b.name,
             'group': map[b.name!]!.group,
