@@ -5887,6 +5887,7 @@ base class Scene implements SceneGraph {
         graph.addPass(
           VelocityPass(
             camera: camera,
+            cameraForward: cameraForward,
             renderScene: renderScene,
             dimensions: pixelSize,
             currentViewProjection:
