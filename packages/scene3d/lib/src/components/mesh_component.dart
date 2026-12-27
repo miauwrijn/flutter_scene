@@ -317,7 +317,7 @@ class MeshComponent extends Component {
         item.preSkinnedSource = null;
       }
       final morphWeights = node.internalMorphWeights;
-      item.refreshMorphWeights(morphWeights);
+      item.updateMorphWeights(morphWeights);
       // Grow the bounds before this frame culls against them.
       if (morphWeights != null) item.geometry.coverMorphWeights(morphWeights);
       if (transformChanged) item.geometry.coverWorldTransform(itemTransform);

@@ -30,7 +30,10 @@ class _VelocityReader extends CustomRenderPass {
   RenderStage get stage => RenderStage.afterScene;
 
   @override
-  Set<RenderInput> get inputs => const {RenderInput.velocity};
+  Set<RenderInput> get inputs => const {
+    RenderInput.velocity,
+    RenderInput.normals,
+  };
 
   @override
   void execute(RenderPassContext context) => velocity = context.velocityTexture;
@@ -88,7 +91,7 @@ void main() {
   }
 
   // Draws [node] a few times, then once more after [move] and [seconds].
-  Future<Float32List> motion(
+  Future<Float32List> motionAfter(
     Node node,
     void Function() move, {
     double seconds = 0,
@@ -105,7 +108,7 @@ void main() {
     return result;
   }
 
-  int moving(Float32List motion) {
+  int movingPixels(Float32List motion) {
     var count = 0;
     for (var i = 2; i < motion.length; i += 4) {
       if (motion[i] > 0.5) count++;
@@ -113,7 +116,7 @@ void main() {
     return count;
   }
 
-  void expectSame(Float32List actual, Float32List expected) {
+  void expectSameMotion(Float32List actual, Float32List expected) {
     var off = 0;
     for (var i = 0; i < expected.length; i += 4) {
       final isSame =
@@ -122,8 +125,8 @@ void main() {
           (expected[i + 1] - actual[i + 1]).abs() < 0.001;
       if (!isSame) off++;
     }
-    final count = moving(expected);
-    printOnFailure('$count should move, ${moving(actual)} do, $off off');
+    final count = movingPixels(expected);
+    printOnFailure('$count should move, ${movingPixels(actual)} do, $off off');
     expect(count, greaterThan(1000));
     expect(off, lessThan(count ~/ 50));
   }
@@ -139,8 +142,9 @@ void main() {
           gustLength: 1e6,
         );
 
-  // Has moved by [step] once its one target has a weight of 1.
-  Mesh morphing({bool skinned = false}) {
+  // A sphere bound to one joint if [skinned]. If [morphed], it has one target
+  // that moves it by [step] at a weight of 1.
+  Mesh createDeformingMesh({required bool skinned, bool morphed = true}) {
     final data = SphereGeometry(radius: 1).extractMeshData();
     final count = data.positions.length ~/ 3;
     final deltas = Float32List(count * 3);
@@ -161,7 +165,9 @@ void main() {
         ..fillRange(v * stride + 10, v * stride + 14, 1);
       if (skinned) vertices[v * stride + 22] = 1;
     }
-    final Geometry geometry = skinned
+    final Geometry geometry = !morphed
+        ? SkinnedGeometry()
+        : skinned
         ? MorphedSkinnedGeometry(morphTargets)
         : MorphedUnskinnedGeometry(morphTargets);
     geometry.uploadVertexData(
@@ -177,22 +183,22 @@ void main() {
     final still = Node(
       mesh: Mesh(SphereGeometry(radius: 1), PhysicallyBasedMaterial()),
     );
-    final moved = await motion(
+    final moved = await motionAfter(
       still,
       () => still.localTransform = vm.Matrix4.translation(step),
     );
     final node = Node(mesh: Mesh(SphereGeometry(radius: 1), swaying()));
     node.localTransform = vm.Matrix4.translation(-step);
-    final swayed = await motion(node, () {}, seconds: 1);
+    final swayed = await motionAfter(node, () {}, seconds: 1);
     // The gust is halfway at zero seconds, so it starts and ends a step on.
-    expectSame(swayed, moved);
+    expectSameMotion(swayed, moved);
     scene.add(node);
     for (var i = 0; i < 3; i++) {
       scene.update(0);
       await draw();
     }
     scene.update(0);
-    expect(moving(await draw()), 0);
+    expect(movingPixels(await draw()), 0);
   }, skip: noGpu);
 
   test('a sway moves every instance', () async {
@@ -207,7 +213,7 @@ void main() {
             localTransform: vm.Matrix4.translation(place),
           ),
       ]);
-    final moved = await motion(
+    final moved = await motionAfter(
       nodes,
       () => nodes.localTransform = vm.Matrix4.translation(step),
     );
@@ -219,7 +225,50 @@ void main() {
       instances.addInstance(vm.Matrix4.translation(place - step));
     }
     final node = Node()..addComponent(InstancedMeshComponent(instances));
-    expectSame(await motion(node, () {}, seconds: 1), moved);
+    expectSameMotion(await motionAfter(node, () {}, seconds: 1), moved);
+  }, skip: noGpu);
+
+  test('a character moves with its joints wherever its node is', () async {
+    final plain = Node(
+      mesh: Mesh(SphereGeometry(radius: 1), PhysicallyBasedMaterial()),
+    );
+    final moved = await motionAfter(
+      plain,
+      () => plain.localTransform = vm.Matrix4.translation(step),
+    );
+    final joint = Node();
+    scene.add(joint);
+    final character = Node(
+      mesh: createDeformingMesh(skinned: true, morphed: false),
+      localTransform: vm.Matrix4.translationValues(0.4, 0, 0),
+    );
+    character.skin = Skin()
+      ..joints.add(joint)
+      ..inverseBindMatrices.add(vm.Matrix4.identity());
+    expectSameMotion(
+      await motionAfter(
+        character,
+        () => joint.localTransform = vm.Matrix4.translation(step),
+      ),
+      moved,
+    );
+  }, skip: noGpu);
+
+  test('a double-sided mesh moves seen from behind', () async {
+    Future<Float32List> moved({required bool turned}) {
+      final node = Node(
+        mesh: Mesh(
+          PlaneGeometry(width: 2, depth: 2),
+          PhysicallyBasedMaterial()..doubleSided = true,
+        ),
+      );
+      vm.Matrix4 at(vm.Vector3 position) =>
+          vm.Matrix4.translation(position)..rotateX(turned ? math.pi : 0);
+      node.localTransform = at(vm.Vector3.zero());
+      return motionAfter(node, () => node.localTransform = at(step));
+    }
+
+    expectSameMotion(await moved(turned: true), await moved(turned: false));
   }, skip: noGpu);
 
   for (final skinned in [false, true]) {
@@ -228,7 +277,7 @@ void main() {
       () async {
         final joint = Node();
         Node create() {
-          final node = Node(mesh: morphing(skinned: skinned));
+          final node = Node(mesh: createDeformingMesh(skinned: skinned));
           if (skinned) {
             // The joints place it, so where its node is does not matter.
             node.localTransform = vm.Matrix4.translationValues(0.4, 0, 0);
@@ -242,7 +291,7 @@ void main() {
         final plain = Node(
           mesh: Mesh(SphereGeometry(radius: 1), PhysicallyBasedMaterial()),
         );
-        final moved = await motion(
+        final moved = await motionAfter(
           plain,
           () => plain.localTransform = vm.Matrix4.translation(step),
         );
@@ -254,7 +303,7 @@ void main() {
         ]) {
           joint.localTransform = vm.Matrix4.identity();
           final node = create();
-          expectSame(await motion(node, () => move(node)), moved);
+          expectSameMotion(await motionAfter(node, () => move(node)), moved);
         }
       },
       skip: noGpu,

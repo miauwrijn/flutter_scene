@@ -143,17 +143,17 @@ class VelocityPass extends RenderGraphPass {
 
   // Whether the depth prepass drew [item] with its morph targets. A material
   // with a vertex stage of its own leaves them out.
-  static bool _isMorphed(RenderItem item) =>
+  static bool _drawsMorphTargets(RenderItem item) =>
       item.morphWeights != null &&
       item.geometry.usesGpuMorphing &&
       item.material.vertexShaderForGeometry(item.geometry) == null;
 
-  static void _bindMorphMotion(
+  static void _bindMorphVelocity(
     gpu.RenderPass renderPass,
     TransientWriter transients,
     gpu.Shader shader,
     RenderItem item,
-  ) => item.geometry.bindMorphMotion(
+  ) => item.geometry.bindMorphVelocity(
     renderPass,
     transients,
     shader,
@@ -238,7 +238,7 @@ class VelocityPass extends RenderGraphPass {
       _renderScene.cull(frustum, (item) {
         if (!item.drawsColor) return;
         if ((item.layers & _layerMask) == 0) return;
-        if (!item.hasMotion) return;
+        if (!item.needsVelocity) return;
         movingItems.add(item);
       }, additionalPlanes: _cullingPlanes);
     }
@@ -308,10 +308,9 @@ class VelocityPass extends RenderGraphPass {
       frameInfoData[36] = camera.position.x;
       frameInfoData[37] = camera.position.y;
       frameInfoData[38] = camera.position.z;
-      final forward = _cameraForward;
-      frameInfoData[40] = forward.x;
-      frameInfoData[41] = forward.y;
-      frameInfoData[42] = forward.z;
+      frameInfoData[40] = _cameraForward.x;
+      frameInfoData[41] = _cameraForward.y;
+      frameInfoData[42] = _cameraForward.z;
       frameInfoData[43] = linearDepth == null ? 0.0 : 1.0;
     }
     final frameInfoView = context.transientsBuffer.emplace(
@@ -321,10 +320,9 @@ class VelocityPass extends RenderGraphPass {
     final skinnedModelInfo = Float32List(4);
 
     movingItems.sort((a, b) {
-      var cmp = a.geometryIdentity.compareTo(b.geometryIdentity);
+      final cmp = a.geometryIdentity.compareTo(b.geometryIdentity);
       if (cmp != 0) return cmp;
-      cmp = (a.windingFlipped ? 1 : 0).compareTo(b.windingFlipped ? 1 : 0);
-      return cmp;
+      return (a.windingFlipped ? 1 : 0).compareTo(b.windingFlipped ? 1 : 0);
     });
     gpu.RenderPipeline? boundPipeline;
     void bindLinearDepth() => renderPass.bindTexture(
@@ -342,7 +340,7 @@ class VelocityPass extends RenderGraphPass {
           item.jointsTexture != null &&
           _skinnedMotion;
       final sway = _swayOf(item);
-      final isMorphed = sway == null && _isMorphed(item);
+      final isMorphed = sway == null && _drawsMorphTargets(item);
 
       if (isSkinned) {
         final vertexShader = sway != null
@@ -409,7 +407,7 @@ class VelocityPass extends RenderGraphPass {
         if (sway != null) {
           _bindSway(renderPass, context.transientsBuffer, vertexShader, sway);
         } else if (isMorphed) {
-          _bindMorphMotion(
+          _bindMorphVelocity(
             renderPass,
             context.transientsBuffer,
             vertexShader,
@@ -483,7 +481,7 @@ class VelocityPass extends RenderGraphPass {
       if (sway != null) {
         _bindSway(renderPass, context.transientsBuffer, vertexShader, sway);
       } else if (isMorphed) {
-        _bindMorphMotion(
+        _bindMorphVelocity(
           renderPass,
           context.transientsBuffer,
           vertexShader,

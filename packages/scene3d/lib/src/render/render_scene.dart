@@ -259,22 +259,21 @@ class RenderItem {
   Float32List? _lastMorphWeights;
   bool _isMorphing = false;
 
-  /// Takes over [weights] for this frame.
-  void refreshMorphWeights(Float32List? weights) {
+  /// Sets [morphWeights] for this frame and keeps the last ones as
+  /// [previousMorphWeights].
+  void updateMorphWeights(Float32List? weights) {
     morphWeights = weights;
+    _isMorphing = false;
     if (weights == null) {
       _previousMorphWeights = _lastMorphWeights = null;
-      _isMorphing = false;
       return;
     }
     final last = _lastMorphWeights;
     if (last == null || last.length != weights.length) {
       _lastMorphWeights = Float32List.fromList(weights);
       _previousMorphWeights = Float32List.fromList(weights);
-      _isMorphing = false;
       return;
     }
-    _isMorphing = false;
     for (var i = 0; i < weights.length; i++) {
       if (last[i] != weights[i]) _isMorphing = true;
     }
@@ -284,7 +283,7 @@ class RenderItem {
 
   /// Whether motion vectors have to be drawn for this item: it moved, or its
   /// vertex stage moved its surface.
-  bool get hasMotion =>
+  bool get needsVelocity =>
       isMoving ||
       (_isMorphing && geometry.usesGpuMorphing) ||
       (material.vertexStageSway?.isMoving ?? false);

@@ -360,7 +360,7 @@ mixin _MorphBlending on Geometry {
   }
 
   @override
-  void bindMorphMotion(
+  void bindMorphVelocity(
     gpu.RenderPass pass,
     TransientWriter transientsBuffer,
     gpu.Shader shader,

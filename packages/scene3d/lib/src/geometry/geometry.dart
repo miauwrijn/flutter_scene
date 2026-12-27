@@ -1150,11 +1150,10 @@ abstract class Geometry {
   @internal
   bool get usesGpuMorphing => false;
 
-  /// Binds the morph targets for [shader], a vertex stage that draws the
-  /// motion between two poses, blended by [weights] and, in the frame before,
-  /// by [previousWeights]. Only when [usesGpuMorphing].
+  /// Binds the morph targets of this frame and the previous one for [shader], a
+  /// velocity vertex stage. Only valid when [usesGpuMorphing].
   @internal
-  void bindMorphMotion(
+  void bindMorphVelocity(
     gpu.RenderPass pass,
     TransientWriter transientsBuffer,
     gpu.Shader shader,

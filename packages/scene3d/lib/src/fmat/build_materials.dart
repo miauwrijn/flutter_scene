@@ -185,6 +185,7 @@ const _frameworkShaderFiles = <String>[
   'virtual_shadow_page.glsl',
   'virtual_shadow_requests.glsl',
   'triplanar.glsl',
+  'velocity_morph.glsl',
   'view_projection.glsl',
   'view_vector.glsl',
   'virtual_texture.glsl',

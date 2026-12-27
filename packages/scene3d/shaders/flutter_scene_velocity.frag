@@ -23,8 +23,8 @@ in highp float v_view_depth;
 out vec4 frag_color;
 
 void main() {
-  // The prepass may round the same position another way, so its depth is
-  // matched within a tolerance rather than by the depth test.
+  // The prepass may round the same position differently, so its depth is matched
+  // within a tolerance instead of by an equal depth test.
   if (frame_info.camera_forward.w > 0.5) {
     highp float drawn = texelFetch(linear_depth, ivec2(gl_FragCoord.xy), 0).r;
     if (abs(drawn - v_view_depth) > 0.001 * abs(v_view_depth)) discard;

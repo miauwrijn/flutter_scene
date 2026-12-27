@@ -228,7 +228,7 @@ class DepthPrepass extends RenderGraphPass {
         if (item.isMoving) mrtHasMoving = true;
       } else {
         regularItems.add(item);
-        if (_writeVelocity && item.hasMotion) {
+        if (_writeVelocity && item.needsVelocity) {
           fallbackMovingItems.add(item);
         }
       }
