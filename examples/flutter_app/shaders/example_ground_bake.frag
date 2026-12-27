@@ -76,6 +76,8 @@ void main() {
              Height(p + half_step.yx) - Height(p - half_step.yx)) / e;
     vec3 n = normalize(vec3(-slope.x, 1.0, -slope.y));
     float roughness = mix(0.75, 0.95, Grass(p));
-    frag_color = vec4(n.xz * 0.5 + 0.5, roughness, 1.0);
+    // Alpha is the height, from 0 to 0.16.
+    frag_color = vec4(n.xz * 0.5 + 0.5, roughness,
+                      clamp(Height(p) / 0.16, 0.0, 1.0));
   }
 }

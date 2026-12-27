@@ -1471,8 +1471,9 @@ class PhysicallyBasedMaterial extends Material {
   ///
   /// The `.fmat` includes `virtual_geometry_surface.glsl` and declares the
   /// parameters that file and `virtual_geometry_tile_cull.glsl` list. It can
-  /// compute any surface. This material still draws the simplified mesh, and
-  /// sets the cutout, the sides, the sway, and the shadow.
+  /// compute any surface, such as one that blends into the ground by reading a
+  /// [RuntimeVirtualTexture]. This material still draws the simplified mesh,
+  /// and sets the cutout, the sides, the sway, and the shadow.
   ///
   /// Load it with `loadFmatMaterial`. Throws an [ArgumentError] for a material
   /// built by hand, or one without those parameters.

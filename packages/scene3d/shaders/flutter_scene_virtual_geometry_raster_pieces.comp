@@ -1,8 +1,13 @@
 // Draws the pieces of displaced triangles, a lane to each: their depth, and
 // once all depth is there the ids of their triangles.
 #define VIRTUAL_GEOMETRY_NO_COUNTERS
+#ifdef VIRTUAL_GEOMETRY_PAGES
+#include <virtual_geometry_triangles.glsl>
+#include <virtual_geometry_raster_pages.glsl>
+#else
 #include <virtual_geometry_raster.glsl>
 #include <virtual_geometry_ids.glsl>
+#endif
 #include <virtual_geometry_displacement.glsl>
 
 layout(binding = 6) readonly buffer ListCounts { uint n[]; } counts;
@@ -18,6 +23,7 @@ const int kModeDepth = 0;
 const int kModeSecondDepth = 1;
 const int kModeIds = 2;
 
+#ifndef VIRTUAL_GEOMETRY_PAGES
 void DrawBigTriangle(int drawable, int triangle) {}
 
 bool MayDraw(int at, float nearest, float farthest) {
@@ -35,6 +41,7 @@ void DrawPixel(int at, float dist, uint id) {
     atomicMin(screen.d[DepthWord(at)], floatBitsToUint(dist));
   }
 }
+#endif
 
 void DrawTriangle(int drawable, int triangle, vec3 a, vec3 b, vec3 c,
                   vec2 uv_a, vec2 uv_b, vec2 uv_c, int mask, uint id) {
@@ -46,7 +53,11 @@ void DrawTriangle(int drawable, int triangle, vec3 a, vec3 b, vec3 c,
   uvs[0] = uv_a;
   uvs[1] = uv_b;
   uvs[2] = uv_c;
+#ifdef VIRTUAL_GEOMETRY_PAGES
+  RasterPageTriangle(drawable, triangle, corners, uvs, mask);
+#else
   RasterCorners(drawable, triangle, corners, uvs, mask, 1e30, id);
+#endif
 }
 
 void DrawPiece(int drawable, int triangle, uint shape, uint id) {
@@ -89,7 +100,9 @@ void main() {
     int triangle =
         UnpackIndex(ClusterTexel(int(entry.y + 0.5) * kClusterTexels + 3).z) +
         int(id & 127u);
-    int mesh = int(drawables.t[drawable * kDrawableTexels + 3].z + 0.5);
+    vec4 placed = drawables.t[drawable * kDrawableTexels + 3];
+    int mesh = int(placed.z + 0.5);
+    SetPage(placed.w);
     LoadSplit(drawable, triangle, mesh, HeightMapOf(mesh), piece_pass.info.x);
     DrawPiece(drawable, triangle, pieces.n[i * 2 + 1], id);
   }

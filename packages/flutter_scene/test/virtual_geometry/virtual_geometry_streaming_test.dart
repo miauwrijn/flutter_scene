@@ -67,14 +67,18 @@ void main() {
   });
 
   // Frames in which the GPU misses [pages], and draws those in memory.
-  Future<void> run(int frames, Iterable<int> pages) async {
+  Future<void> run(
+    int frames,
+    Iterable<int> pages, {
+    bool isForShadows = false,
+  }) async {
     for (var i = 0; i < frames; i++) {
       final requests = Uint32List(streaming.pageLimit);
       for (final page in pages) {
         requests[page] = 100;
       }
       streaming
-        ..takeRequests(requests)
+        ..takeRequests(requests, isForShadows: isForShadows)
         ..update();
       await Future<void>.delayed(Duration.zero);
     }
@@ -216,6 +220,18 @@ void main() {
     failure = null;
     await run(4, [first + 1]);
     expect(streaming.residentPages, 2);
+  });
+
+  test('what shadows ask for once is kept until it is there', () async {
+    final stream = open();
+    final first = streaming.add(stream);
+    tables.addStreamedMesh(stream.mesh, firstPage: first);
+    streaming.maxConcurrentLoads = 1;
+    await run(1, [for (var p = 1; p < 9; p++) first + p], isForShadows: true);
+    await run(120, const []);
+    expect(streaming.residentPages, greaterThanOrEqualTo(9));
+    expect(streaming.takeRefined(), {stream});
+    expect(streaming.takeRefined(), isEmpty);
   });
 
   test('a removed mesh gives its memory and its numbers back', () async {

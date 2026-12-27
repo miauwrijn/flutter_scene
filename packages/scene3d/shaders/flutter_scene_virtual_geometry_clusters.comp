@@ -7,9 +7,11 @@
 layout(local_size_x = 64) in;
 #include <virtual_geometry_common.glsl>
 #include <virtual_geometry_tables.glsl>
+#ifndef VIRTUAL_GEOMETRY_PAGES
 #define VIRTUAL_GEOMETRY_NODE_OCCLUSION
 layout(binding = 4) readonly buffer Screen { uint d[]; } screen;
 #include <virtual_geometry_occlusion.glsl>
+#endif
 
 layout(binding = 2) readonly buffer Drawables { vec4 t[]; } drawables;
 layout(binding = 3) writeonly buffer ClusterLists { vec4 t[]; } lists;
@@ -18,11 +20,13 @@ layout(binding = 6) readonly buffer ListCounts { uint n[]; } counts;
 // For each page of a streamed mesh 1 when it is in use, and more the more it is
 // missed.
 layout(binding = 9) buffer PageRequests { uint n[]; } page_requests;
+#ifndef VIRTUAL_GEOMETRY_PAGES
 // The drawable and the node of each held node.
 #ifdef VIRTUAL_GEOMETRY_SECOND_PASS
 layout(binding = 8) readonly buffer OccludedNodes { uint n[]; } occludedNodes;
 #else
 layout(binding = 8) writeonly buffer OccludedNodes { uint n[]; } occludedNodes;
+#endif
 #endif
 
 uniform GeometryClusterPass {
@@ -39,6 +43,7 @@ bool is_displaced = false;
 
 void StartDrawable(int drawable) {
   int o = drawable * kDrawableTexels;
+  SetPage(drawables.t[o + 3].w);
   reach = drawables.t[o + 4].w;
   is_displaced = false;
   if (reach > 0.0) {
@@ -51,6 +56,7 @@ void StartDrawable(int drawable) {
 // Added to the counters once, after a lane is done.
 uint culled_count = 0u, occluded_count = 0u, triangle_count = 0u;
 
+#ifndef VIRTUAL_GEOMETRY_PAGES
 bool NodeOccluded(int node, int drawable, vec4 bounds) {
   if (!Occluded(bounds)) return false;
 #ifndef VIRTUAL_GEOMETRY_SECOND_PASS
@@ -61,6 +67,7 @@ bool NodeOccluded(int node, int drawable, vec4 bounds) {
 #endif
   return true;
 }
+#endif
 
 // Whether every triangle in a cluster faces away from the eye. The cone holds
 // the axis of the normals and the sine of its half angle, over 1 for none.
@@ -120,6 +127,7 @@ void VisitItem(int cluster, int drawable, vec4 r0, vec4 r1, vec4 r2,
   }
   vec4 entry = vec4(float(drawable), float(cluster),
                     is_displaced ? 1.0 : 0.0, 0.0);
+#ifndef VIRTUAL_GEOMETRY_PAGES
   if (Occluded(bounds)) {
 #ifdef VIRTUAL_GEOMETRY_SECOND_PASS
     occluded_count++;
@@ -132,14 +140,19 @@ void VisitItem(int cluster, int drawable, vec4 r0, vec4 r1, vec4 r2,
     }
 #endif
   }
+#endif
   if (table_info.frame.z != 0u) {
     RequestPages(cluster, info.x, r0, r1, r2, scale);
   }
   bool bricks = cone.w > kBrickMarker;
   if (!bricks) triangle_count += uint(info.w + 0.5);
+#ifdef VIRTUAL_GEOMETRY_PAGES
+  bool is_software = true;
+#else
   bool is_software =
       is_displaced ||
       (bricks ? PastNear(bounds) : IsSoftware(still, reach, info.w));
+#endif
   if (is_software) {
     uint slot = atomicAdd(counters.n[kCountSoftware], 1u);
     if (float(slot) < view.counts.z) {
@@ -148,6 +161,7 @@ void VisitItem(int cluster, int drawable, vec4 r0, vec4 r1, vec4 r2,
       atomicAdd(counters.n[kCountSoftwareDropped], 1u);
     }
   }
+#ifndef VIRTUAL_GEOMETRY_PAGES
   if (!is_software) {
     uint slot = atomicAdd(counters.n[kCountHardware], 1u);
     if (float(slot) < view.counts.w) {
@@ -156,6 +170,7 @@ void VisitItem(int cluster, int drawable, vec4 r0, vec4 r1, vec4 r2,
       atomicAdd(counters.n[kCountHardwareDropped], 1u);
     }
   }
+#endif
 }
 
 // The drawable and the node to walk from, for an entry of the pass's list.

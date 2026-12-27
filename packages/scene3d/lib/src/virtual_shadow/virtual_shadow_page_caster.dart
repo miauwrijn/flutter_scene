@@ -3,6 +3,7 @@ import 'package:vector_math/vector_math.dart';
 
 import 'package:scene3d/src/light.dart' show ShadowCasterFaces;
 import 'package:scene3d/src/render/render_graph.dart';
+import 'package:scene3d/src/render/render_scene.dart';
 import 'package:scene3d/src/virtual_shadow/virtual_shadow_page_cache.dart';
 import 'package:scene3d/src/virtual_shadow/virtual_shadow_space.dart';
 
@@ -45,12 +46,16 @@ class VirtualShadowPageDraw {
   final VirtualShadowCasterSet casters;
 }
 
-/// Draws casters into virtual shadow pages that are not `RenderItem`s, such as
-/// geometry a compute pass culls and draws itself.
+/// Draws casters into virtual shadow pages in a way of its own, such as geometry
+/// a compute pass culls and draws.
 ///
 /// It gets every page of a pass at once, so one dispatch can cull for all of
 /// them. Add one to `RenderScene.virtualShadowPageCasters`.
 abstract class VirtualShadowPageCaster {
+  /// Whether this draws [item], which the pages then leave to it. Its changes
+  /// are still tracked with those of the other items.
+  bool draws(RenderItem item) => false;
+
   /// Marks the pages under casters that changed since the last frame in
   /// [cache], with its `invalidate`.
   void invalidate(VirtualShadowPageCache cache);
@@ -59,8 +64,12 @@ abstract class VirtualShadowPageCaster {
   bool hasMovingIn(VirtualShadowPage page, VirtualShadowSpace space);
 
   /// Prepares to draw [pages], before their render pass begins. Compute passes
-  /// go here.
-  void prepare(RenderGraphContext context, List<VirtualShadowPageDraw> pages);
+  /// go here. [isMoving] tells the items that moved lately.
+  void prepare(
+    RenderGraphContext context,
+    List<VirtualShadowPageDraw> pages,
+    bool Function(RenderItem) isMoving,
+  );
 
   /// Draws into [pages] in [pass]. The depth is what fragments write in red.
   void draw(

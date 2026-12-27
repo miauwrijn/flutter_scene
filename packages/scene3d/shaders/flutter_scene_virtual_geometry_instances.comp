@@ -10,6 +10,33 @@ layout(binding = 2) writeonly buffer Drawables { vec4 t[]; } drawables;
 layout(binding = 9) writeonly buffer AssemblyJobs { vec4 t[]; } jobs;
 layout(binding = 5) buffer Counters { uint n[]; } counters;
 
+#ifdef VIRTUAL_GEOMETRY_PAGES
+// For each instance its light channels in the low 8 bits, and then whether it
+// casts, moves, is drawn from both sides, and has a mask.
+layout(binding = 12) readonly buffer InstanceShadows { uint n[]; } shadows;
+
+const uint kCasts = 1u << 8u;
+const uint kMoves = 1u << 9u;
+const uint kBothSides = 1u << 10u;
+const uint kMasked = 1u << 11u;
+
+// Which casters a page takes.
+const int kStillCasters = 1;
+const int kMovingCasters = 2;
+
+bool TakesInstance(uint flags) {
+  vec4 rule = PageRule();
+  if ((flags & uint(rule.z + 0.5) & 0xFFu) == 0u) return false;
+  int casters = int(rule.w + 0.5);
+  if (casters == kStillCasters && (flags & kMoves) != 0u) return false;
+  if (casters == kMovingCasters && (flags & kMoves) == 0u) return false;
+  // What is cut out casts with the faces that are seen.
+  current_faces = (flags & kBothSides) != 0u ? kFacesBoth
+      : (flags & kMasked) != 0u              ? kFacesFront
+                                             : int(rule.y + 0.5);
+  return true;
+}
+#endif
 
 void Place(int i) {
   int o = i * kInstanceTexels;
@@ -40,7 +67,7 @@ void Place(int i) {
     drawables.t[d] = r0;
     drawables.t[d + 1] = r1;
     drawables.t[d + 2] = r2;
-    drawables.t[d + 3] = vec4(float(i), -1.0 - info.w, float(mesh), 0.0);
+    drawables.t[d + 3] = vec4(float(i), -1.0 - info.w, float(mesh), PageTag());
     drawables.t[d + 4] = vec4(r0.w, r1.w, r2.w, info.z);
   } else {
     atomicAdd(counters.n[kCountDrawablesDropped], 1u);
@@ -53,11 +80,20 @@ void Place(int i) {
     atomicAdd(counters.n[kCountDrawablesDropped], 1u);
     return;
   }
-  jobs.t[int(job)] = vec4(float(i), float(id), 0.0, 0.0);
+  jobs.t[int(job)] = vec4(float(i), float(id), PageTag(), 0.0);
 }
 
 void main() {
   int i = int(gl_GlobalInvocationID.x);
   if (i >= int(view.counts.x)) return;
+#ifdef VIRTUAL_GEOMETRY_PAGES
+  uint flags = shadows.n[i];
+  if ((flags & kCasts) == 0u) return;
+  for (int page = 0; page < int(view.target.x); page++) {
+    current_page = page;
+    if (TakesInstance(flags)) Place(i);
+  }
+#else
   Place(i);
+#endif
 }

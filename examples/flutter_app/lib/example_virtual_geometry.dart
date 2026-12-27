@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_scene/gpu.dart' as gpu;
 import 'package:flutter_scene/scene.dart' hide Material;
 import 'package:vector_math/vector_math.dart' as vm;
 
@@ -21,12 +22,11 @@ class ExampleVirtualGeometry extends StatefulWidget {
 
 class _ExampleVirtualGeometryState extends State<ExampleVirtualGeometry> {
   static const double _spacing = 2.6;
+  static const double _extent = 400;
   static const List<int> _sides = [12, 24, 48, 72, 96];
 
   final Scene _scene = Scene();
-  // Each as clusters and as an ordinary mesh of every triangle.
-  final List<(VirtualGeometry, MeshGeometry, PhysicallyBasedMaterial)> _shapes =
-      [];
+  final List<(VirtualGeometry, PhysicallyBasedMaterial)> _shapes = [];
   // The shapes again, with their finer pages loaded as the view needs them.
   final List<VirtualGeometry> _streamed = [];
   bool _streams = false, _isSplitting = false;
@@ -36,13 +36,18 @@ class _ExampleVirtualGeometryState extends State<ExampleVirtualGeometry> {
     ..doubleSided = true;
   // A tree's wood and its leaves.
   (VirtualGeometry, VirtualGeometry)? _tree, _streamedTree;
-  (MeshGeometry, MeshGeometry)? _meshTree;
   bool _hasTrees = true;
   // The arms that follow their joints and swell.
   final List<_Arm> _arms = [];
   int _displayTriangles = 0;
   int _sourceTriangles = 0;
   Node? _field;
+  RuntimeVirtualTexture? _ground;
+  // The looks that blend into the ground, by the look without: of the clusters
+  // and of the ordinary mesh.
+  final Map<PhysicallyBasedMaterial, (FmatMaterial, FmatMaterial)> _grounded =
+      {};
+  bool _blends = false;
   int _side = 24;
 
   // The frames painted since the last measurement.
@@ -88,17 +93,109 @@ class _ExampleVirtualGeometryState extends State<ExampleVirtualGeometry> {
         castsShadow: true,
         shadowMaxDistance: 120,
       )
-      ..add(
-        Node(
-          mesh: Mesh(
-            PlaneGeometry(width: 400, depth: 400),
-            _matte(0.25, 0.27, 0.22),
-          ),
-        ),
-      )
+      ..virtualShadowMap = VirtualShadowMap()
       ..virtualGeometry.collectStatistics = true;
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _measure());
     _bake();
+  }
+
+  // The ground rises and falls, but not under the arms, the wall, and the path.
+  static double _groundHeight(double x, double z) {
+    final away = ((sqrt(x * x + (z - 5) * (z - 5)) - 7) / 10).clamp(0.0, 1.0);
+    return away *
+        away *
+        (3 - 2 * away) *
+        (0.9 * sin(x * 0.17) * cos(z * 0.13) + 0.5 * sin(x * 0.31 + z * 0.23));
+  }
+
+  // A grid of the ground's heights, as a mesh and as a texture for the materials
+  // that blend into it.
+  static (MeshGeometry, Texture2D) _groundMesh() {
+    const side = 401, step = _extent / (side - 1);
+    final positions = <double>[], normals = <double>[];
+    final heights = Float32List(side * side), indices = <int>[];
+    for (var row = 0; row < side; row++) {
+      for (var column = 0; column < side; column++) {
+        final x = column * step - _extent / 2, z = row * step - _extent / 2;
+        final height = heights[row * side + column] = _groundHeight(x, z);
+        final normal = vm.Vector3(
+          _groundHeight(x - 0.1, z) - _groundHeight(x + 0.1, z),
+          0.2,
+          _groundHeight(x, z - 0.1) - _groundHeight(x, z + 0.1),
+        )..normalize();
+        positions.addAll([x, height, z]);
+        normals.addAll(normal.storage);
+        if (row == side - 1 || column == side - 1) continue;
+        final i = row * side + column, next = i + side;
+        indices.addAll([i, next, i + 1, i + 1, next, next + 1]);
+      }
+    }
+    final texture = Texture2D.fromData(
+      heights,
+      side,
+      side,
+      format: DataTextureFormat.r32Float,
+    );
+    final mesh = MeshGeometry.fromArrays(
+      positions: Float32List.fromList(positions),
+      normals: Float32List.fromList(normals),
+      indices: indices,
+    );
+    return (mesh, texture);
+  }
+
+  // The ground, and a look for the shapes that blends into it.
+  Future<void> _loadGround() async {
+    final library = await gpu.loadShaderLibraryAsync(
+      await gpu.resolveShaderBundleKey('example'),
+    );
+    final material = await loadFmatMaterial('assets/virtual_ground.fmat');
+    final ground = _ground = RuntimeVirtualTexture(
+      bakeShader: library!['GroundBakeFragment']!,
+      // The ground fills the window, so it wants more pages than the default
+      // pool holds.
+      layout: VirtualTextureLayout(
+        extent: _extent,
+        poolColumns: 40,
+        poolRows: 40,
+      ),
+      maxAnisotropy: 8,
+    );
+    const samplers = {'ground_albedo': 0, 'ground_normal': 1};
+    ground
+      ..setUniformBlockFromFloats('GroundInfo', [1.6, 1, 0, 0])
+      ..bind(material.parameters, name: 'ground', samplers: samplers);
+    final (mesh, heights) = _groundMesh();
+    Future<FmatMaterial> grounded(String asset, vm.Vector4 color) async {
+      final material = await loadFmatMaterial(asset);
+      material.parameters
+        ..setVec3('base_color', vm.Vector3(color.r, color.g, color.b))
+        ..setTextureSource('ground_heights', heights)
+        ..setVec4(
+          'ground_heights_area',
+          vm.Vector4(-_extent / 2, -_extent / 2, 1 / _extent, 1 / _extent),
+        );
+      ground.bind(material.parameters, name: 'ground', samplers: samplers);
+      return material;
+    }
+
+    for (final (_, material) in _shapes) {
+      final color = material.baseColorFactor;
+      _grounded[material] = (
+        await grounded('assets/grounded_geometry.fmat', color),
+        await grounded('assets/grounded_mesh.fmat', color),
+      );
+    }
+    if (!mounted) return;
+    _scene.add(Node(mesh: Mesh(mesh, material)));
+    _blend(true);
+  }
+
+  void _blend(bool value) {
+    _blends = value;
+    for (final MapEntry(:key, value: (clusters, _)) in _grounded.entries) {
+      key.virtualGeometryMaterial = value ? clusters : null;
+    }
   }
 
   Future<void> _bake() async {
@@ -109,11 +206,8 @@ class _ExampleVirtualGeometryState extends State<ExampleVirtualGeometry> {
           positions: positions,
           normals: normals,
           indices: indices,
-        ),
-        MeshGeometry.fromArrays(
-          positions: positions,
-          normals: normals,
-          indices: indices,
+          // The ordinary meshes to compare with keep every triangle.
+          fallbackError: 0,
         ),
         material,
       ));
@@ -129,6 +223,7 @@ class _ExampleVirtualGeometryState extends State<ExampleVirtualGeometry> {
       _buildWall(),
       _layPath(),
     ]);
+    await _loadGround();
     if (mounted) setState(_fill);
   }
 
@@ -140,6 +235,7 @@ class _ExampleVirtualGeometryState extends State<ExampleVirtualGeometry> {
         positions: wood.positions,
         normals: wood.normals,
         indices: wood.indices,
+        fallbackError: 0,
       ),
       await VirtualGeometry.bakeFoliage(
         positions: leaves.positions,
@@ -152,19 +248,8 @@ class _ExampleVirtualGeometryState extends State<ExampleVirtualGeometry> {
             (twig.getTranslation().distanceTo(vm.Vector3(0, 4.6, 0)) / 2.6)
                 .clamp(0.45, 1.0),
         ],
-      ),
-    );
-    final crown = _placeAll(leaves, twigs);
-    _meshTree = (
-      MeshGeometry.fromArrays(
-        positions: wood.positions,
-        normals: wood.normals,
-        indices: wood.indices,
-      ),
-      MeshGeometry.fromArrays(
-        positions: crown.positions,
-        normals: crown.normals,
-        indices: crown.indices,
+        // The ordinary meshes to compare with keep every leaf.
+        fallbackTriangles: 1 << 20,
       ),
     );
   }
@@ -199,6 +284,7 @@ class _ExampleVirtualGeometryState extends State<ExampleVirtualGeometry> {
         positionDeltas: swelling,
       ),
       bounds: vm.Aabb3.minMax(vm.Vector3(-4, -4, -4), vm.Vector3(4, 4, 4)),
+      fallbackError: 0,
     );
     if (!mounted) return;
     final material = _matte(0.5, 0.2, 0.32)..roughnessFactor = 0.45;
@@ -249,6 +335,7 @@ class _ExampleVirtualGeometryState extends State<ExampleVirtualGeometry> {
         scale: 0.12,
         error: 0.001,
       ),
+      fallbackError: 0,
     );
     if (!mounted) return;
     _displayTriangles += wall.sourceTriangleCount;
@@ -282,6 +369,7 @@ class _ExampleVirtualGeometryState extends State<ExampleVirtualGeometry> {
       ]),
       texCoords: Float32List.fromList(texCoords),
       indices: indices,
+      fallbackError: 0,
     );
     if (!mounted) return;
     path.displacement = SurfaceDisplacement(
@@ -319,7 +407,7 @@ class _ExampleVirtualGeometryState extends State<ExampleVirtualGeometry> {
     });
     if (value) {
       _streamed.clear();
-      for (final (geometry, _, _) in _shapes) {
+      for (final (geometry, _) in _shapes) {
         _streamed.add(await _open(geometry));
       }
       final (wood, leaves) = _tree!;
@@ -334,16 +422,17 @@ class _ExampleVirtualGeometryState extends State<ExampleVirtualGeometry> {
 
   void _fill({bool keepsRates = false}) {
     if (_field case final field?) _scene.remove(field);
-    final clusters = _scene.virtualGeometry.enabled;
     final meshes = [
-      for (final (i, (geometry, mesh, material)) in _shapes.indexed)
+      for (final (i, (geometry, material)) in _shapes.indexed)
         InstancedMesh(
-          geometry: !clusters
-              ? mesh
-              : _streams
-              ? _streamed[i]
-              : geometry,
-          material: material,
+          geometry: _streams ? _streamed[i] : geometry,
+          // The wind moves the ordinary reeds, which that look does not.
+          material:
+              _blends &&
+                  !_scene.virtualGeometry.enabled &&
+                  material.sway == null
+              ? _grounded[material]!.$2
+              : material,
         ),
     ];
     final random = Random(3);
@@ -353,17 +442,13 @@ class _ExampleVirtualGeometryState extends State<ExampleVirtualGeometry> {
       if (x.abs() < 6 && z < 9) continue;
       final size = 0.5 + random.nextDouble() * 0.5;
       meshes[random.nextInt(meshes.length)].addInstance(
-        vm.Matrix4.translationValues(x, size * 0.9, z)
+        vm.Matrix4.translationValues(x, _groundHeight(x, z) + size * 0.9, z)
           ..rotateY(random.nextDouble() * 2 * pi)
           ..scaleByDouble(size, size, size, 1),
       );
     }
     if (_hasTrees) {
-      final (Geometry wood, Geometry leaves) = !clusters
-          ? _meshTree!
-          : _streams
-          ? _streamedTree!
-          : _tree!;
+      final (wood, leaves) = _streams ? _streamedTree! : _tree!;
       final trees = [
         InstancedMesh(geometry: wood, material: _barkMaterial),
         InstancedMesh(geometry: leaves, material: _leafMaterial),
@@ -372,7 +457,7 @@ class _ExampleVirtualGeometryState extends State<ExampleVirtualGeometry> {
         final size = 0.7 + random.nextDouble() * 0.6;
         final x = (random.nextDouble() - 0.5) * _side * _spacing;
         final z = (0.15 + random.nextDouble() * 0.85) * _side * _spacing;
-        final place = vm.Matrix4.translationValues(x, 0, z)
+        final place = vm.Matrix4.translationValues(x, _groundHeight(x, z), z)
           ..rotateY(random.nextDouble() * 2 * pi)
           ..scaleByDouble(size, size, size, 1);
         for (final mesh in trees) {
@@ -381,15 +466,10 @@ class _ExampleVirtualGeometryState extends State<ExampleVirtualGeometry> {
       }
       meshes.addAll(trees);
     }
-    final sources = [
-      for (final (geometry, _, _) in _shapes) geometry.sourceTriangleCount,
-      if (_tree case (final wood, final leaves)) ...[
-        wood.sourceTriangleCount,
-        leaves.sourceTriangleCount,
-      ],
-    ];
     _sourceTriangles = [
-      for (final (i, mesh) in meshes.indexed) sources[i] * mesh.instanceCount,
+      for (final mesh in meshes)
+        (mesh.geometry as VirtualGeometry).sourceTriangleCount *
+            mesh.instanceCount,
     ].fold(_displayTriangles, (sum, count) => sum + count);
     final field = _field = Node();
     for (final mesh in meshes) {
@@ -432,6 +512,7 @@ class _ExampleVirtualGeometryState extends State<ExampleVirtualGeometry> {
   @override
   void dispose() {
     _timer.cancel();
+    _ground?.dispose();
     _scene.dispose();
     super.dispose();
   }
@@ -559,6 +640,16 @@ class _ExampleVirtualGeometryState extends State<ExampleVirtualGeometry> {
                     ),
                     value: _streams,
                     onChanged: _field == null || _isSplitting ? null : _stream,
+                  ),
+                  SwitchListTile(
+                    title: const Text('Blend into the ground'),
+                    value: _blends,
+                    onChanged: _grounded.isEmpty
+                        ? null
+                        : (value) => setState(() {
+                            _blend(value);
+                            _fill();
+                          }),
                   ),
                   SwitchListTile(
                     title: const Text('Wind'),
@@ -890,28 +981,6 @@ _Triangles _twig() {
     normals: Float32List.fromList(normals),
     indices: Uint32List.fromList(indices),
   );
-}
-
-/// [part] at each of [placements], as one mesh.
-_Triangles _placeAll(_Triangles part, List<vm.Matrix4> placements) {
-  final size = part.positions.length, count = part.indices.length;
-  final positions = Float32List(size * placements.length);
-  final normals = Float32List(positions.length);
-  final indices = Uint32List(count * placements.length);
-  for (final (p, placement) in placements.indexed) {
-    for (var v = 0; v < size; v += 3) {
-      placement
-          .transform3(vm.Vector3.array(part.positions, v))
-          .copyIntoArray(positions, p * size + v);
-      placement
-          .rotate3(vm.Vector3.array(part.normals, v))
-          .copyIntoArray(normals, p * size + v);
-    }
-    for (var i = 0; i < count; i++) {
-      indices[p * count + i] = part.indices[i] + p * size ~/ 3;
-    }
-  }
-  return (positions: positions, normals: normals, indices: indices);
 }
 
 /// Splits [surface] into [around] by [down] quads.

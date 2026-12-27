@@ -96,6 +96,12 @@ void Compose(vec4 a0, vec4 a1, vec4 a2, vec4 b0, vec4 b1, vec4 b2,
   o2 = vec4(a2.xyz * b, dot(a2.xyz, bt) + a2.w);
 }
 
+#ifdef VIRTUAL_GEOMETRY_PAGES
+#include <virtual_geometry_pages.glsl>
+#else
+float PageTag() { return 0.0; }
+void SetPage(float tag) {}
+
 // Toward the eye, not normalized.
 vec3 ToEye(vec3 p) { return view.eye.xyz - p; }
 
@@ -124,6 +130,7 @@ bool FacesAway(vec4 s, vec3 axis, float sine) {
   vec3 v = s.xyz - view.eye.xyz;
   return dot(v, axis) - s.w >= sine * (length(v) + s.w);
 }
+#endif
 
 // Whether a sphere lies wholly past the near plane.
 bool PastNear(vec4 s) {

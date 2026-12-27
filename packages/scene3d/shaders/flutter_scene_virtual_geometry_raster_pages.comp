@@ -1,0 +1,34 @@
+// Draws the depth of clusters into pages of a shadow map, a workgroup to a
+// cluster and a lane to each triangle.
+#define VIRTUAL_GEOMETRY_PAGES
+#include <virtual_geometry_triangles.glsl>
+#include <virtual_geometry_raster_pages.glsl>
+
+void DrawCorners(int drawable, int triangle) {
+  vec3 w[3];
+  vec2 uv[3];
+  for (int c = 0; c < 3; c++) {
+    vec4 p0, p1;
+    w[c] = CornerAt(drawable, triangle, c, uv[c], p0, p1);
+  }
+  RasterPageTriangle(drawable, triangle, w, uv,
+                     TriangleMask(drawable, triangle));
+}
+
+void main() {
+  int lane = int(gl_LocalInvocationID.x);
+  int groups = int(gl_NumWorkGroups.x);
+  int count = min(int(counters.n[kCountSoftware]), int(view.counts.z));
+  for (int i = int(gl_WorkGroupID.x); i < count; i += groups) {
+    vec4 entry = lists.t[i];
+    // The pieces of a displaced cluster are drawn elsewhere.
+    if (entry.z > 0.5) continue;
+    int drawable = int(entry.x + 0.5);
+    vec4 info = ClusterTexel(int(entry.y + 0.5) * kClusterTexels + 3);
+    SetPage(drawables.t[drawable * kDrawableTexels + 3].w);
+    int first = UnpackIndex(info.z), triangles_in = int(info.w + 0.5);
+    for (int t = lane; t < triangles_in; t += 64) {
+      DrawCorners(drawable, first + t);
+    }
+  }
+}

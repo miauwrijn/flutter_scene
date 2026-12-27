@@ -1842,7 +1842,7 @@ look, give it a `.fmat`:
 
 ```dart
 material.virtualGeometryMaterial =
-    await loadFmatMaterial('assets/marble_geometry.fmat');
+    await loadFmatMaterial('assets/grounded_geometry.fmat');
 ```
 
 The file declares the parameters below, which the engine fills, next to its own:
@@ -1892,6 +1892,27 @@ channels, and the tangent. Neighboring pixels can lie on different surfaces, so
 use its `position_dx`, `uv_dx`, and so on in place of `dFdx`.
 `SampleGeometryTexture` and `PerturbGeometryNormal` do. The ordinary material
 still draws the simplified mesh, and sets the cutout, the sway, and the shadow.
+
+## Blending into the ground
+
+`#include <ground_blend.glsl>` tells how far a pixel lies above the ground, for
+virtual geometry and ordinary meshes alike. The ground's heights come from a
+`DataTextureFormat.r32Float` texture, one texel for each corner of a grid:
+
+```glsl
+Ground ground = ReadGround(
+    ground_heights, material_params.ground_heights_area, GetWorldPosition().xz);
+float above = GetWorldPosition().y - ground.height;
+float amount = GroundBlendAmount(above, material_params.blend_height);
+```
+
+`ground_heights_area` holds the world x and z of the grid's first corner, then 1
+over its size along each. Mix the ground's color, and its normal from
+`GroundDetailNormal`, by `amount`.
+
+`examples/flutter_app/assets/grounded_geometry.fmat` does so for virtual
+geometry and `grounded_mesh.fmat` for a mesh, both on ground baked into a
+`RuntimeVirtualTexture`. The first also cuts its outline along the turf.
 
 # Engine inputs on a raw `ShaderMaterial`
 

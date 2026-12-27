@@ -4,9 +4,6 @@ import 'dart:typed_data';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:vector_math/vector_math.dart';
 
-import 'package:scene3d/src/geometry/vertex_layout.dart';
-import 'package:scene3d/src/render/frame_transients.dart'
-    show instanceTransients;
 import 'package:scene3d/src/render/render_pass_compat.dart';
 import 'package:scene3d/src/light.dart';
 import 'package:scene3d/src/material/material.dart';
@@ -25,9 +22,9 @@ import 'package:scene3d/src/scene_encoder.dart'
     show deferredPipelineBuilds, resolvePipeline;
 import 'package:scene3d/src/render/uniform_slots.dart';
 import 'package:scene3d/src/virtual_shadow/virtual_shadow_page_caster.dart';
+import 'package:scene3d/src/virtual_shadow/virtual_shadow_page_copy.dart';
 import 'package:scene3d/src/virtual_shadow/virtual_shadow_page_groups.dart';
 import 'package:scene3d/src/virtual_shadow/virtual_shadow_renderer.dart';
-import 'package:scene3d/src/virtual_shadow/virtual_shadow_space.dart';
 
 /// Render-graph blackboard key under which [ShadowPass] publishes the shadow
 /// map atlas (a depth-in-`.r` fp32 texture). The downstream scene pass reads it
@@ -267,26 +264,6 @@ class ShadowPass extends RenderGraphPass {
 
   static final gpu.Shader _copyVertexShader =
       baseShaderLibrary['FullscreenVertex']!;
-  static final gpu.Shader _groupVertexShader =
-      baseShaderLibrary['VirtualShadowGroupVertex']!;
-  static const VertexLayoutDescriptor _groupLayout = VertexLayoutDescriptor(
-    buffers: [
-      VertexBufferDescriptor(
-        strideInBytes: 16,
-        attributes: [
-          VertexAttributeDescriptor(
-            name: 'position',
-            format: gpu.VertexFormat.float32x2,
-          ),
-          VertexAttributeDescriptor(
-            name: 'source',
-            format: gpu.VertexFormat.float32x2,
-            offsetInBytes: 8,
-          ),
-        ],
-      ),
-    ],
-  );
   static final gpu.Shader _copyFragmentShader =
       baseShaderLibrary['ShadowCopyFragment']!;
 
@@ -425,7 +402,7 @@ class ShadowPass extends RenderGraphPass {
       groupTarget = _renderVirtualGroups(context, virtualShadow);
       if (virtualShadow.pages.isNotEmpty) {
         for (final caster in virtualShadow.pageCasters) {
-          caster.prepare(context, virtualShadow.pages);
+          caster.prepare(context, virtualShadow.pages, virtualShadow.isDynamic);
         }
       }
     }
@@ -509,7 +486,7 @@ class ShadowPass extends RenderGraphPass {
             renderPass,
             context,
             page,
-            isLayered ? virtualShadow.isDynamic : null,
+            virtualShadow.itemsOf(page.casters),
             virtualShadow.lodScaleOf(tile),
           );
         }
@@ -518,7 +495,7 @@ class ShadowPass extends RenderGraphPass {
         _encodeCanvasCasters(renderPass, context, page.matrix, tile);
       }
       if (groupTarget != null) {
-        _encodeGroupCopies(renderPass, context, virtualShadow, groupTarget);
+        _encodeGroupCopies(renderPass, virtualShadow, groupTarget);
       }
       if (virtualShadow.pages.isNotEmpty) {
         for (final caster in virtualShadow.pageCasters) {
@@ -1049,7 +1026,7 @@ class ShadowPass extends RenderGraphPass {
     if (atlas == null || update.staticSlots.isEmpty) return;
     final pages = update.staticPages;
     for (final caster in update.pageCasters) {
-      caster.prepare(context, pages);
+      caster.prepare(context, pages, update.isDynamic);
     }
     final commandBuffer = context.beginCommandBuffer();
     final pass = commandBuffer.createRenderPass(
@@ -1073,7 +1050,7 @@ class ShadowPass extends RenderGraphPass {
         pass,
         context,
         page,
-        (item) => !update.isDynamic(item),
+        update.itemsOf(page.casters),
         update.lodScaleOf(page.viewport),
       );
     }
@@ -1124,9 +1101,7 @@ class ShadowPass extends RenderGraphPass {
         pass,
         context,
         group.draw,
-        group.draw.casters == VirtualShadowCasterSet.moving
-            ? update.isDynamic
-            : null,
+        update.itemsOf(group.draw.casters),
         update.lodScaleOf(group.draw.viewport),
       );
     }
@@ -1138,56 +1113,14 @@ class ShadowPass extends RenderGraphPass {
   // where they are nearer to the light.
   void _encodeGroupCopies(
     gpu.RenderPass pass,
-    RenderGraphContext context,
     VirtualShadowUpdate update,
     gpu.Texture source,
   ) {
-    const page = kVirtualShadowPageTexels;
-    const size = VirtualShadowPageGroup.targetSize;
-    final width = update.atlas.width;
-    final height = update.atlas.height;
-    final corners = <double>[];
-    for (final group in update.groups) {
-      for (var i = 0; i < group.pages.length; i++) {
-        final slot = update.pages[group.pages[i]].viewport;
-        final (sourceX, sourceY) = group.sources[i];
-        for (final (x, y) in const [
-          (0, 0),
-          (1, 0),
-          (0, 1),
-          (0, 1),
-          (1, 0),
-          (1, 1),
-        ]) {
-          corners
-            ..add(2.0 * (slot.x + x * page) / width - 1.0)
-            ..add(1.0 - 2.0 * (slot.y + y * page) / height)
-            ..add((sourceX + x * page) / size)
-            ..add((sourceY + y * page) / size);
-        }
-      }
-    }
-    final vertices = Float32List.fromList(corners);
-    pass.setViewport(gpu.Viewport(width: width, height: height));
-    pass.clearBindings();
-    pass.bindPipeline(
-      resolvePipeline(
-        _groupVertexShader,
-        _copyFragmentShader,
-        vertexLayout: _groupLayout,
-      ),
-    );
-    pass.setColorBlendEnable(false);
-    pass.setCullMode(gpu.CullMode.none);
-    pass.setPrimitiveType(gpu.PrimitiveType.triangle);
-    pass.setDepthWriteEnable(true);
-    pass.setDepthCompareOperation(gpu.CompareFunction.lessEqual);
-    pass.bindVertexBuffer(instanceTransients.emplaceTyped(vertices));
-    pass.bindTexture(
-      _copyFragmentShader.cachedUniformSlot('source_texture'),
-      source,
-    );
-    drawCompat(pass, vertices.length ~/ 4);
+    VirtualShadowPageCopy.encode(pass, source, [
+      for (final group in update.groups)
+        for (var i = 0; i < group.pages.length; i++)
+          (update.pages[group.pages[i]].viewport, group.sources[i]),
+    ]);
   }
 
   /// Replays [source] into [viewport] of the atlas, as [_encodeTileCopy].

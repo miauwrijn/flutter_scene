@@ -66,6 +66,45 @@
         "type": "compute",
         "file": "shaders/flutter_scene_virtual_geometry_patch.comp"
     },
+    "VirtualGeometryPageInstances": {
+        "type": "compute",
+        "file": "shaders/flutter_scene_virtual_geometry_instances.comp",
+        "defines": [
+            "VIRTUAL_GEOMETRY_PAGES"
+        ]
+    },
+    "VirtualGeometryPagePlacements": {
+        "type": "compute",
+        "file": "shaders/flutter_scene_virtual_geometry_placements.comp",
+        "defines": [
+            "VIRTUAL_GEOMETRY_PAGES"
+        ]
+    },
+    "VirtualGeometryPageClusters": {
+        "type": "compute",
+        "file": "shaders/flutter_scene_virtual_geometry_clusters.comp",
+        "defines": [
+            "VIRTUAL_GEOMETRY_PAGES"
+        ]
+    },
+    "VirtualGeometryRasterPages": {
+        "type": "compute",
+        "file": "shaders/flutter_scene_virtual_geometry_raster_pages.comp"
+    },
+    "VirtualGeometryPageSplit": {
+        "type": "compute",
+        "file": "shaders/flutter_scene_virtual_geometry_split.comp",
+        "defines": [
+            "VIRTUAL_GEOMETRY_PAGES"
+        ]
+    },
+    "VirtualGeometryRasterPagePieces": {
+        "type": "compute",
+        "file": "shaders/flutter_scene_virtual_geometry_raster_pieces.comp",
+        "defines": [
+            "VIRTUAL_GEOMETRY_PAGES"
+        ]
+    },
     "VirtualGeometryMotionFragment": {
         "type": "fragment",
         "file": "shaders/flutter_scene_virtual_geometry_motion.frag"

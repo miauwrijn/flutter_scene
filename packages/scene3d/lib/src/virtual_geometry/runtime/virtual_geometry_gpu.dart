@@ -269,13 +269,13 @@ class VirtualGeometryBuffers {
     );
   }
 
-  /// For each page of a streamed mesh what the views asked for. Null while no
-  /// mesh is streamed.
-  StorageBuffer? _pageRequests;
+  /// For each page of a streamed mesh what the views, and the pages of virtual
+  /// shadow maps, asked for. Null while no mesh is streamed.
+  StorageBuffer? _pageRequests, _shadowPageRequests;
 
   /// The buffer the selection notes pages in.
-  StorageBuffer get pageRequests =>
-      _pageRequests ??
+  StorageBuffer pageRequests({required bool isForShadows}) =>
+      (isForShadows ? _shadowPageRequests : _pageRequests) ??
       (_noRequests ??= StorageBuffer.allocate(
         byteLength: 16,
         hostVisible: false,
@@ -294,24 +294,31 @@ class VirtualGeometryBuffers {
     final isStreaming = streaming != null && !streaming.isEmpty;
     if (!isStreaming) {
       _pageRequests?.dispose();
-      _pageRequests = null;
+      _shadowPageRequests?.dispose();
+      _pageRequests = _shadowPageRequests = null;
     }
     final fills = <StorageBuffer>[];
     if (isStreaming) {
       final bytes = math.max(16, streaming.pageLimit * 4);
-      var requests = _pageRequests;
-      if (requests == null || requests.byteLength < bytes) {
-        requests?.dispose();
-        requests = _pageRequests = StorageBuffer.allocate(
+      StorageBuffer sized(StorageBuffer? current) {
+        if (current != null && current.byteLength >= bytes) return current;
+        current?.dispose();
+        final buffer = StorageBuffer.allocate(
           byteLength: bytes + bytes ~/ 2 + 3 & ~3,
           hostVisible: false,
         );
-        fills.add(requests);
+        fills.add(buffer);
+        return buffer;
       }
+
+      _pageRequests = sized(_pageRequests);
+      _shadowPageRequests = sized(_shadowPageRequests);
       if (_isReadingRequests) {
         _hasUnread = true;
       } else {
-        if (fills.isEmpty) fills.add(requests);
+        for (final buffer in [_pageRequests!, _shadowPageRequests!]) {
+          if (!fills.contains(buffer)) fills.add(buffer);
+        }
         _isReadingRequests = true;
         // Once the frame has been recorded.
         scheduleMicrotask(() => _readRequests(streaming));
@@ -482,13 +489,19 @@ class VirtualGeometryBuffers {
 
   Future<void> _readRequests(VirtualGeometryStreaming streaming) async {
     try {
-      final requests = _pageRequests;
-      if (requests == null) return;
-      final words = await VirtualGeometryGpu._read(
-        requests,
-        math.min(streaming.pageLimit * 4, requests.byteLength),
-      );
-      streaming.takeRequests(Uint32List.sublistView(Uint8List.fromList(words)));
+      final reading = [
+        for (final buffer in [?_pageRequests, ?_shadowPageRequests])
+          VirtualGeometryGpu._read(
+            buffer,
+            math.min(streaming.pageLimit * 4, buffer.byteLength),
+          ),
+      ];
+      for (final (i, words) in (await Future.wait(reading)).indexed) {
+        streaming.takeRequests(
+          Uint32List.sublistView(Uint8List.fromList(words)),
+          isForShadows: i == 1,
+        );
+      }
     } catch (_) {
       // The next frame asks again.
     } finally {
@@ -548,10 +561,11 @@ class VirtualGeometryBuffers {
     _geometry?.dispose();
     _instances?.dispose();
     _pageRequests?.dispose();
+    _shadowPageRequests?.dispose();
     _noRequests?.dispose();
     _retire();
     _tableBuffer = _geometry = _instances = null;
-    _pageRequests = _noRequests = null;
+    _pageRequests = _shadowPageRequests = _noRequests = null;
     _tables = null;
   }
 }
@@ -815,7 +829,7 @@ class VirtualGeometryGpu {
           'Drawables': drawables,
           'Counters': counters,
           'ListCounts': counts,
-          'PageRequests': _shared.pageRequests,
+          'PageRequests': _shared.pageRequests(isForShadows: false),
         },
         uniforms: viewInfo,
       );
@@ -834,7 +848,7 @@ class VirtualGeometryGpu {
           'Counters': counters,
           'ListCounts': counts,
           'OccludedNodes': occludedNodes,
-          'PageRequests': _shared.pageRequests,
+          'PageRequests': _shared.pageRequests(isForShadows: false),
         },
         uniforms: {
           ...viewInfo,

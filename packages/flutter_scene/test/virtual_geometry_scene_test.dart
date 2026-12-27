@@ -119,6 +119,7 @@ void main() {
   late Scene scene;
   late Node node;
   // The most triangles any frame drew into shadow pages.
+  var shadowTriangles = 0;
   // Whether every frame draws the same moment.
   var isStopped = false;
   final camera = PerspectiveCamera(
@@ -145,6 +146,7 @@ void main() {
     ..roughnessFactor = 0.6;
 
   setUp(() {
+    shadowTriangles = 0;
     isStopped = false;
     scene = Scene()
       ..antiAliasingMode = AntiAliasingMode.none
@@ -173,6 +175,10 @@ void main() {
     image.dispose();
     picture.dispose();
     await Future<void>.delayed(const Duration(milliseconds: 5));
+    shadowTriangles = math.max(
+      shadowTriangles,
+      scene.virtualGeometry.statistics.shadowTriangles,
+    );
     return bytes;
   }
 
@@ -545,7 +551,7 @@ void main() {
       expect(off.share, lessThan(0.002));
     });
 
-    test('casts the shadow of its pose', () async {
+    test('casts its pose into virtual shadows', () async {
       scene
         ..add(
           Node(
@@ -553,6 +559,7 @@ void main() {
             localTransform: vm.Matrix4.translationValues(0, -1.4, 0),
           ),
         )
+        ..virtualShadowMap = VirtualShadowMap(texelSize: 0.01, maxPages: 256)
         ..directionalLight = DirectionalLight(
           direction: vm.Vector3(-1, -1.5, -0.7),
           intensity: 3,
@@ -560,6 +567,7 @@ void main() {
           shadowMaxDistance: 20,
         );
       await expectMatch(share: 0.05);
+      expect(shadowTriangles, greaterThan(0));
     });
 
     test('draws each skin in its own pose', () async {
@@ -788,32 +796,121 @@ void main() {
     await expectMatch(share: 0.1);
   });
 
-  test('casts the shadow of the simplified mesh', () async {
-    scene
-      ..directionalLight = DirectionalLight(
-        direction: vm.Vector3(-1, -1.5, -0.7),
-        intensity: 3,
-        castsShadow: true,
-        shadowMaxDistance: 20,
-      )
-      ..add(
-        Node(
-          mesh: Mesh(CuboidGeometry(vm.Vector3(8, 0.2, 8)), red()),
-          localTransform: vm.Matrix4.translationValues(0, -1.4, 0),
-        ),
-      );
+  group('in virtual shadow maps', () {
     final above = PerspectiveCamera(
       position: vm.Vector3(1.5, 3, 4),
       target: vm.Vector3(0, -0.6, 0),
     );
-    final clusters = await settled(above);
-    scene.virtualGeometry.enabled = false;
-    final mesh = await settled(above);
-    node.shadowCastingMode = ShadowCastingMode.off;
-    expect(_difference(mesh, await settled(above)).share, greaterThan(0.02));
-    final off = _difference(clusters, mesh);
-    printOnFailure('$off');
-    expect(off.share, lessThan(0.02));
+
+    setUp(() {
+      scene
+        ..directionalLight = null
+        ..virtualGeometry.shadowTexelError = 0.25
+        ..virtualShadowMap = VirtualShadowMap(texelSize: 0.01, maxPages: 256)
+        ..add(
+          Node(
+            mesh: Mesh(CuboidGeometry(vm.Vector3(8, 0.2, 8)), red()),
+            localTransform: vm.Matrix4.translationValues(0, -1.4, 0),
+          ),
+        );
+    });
+
+    void addSun([ShadowCasterFaces faces = ShadowCasterFaces.front]) =>
+        scene.directionalLight = DirectionalLight(
+          direction: vm.Vector3(-1, -1.5, -0.7),
+          intensity: 3,
+          castsShadow: true,
+          shadowMaxDistance: 20,
+          shadowCasterFaces: faces,
+        );
+
+    // Held against the same shadow cast by the simplified mesh, which is the
+    // full mesh here.
+    Future<void> expectSameShadow({double share = 0.01}) async {
+      final clusters = await settled(above);
+      expect(shadowTriangles, greaterThan(0));
+      expect(scene.virtualGeometry.statistics.shadowDropped, 0);
+      scene.virtualGeometry.castsShadows = false;
+      final mesh = await settled(above);
+      node.shadowCastingMode = ShadowCastingMode.off;
+      final none = await settled(above);
+      expect(_difference(mesh, none).share, greaterThan(0.02));
+      final off = _difference(clusters, mesh);
+      printOnFailure('$off');
+      expect(off.share, lessThan(share));
+    }
+
+    for (final faces in ShadowCasterFaces.values) {
+      test('casts the ${faces.name} faces to the sun', () async {
+        addSun(faces);
+        await expectSameShadow();
+      });
+    }
+
+    test('casts from a mirrored node', () async {
+      addSun();
+      node.localTransform = vm.Matrix4.diagonal3Values(-0.8, 0.6, 0.9);
+      await expectSameShadow();
+    });
+
+    test('casts for a spot light', () async {
+      scene.add(
+        Node(localTransform: vm.Matrix4.translationValues(1, 3, 0.5))
+          ..addComponent(
+            SpotLightComponent(
+              SpotLight(
+                direction: vm.Vector3(-0.3, -1, -0.15),
+                intensity: 60,
+                range: 12,
+                outerConeAngle: 0.8,
+                castsShadow: true,
+              ),
+            ),
+          ),
+      );
+      await expectSameShadow();
+    });
+
+    test('casts for a point light', () async {
+      scene.add(
+        Node(localTransform: vm.Matrix4.translationValues(1, 2, 0.5))
+          ..addComponent(
+            PointLightComponent(
+              PointLight(intensity: 40, range: 12, castsShadow: true),
+            ),
+          ),
+      );
+      await expectSameShadow();
+    });
+
+    test('casts from a surface that sways', () async {
+      addSun();
+      node.mesh = Mesh(
+        ball,
+        red()..sway = SurfaceSway(strength: 0.6, startHeight: -1, height: 2),
+      );
+      isStopped = true;
+      scene.update(0.9);
+      await expectSameShadow();
+    });
+
+    test('follows a node that moves', () async {
+      addSun();
+      await settled(above);
+      for (var i = 1; i <= 8; i++) {
+        node.localTransform = vm.Matrix4.translationValues(i * 0.08, 0, 0);
+        await draw(above);
+      }
+      await expectSameShadow();
+    });
+
+    test('leaves the channels of other lights alone', () async {
+      addSun();
+      node.lightChannelMask = 2;
+      scene.directionalLight!.shadowCasterChannelMask = 1;
+      await settled(above);
+      expect(shadowTriangles, 0);
+    });
   });
 
   group('shaded by a .fmat', () {
@@ -1017,6 +1114,23 @@ void main() {
       }
     });
 
+    test('casts the shadow of the shape that is baked in', () async {
+      scene
+        ..virtualShadowMap = VirtualShadowMap(texelSize: 0.01, maxPages: 256)
+        ..directionalLight = DirectionalLight(
+          direction: vm.Vector3(-1, -0.4, -0.6),
+          intensity: 3,
+          castsShadow: true,
+          shadowMaxDistance: 20,
+        );
+      node.mesh = Mesh(flat..displacement = ridges(), red());
+      final drawn = await settled();
+      node.mesh = Mesh(baked, red());
+      final off = _difference(drawn, await settled());
+      printOnFailure('$off');
+      expect(off.share, lessThan(0.08));
+    });
+
     test('can be streamed', () async {
       node.mesh = Mesh(flat..displacement = ridges(), red());
       final whole = await settled();
@@ -1156,6 +1270,28 @@ void main() {
         expect(_difference(before, now).share, lessThan(0.001));
       }
       expect(loads, isEmpty);
+    });
+
+    test('casts the shadow of the whole mesh', () async {
+      scene.directionalLight = DirectionalLight(
+        direction: vm.Vector3(-1, -1, -1),
+        intensity: 3,
+        castsShadow: true,
+      );
+      scene.virtualShadowMap = VirtualShadowMap();
+      scene.add(
+        Node(
+          mesh: Mesh(PlaneGeometry(width: 8, depth: 8), red()),
+          localTransform: vm.Matrix4.translationValues(0, -1.2, 0),
+        ),
+      );
+      final whole = await settled();
+      node.mesh = Mesh(await open(), red());
+      final pages = await loaded();
+      final off = _difference(whole, pages);
+      printOnFailure('$off, ${scene.virtualGeometry.statistics}');
+      expect(shadowTriangles, greaterThan(0));
+      expect(off.share, lessThan(0.005));
     });
   });
 
@@ -1316,6 +1452,29 @@ void main() {
         printOnFailure('$coarse for $whole');
         expect(coarse[0], closeTo(whole[0], whole[0] * 0.35));
       });
+
+      test('casts the shadow of the whole of it', () async {
+        scene
+          ..directionalLight = DirectionalLight(
+            direction: vm.Vector3(-0.3, -1, -0.2),
+            intensity: 3,
+            castsShadow: true,
+          )
+          ..virtualShadowMap = VirtualShadowMap()
+          ..add(
+            Node(
+              mesh: Mesh(PlaneGeometry(width: 8, depth: 8), red()),
+              localTransform: vm.Matrix4.translationValues(0, -1.2, 0),
+            ),
+          );
+        final whole = await settled(nearby);
+        node.mesh = Mesh(await open(), leaf);
+        final pages = await loaded(nearby);
+        final off = _difference(whole, pages);
+        printOnFailure('$off, ${scene.virtualGeometry.statistics}');
+        expect(shadowTriangles, greaterThan(0));
+        expect(off.share, lessThan(0.01));
+      });
     });
 
     test('does not flicker from afar', () async {
@@ -1407,6 +1566,36 @@ void main() {
         _difference(alone, await settled(nearby)).share,
         greaterThan(0.05),
       );
+    });
+
+    test('casts the shadow of the ordinary mesh', () async {
+      final above = PerspectiveCamera(
+        position: vm.Vector3(1.5, 3, 4),
+        target: vm.Vector3(0, -0.6, 0),
+      );
+      scene
+        ..virtualGeometry.shadowTexelError = 0.25
+        ..virtualShadowMap = VirtualShadowMap(texelSize: 0.01, maxPages: 256)
+        ..directionalLight = DirectionalLight(
+          direction: vm.Vector3(-1, -1.5, -0.7),
+          intensity: 3,
+          castsShadow: true,
+          shadowMaxDistance: 20,
+        )
+        ..add(
+          Node(
+            mesh: Mesh(CuboidGeometry(vm.Vector3(8, 0.2, 8)), red()),
+            localTransform: vm.Matrix4.translationValues(0, -1.4, 0),
+          ),
+        );
+      final clusters = await settled(above);
+      expect(shadowTriangles, greaterThan(0));
+      scene.virtualGeometry.castsShadows = false;
+      final mesh = await settled(above);
+      node.shadowCastingMode = ShadowCastingMode.off;
+      final none = await settled(above);
+      expect(_difference(mesh, none).share, greaterThan(0.02));
+      expect(_difference(clusters, mesh).share, lessThan(0.03));
     });
 
     test('checks what it is given', () {

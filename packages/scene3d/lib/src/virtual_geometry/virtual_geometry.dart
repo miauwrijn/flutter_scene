@@ -681,9 +681,9 @@ class VirtualGeometry extends MeshGeometry implements ClusterGeometry {
   ///
   /// Triangles are split on the GPU until they are about
   /// `VirtualGeometrySettings.displacementPixels` wide, up to 128 times along an
-  /// edge. That takes the memory of the map alone, however often it repeats.
-  /// Give a terrain triangles that are at most 128 times as large as the detail
-  /// that has to show up close.
+  /// edge, in views and in virtual shadow maps. That takes the memory of the map
+  /// alone, however often it repeats. Give a terrain triangles that are at most
+  /// 128 times as large as the detail that has to show up close.
   ///
   /// Vertices move along their normals, so the surface opens where two normals
   /// meet at an edge, and where the texture coordinates jump unless the map

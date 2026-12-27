@@ -6,7 +6,8 @@
 //   { type: float, name: geometry_material },
 //
 // and sets `writable_varyings` and `writes_depth_override`. GetUV0() is the
-// position on the screen, from the top left.
+// position on the screen, from the top left. A material that also reads a
+// virtual texture includes virtual_texture.glsl before this file.
 #ifndef FLUTTER_SCENE_VIRTUAL_GEOMETRY_SURFACE_GLSL
 #define FLUTTER_SCENE_VIRTUAL_GEOMETRY_SURFACE_GLSL
 
@@ -112,6 +113,16 @@ GeometrySurface ReadGeometrySurface() {
                              code >= 4194304.0 ? -1.0 : 1.0);
     }
   }
+#ifdef FLUTTER_SCENE_VIRTUAL_TEXTURE_FEEDBACK
+  // LookupVirtualTexture() expects the larger steps of the feedback target.
+  highp float spacing = virtual_texture_feedback_info.feedback.x;
+  surface.position_dx *= spacing;
+  surface.position_dy *= spacing;
+  surface.uv_dx *= spacing;
+  surface.uv_dy *= spacing;
+  surface.uv1_dx *= spacing;
+  surface.uv1_dy *= spacing;
+#endif
   return surface;
 }
 

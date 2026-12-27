@@ -34,6 +34,7 @@ import 'package:scene3d/src/virtual_geometry/virtual_geometry.dart';
 import 'package:scene3d/src/virtual_geometry/virtual_geometry_motion_pass.dart';
 import 'package:scene3d/src/virtual_geometry/surface_displacement.dart';
 import 'package:scene3d/src/virtual_geometry/virtual_geometry_settings.dart';
+import 'package:scene3d/src/virtual_geometry/virtual_geometry_shadows.dart';
 
 /// Draws a [RenderScene]'s [VirtualGeometry] from clusters.
 ///
@@ -59,6 +60,7 @@ class VirtualGeometryRenderer {
   VirtualGeometryStreaming? _streaming;
   VirtualGeometryKernels? _streamKernels;
   int _uploadedEpoch = 0;
+  VirtualGeometryShadows? _shadows;
   final Map<(ClusterGeometry, _MaterialKey), _Shape> _shapes = {};
   final Map<VirtualGeometryMask, int> _masks = Map.identity();
   final Map<({SurfaceDisplacement map, double pixelsPerUnit}), int>
@@ -104,11 +106,11 @@ class VirtualGeometryRenderer {
       ..previousSeconds = _seconds ?? SurfaceSway.sceneSeconds
       ..seconds = _seconds = SurfaceSway.sceneSeconds;
     _updateBounds();
+    _updateShadows(settings);
+    final statistics = settings.statistics;
     if (settings.collectStatistics) {
-      _views[0]?.readStatistics(
-        settings.statistics,
-        _tables.instancedTriangles,
-      );
+      _views[0]?.readStatistics(statistics, _tables.instancedTriangles);
+      _shadows?.readStatistics(statistics);
     }
     _ready = true;
   }
@@ -125,6 +127,7 @@ class VirtualGeometryRenderer {
         ..retryDelay = settings.streamingRetryDelay
         ..keepsPages = settings.raycastsStreamedPages
         ..update();
+      _shadows?.refine(streaming.takeRefined());
       settings.statistics
         ..streamedPages = streaming.residentPages
         ..streamedBytes = streaming.residentBytes
@@ -220,6 +223,7 @@ class VirtualGeometryRenderer {
       view.dispose(_scene);
     }
     _views.clear();
+    _dropShadows();
     _buffers?.dispose();
     _buffers = null;
     _streaming?.dispose();
@@ -403,6 +407,7 @@ class VirtualGeometryRenderer {
     _buffers!
       ..instancedClusters = _clusterCount
       ..setJoints(Float32List.fromList(joints));
+    _shadows?.place(_placed.map((placed) => placed.item));
   }
 
   _Shape _addStream(VirtualGeometryStream stream, int material) {
@@ -560,6 +565,29 @@ class VirtualGeometryRenderer {
       firstJoint: firstJoint,
     );
     return out;
+  }
+
+  void _updateShadows(VirtualGeometrySettings settings) {
+    if (!settings.castsShadows) {
+      _dropShadows();
+      return;
+    }
+    var shadows = _shadows;
+    if (shadows == null) {
+      shadows = _shadows = VirtualGeometryShadows(
+        EngineComputeShaders.virtualGeometry.request()!,
+        _buffers!,
+        onError: _fail,
+      )..place(_placed.map((placed) => placed.item));
+      _scene.virtualShadowPageCasters.add(shadows);
+    }
+    shadows.configure(settings);
+  }
+
+  void _dropShadows() {
+    _scene.virtualShadowPageCasters.remove(_shadows);
+    _shadows?.dispose();
+    _shadows = null;
   }
 
   // The bounds of every material's meshes, which its lights are found with.

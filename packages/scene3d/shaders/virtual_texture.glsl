@@ -13,7 +13,9 @@
 //   vec4 albedo = SampleVirtualTexture(ground_albedo, at);
 //
 // `p` is any coordinate the texture was laid out in: world units on a plane,
-// or a mesh's own texture coordinates.
+// or a mesh's own texture coordinates. Where a surface stands steep on that
+// plane, dFdx(p) and dFdy(p) come close to zero and ask for the finest pages.
+// Pass the size of the pixel on the surface instead.
 //
 // A material that includes this file also gets a feedback variant, in which
 // every lookup made with derivatives records the page its pixel wants. That is

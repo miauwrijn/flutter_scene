@@ -17,6 +17,7 @@ import 'package:flutter_scene/scene.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scene3d/src/fmat/fmat_bytes_library.dart';
 import 'package:scene3d/src/fmat/runtime_compile.dart';
+import 'package:scene3d/src/render/engine_compute_shaders.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:vector_math/vector_math.dart' as vm;
 
@@ -122,6 +123,57 @@ fragment {
     highp vec2 uv = GetUV0();
     VirtualTextureLookup at =
         LookupVirtualTexture(wall, wall_pages, uv, dFdx(uv), dFdy(uv));
+    material.base_color = SampleVirtualTexture(wall_color, at);
+    PrepareMaterial(material);
+  }
+}
+''';
+
+// The same lookup on virtual geometry, which has no screen derivatives.
+const _clusterMaterial = '''
+material {
+  name: "CachedClusters",
+  shading_model: unlit,
+  blending: opaque,
+  culling: none,
+  writes_depth_override: true,
+  writable_varyings: true,
+  parameters: [
+    { type: sampler2d, name: wall_color },
+    { type: sampler2d, name: wall_pages },
+    { type: vec4, name: wall_area },
+    { type: vec4, name: wall_pool },
+    { type: vec4, name: wall_sampling },
+    { type: float, name: geometry_material },
+    { type: vec2, name: geometry_tile_size },
+    { type: vec3, name: geometry_screen_corner },
+    { type: vec3, name: geometry_screen_right },
+    { type: vec3, name: geometry_screen_down },
+    { type: sampler2d, name: geometry_surface_a },
+    { type: sampler2d, name: geometry_surface_b },
+    { type: sampler2d, name: geometry_tiles, stage: vertex },
+  ],
+}
+vertex {
+  #include <virtual_geometry_tile_cull.glsl>
+
+  void Vertex(inout VertexInputs vertex) { PlaceGeometryTile(vertex); }
+}
+fragment {
+  #include <impostor_depth.glsl>
+  #include <virtual_texture.glsl>
+  #include <virtual_geometry_surface.glsl>
+
+  void Surface(inout MaterialInputs material) {
+    GeometrySurface surface = ReadGeometrySurface();
+    ShadeGeometrySurface(surface);
+    material.depth_override =
+        WorldPosToClipDepth(surface.position, GetPassViewProjection());
+    VirtualTexture wall = MakeVirtualTexture(
+        material_params.wall_area, material_params.wall_pool,
+        material_params.wall_sampling);
+    VirtualTextureLookup at = LookupVirtualTexture(
+        wall, wall_pages, surface.uv, surface.uv_dx, surface.uv_dy);
     material.base_color = SampleVirtualTexture(wall_color, at);
     PrepareMaterial(material);
   }
@@ -817,6 +869,113 @@ void main() async {
     await drawUntil(() => wall.pool.requestedCount == 1);
     scene.virtualTextureFeedback.occlusion = false;
     await drawUntil(() => wall.pool.requestedCount > 5);
+  }, skip: skip);
+
+  test('virtual geometry asks for the pages an ordinary mesh does', () async {
+    await EngineComputeShaders.virtualGeometry.whenLoaded();
+    final cache = Directory.systemTemp.createTempSync('virtual_texture_fmat_');
+    addTearDown(() => cache.deleteSync(recursive: true));
+    final compiler = FmatRuntimeCompiler(
+      impellerc: impellerc!,
+      shaderLibDirectory: impellerc.resolve('./shader_lib'),
+      includeDirectories: [shaders.uri],
+      cacheDirectory: cache,
+    );
+    Future<FmatMaterial> load(String source) async {
+      final compiled = await compiler.compile(source);
+      final materials = await FmatBytesLibrary.load(
+        compiled.shaderBundle,
+        compiled.sidecar,
+      );
+      return materials.createMaterial(compiled.entryName);
+    }
+
+    const cells = 32;
+    final wallGeometry = await VirtualGeometry.bake(
+      positions: Float32List.fromList([
+        for (var y = 0; y <= cells; y++)
+          for (var x = 0; x <= cells; x++) ...[
+            4 * x / cells - 2,
+            4 * y / cells - 2,
+            0,
+          ],
+      ]),
+      texCoords: Float32List.fromList([
+        for (var y = 0; y <= cells; y++)
+          for (var x = 0; x <= cells; x++) ...[x / cells, y / cells],
+      ]),
+      indices: Uint32List.fromList([
+        for (var y = 0; y < cells; y++)
+          for (var x = 0; x < cells; x++)
+            for (final corner in [0, 1, cells + 1, 1, cells + 2, cells + 1])
+              y * (cells + 1) + x + corner,
+      ]),
+      fallbackError: 0,
+    );
+    // The pages asked for once nothing changes any more.
+    Future<int> pagesFor(String source, {required bool clusters}) async {
+      final material = await load(source);
+      final wall = RuntimeVirtualTexture(
+        bakeShader: library['plain']!,
+        layout: VirtualTextureLayout(
+          extent: 1,
+          finestTexelSize: 1 / 4096,
+          pageSize: 64,
+        ),
+        center: vm.Vector2(0.5, 0.5),
+        layers: const [VirtualTextureLayer()],
+      );
+      addTearDown(wall.dispose);
+      wall.bind(material.parameters, name: 'wall', samplers: {'wall_color': 0});
+      final scene = Scene();
+      addTearDown(scene.dispose);
+      scene
+        ..virtualTextureFeedback.pixelSpacing = 4
+        ..virtualGeometry.collectStatistics = true
+        ..add(
+          Node(
+            mesh: Mesh(
+              wallGeometry,
+              clusters
+                  ? (PhysicallyBasedMaterial()
+                      ..doubleSided = true
+                      ..virtualGeometryMaterial = material)
+                  : material,
+            ),
+          ),
+        );
+      final camera = PerspectiveCamera(
+        position: vm.Vector3(1, 0.5, 3),
+        target: vm.Vector3.zero(),
+      );
+      var last = 0, same = 0;
+      final clock = Stopwatch()..start();
+      while (same < 40 && clock.elapsed < const Duration(seconds: 20)) {
+        final recorder = ui.PictureRecorder();
+        scene.render(
+          camera,
+          ui.Canvas(recorder),
+          viewport: const ui.Rect.fromLTWH(0, 0, 256, 256),
+        );
+        final picture = recorder.endRecording();
+        (await picture.toImage(256, 256)).dispose();
+        picture.dispose();
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        final count = wall.pool.requestedCount;
+        same = count > 1 && count == last && wall.isSettled ? same + 1 : 0;
+        last = count;
+      }
+      if (clusters) {
+        expect(scene.virtualGeometry.statistics.triangles, greaterThan(0));
+      }
+      return last;
+    }
+
+    final mesh = await pagesFor(_material, clusters: false);
+    final clusters = await pagesFor(_clusterMaterial, clusters: true);
+    printOnFailure('$mesh from the mesh, $clusters from the clusters');
+    expect(mesh, greaterThan(5));
+    expect(clusters, closeTo(mesh, mesh * 0.2));
   }, skip: skip);
 }
 

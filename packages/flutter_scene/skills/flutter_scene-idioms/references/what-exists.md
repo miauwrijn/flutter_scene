@@ -335,8 +335,8 @@ Store it with `toBytes()`, read it with `VirtualGeometry.fromBytes(bytes)`. For 
 `mask: VirtualGeometryMask.fromRgba(rgba, width:, height:)`. Settings: `scene.virtualGeometry`
 (`enabled`, `pixelError`, `smallTriangleSize`, `occlusionCulling`, `maxInstances`, `maxClusters`,
 `debugView`, `collectStatistics`, `statistics`). Needs compute (on the web WebGPU), a perspective camera, and an opaque or
-masked `PhysicallyBasedMaterial`; anything else draws its simplified mesh, and
-so do shadows.
+masked `PhysicallyBasedMaterial`; anything else draws its simplified mesh. `scene.virtualShadowMap` takes
+shadows from the clusters (`castsShadows`, `shadowTexelError`); cascades use the simplified mesh.
 A height map becomes real shape with `VirtualGeometry.bake(displacement: SurfaceDisplacement(...))`, or while
 drawing with `geometry.displacement = ...` (`displacementPixels`, `maxDisplacedPieces`; needs smooth normals, rays do not see it).
 Skinned characters use `SkinnedVirtualGeometry` (`bakeGeometry` from an imported `SkinnedGeometry`), with morph targets and `encodePages`/`open`.
@@ -365,8 +365,10 @@ Settings on `scene.virtualGeometry`: `streamingMemory`, `maxConcurrentLoads`, `m
 
 `material.sway = SurfaceSway(strength:, startHeight:, height:, direction:, speed:, gustLength:, turbulence:)`
 on a `PhysicallyBasedMaterial` moves meshes, `VirtualGeometry`, and their shadows with the scene's ticks.
-Its `virtualGeometryMaterial` takes a `.fmat` that shades the clusters instead, such as for
-terrain layers.
+Its `virtualGeometryMaterial` takes a `.fmat` that shades the clusters instead, for terrain layers or
+blending into a `RuntimeVirtualTexture`; `examples/flutter_app/assets/grounded_geometry.fmat` is one.
+`#include <ground_blend.glsl>` finds uneven ground under a pixel from a height map (`ReadGround`), for
+ordinary meshes too; see `grounded_mesh.fmat` beside it.
 
 ### Runtime virtual texture (large blended surfaces, baked decals)
 

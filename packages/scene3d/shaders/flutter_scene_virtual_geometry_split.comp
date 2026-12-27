@@ -1,7 +1,12 @@
 // Lists the pieces that the triangles of displaced clusters are split into, a
 // workgroup to a cluster and a lane to each triangle.
+#ifdef VIRTUAL_GEOMETRY_PAGES
+#define VIRTUAL_GEOMETRY_NO_SCREEN
+#endif
 #include <virtual_geometry_triangles.glsl>
+#ifndef VIRTUAL_GEOMETRY_PAGES
 #include <virtual_geometry_occlusion.glsl>
+#endif
 #include <virtual_geometry_displacement.glsl>
 
 layout(binding = 6) readonly buffer ListCounts { uint n[]; } counts;
@@ -27,8 +32,10 @@ bool IsVisible(ivec3 a, ivec3 b, ivec3 c, float side, float reach) {
                      max(length(w[1] - center), length(w[2] - center)));
   vec4 sphere = vec4(center, radius + reach);
   if (Outside(sphere)) return false;
+#ifndef VIRTUAL_GEOMETRY_PAGES
   // The first pass has only the last frame's depth, which decided already.
   if (split.info.z > 0.5 && Occluded(sphere)) return false;
+#endif
   return true;
 }
 
@@ -63,8 +70,10 @@ void main() {
     if (entry.z < 0.5) continue;
     int drawable = int(entry.x + 0.5);
     vec4 info = ClusterTexel(int(entry.y + 0.5) * kClusterTexels + 3);
-    int mesh = int(drawables.t[drawable * kDrawableTexels + 3].z + 0.5);
+    vec4 placed = drawables.t[drawable * kDrawableTexels + 3];
+    int mesh = int(placed.z + 0.5);
     int header = HeightMapOf(mesh);
+    SetPage(placed.w);
     int first = UnpackIndex(info.z), triangles_in = int(info.w + 0.5);
     for (int t = lane; t < triangles_in; t += 64) {
       SplitTriangle(slot, t, drawable, first, mesh, header);

@@ -47,6 +47,15 @@ class VirtualGeometryStatistics {
   /// picture.
   int dropped = 0;
 
+  /// The triangles drawn into virtual shadow maps, in the last frame that drew
+  /// any page. A triangle counts once for each page.
+  int shadowTriangles = 0;
+
+  /// What did not fit [VirtualGeometrySettings.maxShadowInstances],
+  /// [VirtualGeometrySettings.maxShadowClusters] or
+  /// [VirtualGeometrySettings.maxDisplacedPieces] and casts no shadow in a page.
+  int shadowDropped = 0;
+
   /// The pages of streamed meshes in memory, and the bytes they take.
   int streamedPages = 0;
   int streamedBytes = 0;
@@ -57,19 +66,19 @@ class VirtualGeometryStatistics {
   @override
   String toString() =>
       'instances $instances, clusters $clusters, triangles $triangles of '
-      '$sourceTriangles, displaced pieces $displacedPieces, dropped $dropped, '
-      'streamed pages $streamedPages ($streamedBytes bytes), '
-      'pending $pendingPages';
+      '$sourceTriangles, displaced pieces $displacedPieces, dropped $dropped, shadow triangles $shadowTriangles, '
+      'shadow dropped $shadowDropped, streamed pages $streamedPages '
+      '($streamedBytes bytes), pending $pendingPages';
 }
 
 /// How a scene draws its [VirtualGeometry].
 ///
 /// It needs compute shaders and a perspective camera. Render textures,
 /// environment captures, planar reflections, and devices without compute draw
-/// the simplified mesh each [VirtualGeometry] carries, and so do shadows.
-/// Traced lighting sees it too, unless [VirtualGeometry.tracedError] asks for
-/// another. `Scene.raycast` hits the triangles at full detail, or the finest in
-/// memory of a streamed mesh.
+/// the simplified mesh each [VirtualGeometry] carries, and so do shadows without
+/// a virtual shadow map. Traced lighting sees it too, unless
+/// [VirtualGeometry.tracedError] asks for another. `Scene.raycast` hits the
+/// triangles at full detail, or the finest in memory of a streamed mesh.
 /// {@category Geometry}
 class VirtualGeometrySettings {
   /// Whether clusters are drawn. When false every [VirtualGeometry] draws its
@@ -105,8 +114,8 @@ class VirtualGeometrySettings {
     _smallTriangleSize = value;
   }
 
-  /// How many pixels a triangle of a [VirtualGeometry.displacement] is wide. A
-  /// larger value draws fewer of them.
+  /// How many pixels a triangle of a [VirtualGeometry.displacement] is wide, on
+  /// screen and in virtual shadow maps. A larger value draws fewer of them.
   double get displacementPixels => _displacementPixels;
   double _displacementPixels = 3.0;
   set displacementPixels(double value) {
@@ -120,8 +129,8 @@ class VirtualGeometrySettings {
     _displacementPixels = value;
   }
 
-  /// The most pieces of displaced triangles a view draws in a frame. A piece has
-  /// up to 64 triangles and takes 8 bytes.
+  /// The most pieces of displaced triangles drawn in a frame, for a view and for
+  /// its virtual shadow maps. A piece has up to 64 triangles and takes 8 bytes.
   /// None are taken without a [VirtualGeometry.displacement].
   int get maxDisplacedPieces => _maxDisplacedPieces;
   int _maxDisplacedPieces = 1 << 18;
@@ -148,6 +157,39 @@ class VirtualGeometrySettings {
   set maxClusters(int value) {
     RangeError.checkValueInInterval(value, 1, 1 << 22, 'maxClusters');
     _maxClusters = value;
+  }
+
+  /// Whether clusters are drawn into virtual shadow maps. When false their
+  /// shadows come from the simplified meshes.
+  bool castsShadows = true;
+
+  /// How far the surface that casts a shadow may lie from the full detail one,
+  /// in texels of the virtual shadow map.
+  double get shadowTexelError => _shadowTexelError;
+  double _shadowTexelError = 1.0;
+  set shadowTexelError(double value) {
+    if (!(value > 0.0) || !value.isFinite) {
+      throw ArgumentError.value(value, 'shadowTexelError', 'must be positive');
+    }
+    _shadowTexelError = value;
+  }
+
+  /// The most instances drawn into shadow pages in a frame, counted once for
+  /// each page. The buffers take 96 bytes each.
+  int get maxShadowInstances => _maxShadowInstances;
+  int _maxShadowInstances = 1 << 18;
+  set maxShadowInstances(int value) {
+    RangeError.checkValueInInterval(value, 1, 1 << 22, 'maxShadowInstances');
+    _maxShadowInstances = value;
+  }
+
+  /// The most clusters drawn into shadow pages in a frame, counted once for
+  /// each page. The buffer takes 16 bytes each.
+  int get maxShadowClusters => _maxShadowClusters;
+  int _maxShadowClusters = 1 << 19;
+  set maxShadowClusters(int value) {
+    RangeError.checkValueInInterval(value, 1, 1 << 22, 'maxShadowClusters');
+    _maxShadowClusters = value;
   }
 
   /// The most bytes of GPU memory for the pages of streamed meshes. See

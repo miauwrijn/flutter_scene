@@ -1,0 +1,63 @@
+// Shades an ordinary mesh that grows out of the ground, as
+// grounded_geometry.fmat does virtual geometry. See
+// lib/example_virtual_geometry.dart.
+
+material {
+  name: "GroundedMesh",
+  shading_model: lit,
+  parameters: [
+    { type: vec3, name: base_color, hint: source_color, default: [0.6, 0.57, 0.52] },
+    // How far above the ground its color ends.
+    { type: float, name: blend_height, default: 0.5 },
+    { type: sampler2d, name: ground_albedo, hint: default_white },
+    { type: sampler2d, name: ground_normal, hint: default_white },
+    { type: sampler2d, name: ground_pages },
+    { type: vec4, name: ground_area },
+    { type: vec4, name: ground_pool },
+    { type: vec4, name: ground_sampling },
+    // The ground's height at the corners of a grid, and where that grid lies.
+    { type: sampler2d, name: ground_heights },
+    { type: vec4, name: ground_heights_area, default: [0, 0, 0, 0] },
+  ],
+}
+
+fragment {
+  #include <ground_blend.glsl>
+  #include <virtual_texture.glsl>
+
+  void Surface(inout MaterialInputs material) {
+    VirtualTexture ground = MakeVirtualTexture(
+        material_params.ground_area, material_params.ground_pool,
+        material_params.ground_sampling);
+    highp vec3 p = GetWorldPosition();
+    Ground terrain = ReadGround(ground_heights,
+                                material_params.ground_heights_area, p.xz);
+    float amount = VirtualTextureReady(ground)
+        ? GroundBlendAmount(max(p.y - terrain.height, 0.0),
+                            material_params.blend_height)
+        : 0.0;
+    // The size of the pixel on the surface, since its shadow on the ground
+    // shrinks to nothing on a steep side.
+    highp float footprint = max(length(dFdx(p)), length(dFdy(p)));
+    vec3 albedo = vec3(0.0);
+    vec3 relief = vec3(0.5, 0.5, 0.9);
+    if (amount > 0.0) {
+      VirtualTextureLookup at = LookupVirtualTexture(
+          ground, ground_pages, p.xz, vec2(footprint, 0.0),
+          vec2(0.0, footprint));
+      albedo = SampleVirtualTexture(ground_albedo, at).rgb;
+      relief = SampleVirtualTexture(ground_normal, at).rgb;
+    }
+    vec2 slope = relief.xy * 2.0 - 1.0;
+    vec3 ground_up = GroundDetailNormal(
+        terrain.normal,
+        vec3(slope.x, sqrt(max(1.0 - dot(slope, slope), 0.0)), slope.y));
+    material.normal =
+        normalize(mix(normalize(GetWorldNormal()), ground_up, amount));
+    material.base_color = vec4(
+        mix(material_params.base_color, albedo * albedo, amount), 1.0);
+    material.roughness = mix(0.9, relief.z, amount);
+    material.metallic = 0.0;
+    PrepareMaterial(material);
+  }
+}

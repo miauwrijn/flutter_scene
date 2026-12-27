@@ -43,7 +43,7 @@ void VisitItem(int placement, int context, vec4 m0, vec4 m1, vec4 m2,
   drawables.t[d + 1] = w1;
   drawables.t[d + 2] = w2;
   drawables.t[d + 3] =
-      vec4(float(job_instance), float(placement), float(job_part), 0.0);
+      vec4(float(job_instance), float(placement), float(job_part), PageTag());
   drawables.t[d + 4] = vec4(m0.w, m1.w, m2.w, reach);
 }
 
@@ -54,6 +54,7 @@ void main() {
   for (int k = int(gl_WorkGroupID.x); k < count; k += groups) {
     vec4 job = jobs.t[k];
     int instance = int(job.x + 0.5);
+    SetPage(job.z);
     int o = instance * kInstanceTexels;
     int a = int(job.y + 0.5) * kAssemblyTexels;
     vec4 m0 = instances.t[o], m1 = instances.t[o + 1], m2 = instances.t[o + 2];

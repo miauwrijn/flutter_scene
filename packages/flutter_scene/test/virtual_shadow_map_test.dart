@@ -549,7 +549,7 @@ void main() {
   test('a caster beside the render items draws into the pages', () async {
     final caster = _CountingCaster();
     scene.renderScene.virtualShadowPageCasters.add(caster);
-    await drawUntil((_) => caster.draws > 0);
+    await drawUntil((_) => caster.drawn > 0);
     expect(caster.prepared, greaterThan(0));
   });
 
@@ -915,7 +915,7 @@ void main() {
 
 class _CountingCaster extends VirtualShadowPageCaster {
   int prepared = 0;
-  int draws = 0;
+  int drawn = 0;
 
   @override
   void invalidate(VirtualShadowPageCache cache) {}
@@ -924,15 +924,18 @@ class _CountingCaster extends VirtualShadowPageCaster {
   bool hasMovingIn(VirtualShadowPage page, VirtualShadowSpace space) => false;
 
   @override
-  void prepare(RenderGraphContext context, List<VirtualShadowPageDraw> pages) =>
-      prepared += pages.length;
+  void prepare(
+    RenderGraphContext context,
+    List<VirtualShadowPageDraw> pages,
+    bool Function(RenderItem) isMoving,
+  ) => prepared += pages.length;
 
   @override
   void draw(
     gpu.RenderPass pass,
     RenderGraphContext context,
     List<VirtualShadowPageDraw> pages,
-  ) => draws += pages.length;
+  ) => drawn += pages.length;
 }
 
 // A material whose vertex stage may move the surface.

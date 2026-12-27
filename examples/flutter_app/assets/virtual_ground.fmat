@@ -32,8 +32,11 @@ fragment {
     material.metallic = 0.0;
     if (VirtualTextureReady(ground)) {
       vec2 slope = packed_normal.xy * 2.0 - 1.0;
+      // Over the mesh's own normal, so the ground may have hills.
+      vec3 up = normalize(GetWorldNormal());
       material.normal = normalize(vec3(
-          slope.x, sqrt(max(1.0 - dot(slope, slope), 0.0)), slope.y));
+          up.x + slope.x, up.y * sqrt(max(1.0 - dot(slope, slope), 0.0)),
+          up.z + slope.y));
       material.base_color = vec4(albedo * albedo, 1.0);
       material.roughness = packed_normal.z;
       if (material_params.view > 1.5) {

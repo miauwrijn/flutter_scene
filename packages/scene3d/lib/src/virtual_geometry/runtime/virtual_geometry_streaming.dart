@@ -143,6 +143,7 @@ class VirtualGeometryStreaming {
   final Set<_Page> _wanted = {}, _resident = {};
   final List<_Page> _loaded = [];
   final List<VirtualGeometryPageWrite> _writes = [];
+  final Set<VirtualGeometryStream> _refined = Set.identity();
   _Ranges _vertices = _Ranges(0), _triangles = _Ranges(0);
   bool _hasSecondUvs = false, _hasInfluences = false, _keptPages = true;
   int _poolBytes = 0, _loading = 0, _frame = 0, _failures = 0;
@@ -213,7 +214,7 @@ class VirtualGeometryStreaming {
 
   /// Takes what the GPU noted for each page: 0 for nothing, 1 when a cluster of
   /// it was drawn, and more the more it was missed.
-  void takeRequests(Uint32List requests) {
+  void takeRequests(Uint32List requests, {bool isForShadows = false}) {
     final count = math.min(requests.length, _pages.length);
     final before = _wanted.length;
     for (var n = 1; n < count; n++) {
@@ -222,22 +223,24 @@ class VirtualGeometryStreaming {
       if (value == 0 || page == null) continue;
       page.lastUsed = _frame;
       if (value > 1 && !_resident.contains(page)) {
-        _want(page, value.toDouble());
+        _want(page, value.toDouble(), isForShadows);
       }
     }
     if (_wanted.length > before) onNews();
   }
 
-  void _want(_Page page, double priority) {
+  void _want(_Page page, double priority, bool isForShadows) {
     final isNew = _wanted.add(page);
     page
       ..priority = isNew || page.lastWanted != _frame
           ? priority
           : math.max(page.priority, priority)
-      ..lastWanted = _frame;
+      ..lastWanted = _frame
+      // The pages of a shadow map ask once and are then kept.
+      ..isForShadows = isForShadows || (!isNew && page.isForShadows);
     for (final parent in _parentsOf(page)) {
       parent.lastUsed = _frame;
-      if (!_resident.contains(parent)) _want(parent, priority);
+      if (!_resident.contains(parent)) _want(parent, priority, isForShadows);
     }
   }
 
@@ -288,6 +291,8 @@ class VirtualGeometryStreaming {
       }
       moves[page.number] = page.firstTriangle;
       uploaded += _bytesOf(page.source);
+      if (page.isForShadows) _refined.add(page.stream);
+      page.isForShadows = false;
     }
     if (moves.isNotEmpty) _tables.placePages(moves);
     if (_loaded.isNotEmpty) onNews();
@@ -435,12 +440,14 @@ class VirtualGeometryStreaming {
     _wanted.remove(page);
     page
       ..geometry = null
+      ..isForShadows = false
       ..retryAt = _frame + _requestLifetime;
   }
 
   void _startLoads() {
     _wanted.removeWhere(
       (page) =>
+          !page.isForShadows &&
           !page.isLoading &&
           page.geometry == null &&
           _frame - page.lastWanted > _requestLifetime,
@@ -455,8 +462,9 @@ class VirtualGeometryStreaming {
             (page.retryTime == null || !now.isBefore(page.retryTime!)))
           page,
     ];
-    // Coarse pages before the ones that wait for them.
+    // Views before shadows, coarse pages before the ones that wait for them.
     next.sort((a, b) {
+      if (a.isForShadows != b.isForShadows) return a.isForShadows ? 1 : -1;
       final order = b.priority.compareTo(a.priority);
       return order != 0 ? order : a.index.compareTo(b.index);
     });
@@ -503,6 +511,13 @@ class VirtualGeometryStreaming {
     return out;
   }
 
+  /// The meshes with more detail since the last call that shadows had asked for.
+  Set<VirtualGeometryStream> takeRefined() {
+    final out = Set<VirtualGeometryStream>.identity()..addAll(_refined);
+    _refined.clear();
+    return out;
+  }
+
   void dispose() {
     for (final page in _pages) {
       page?.isGone = true;
@@ -542,7 +557,7 @@ class _Page {
   int lastUsed = -1, lastWanted = -1, retryAt = 0;
   double priority = 0;
   DateTime? retryTime;
-  bool isLoading = false, isGone = false;
+  bool isLoading = false, isForShadows = false, isGone = false;
   bool isHeld = false;
 }
 

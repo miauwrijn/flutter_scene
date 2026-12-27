@@ -9,9 +9,11 @@ layout(binding = 2) readonly buffer Drawables { vec4 t[]; } drawables;
 layout(binding = 3) readonly buffer ClusterLists { vec4 t[]; } lists;
 // The pyramid of virtual_geometry_occlusion.glsl, then the depth of every pixel,
 // then the id of what it sees.
+// A kernel that uses only one of these two leaves the other out, since it counts
+// toward the storage buffers a stage may bind.
+#ifndef VIRTUAL_GEOMETRY_NO_SCREEN
 layout(binding = 4) buffer Screen { uint d[]; } screen;
-// Left out where it is not used, since it counts toward the storage buffers a
-// stage may bind.
+#endif
 #ifndef VIRTUAL_GEOMETRY_NO_COUNTERS
 layout(binding = 5) buffer Counters { uint n[]; } counters;
 #endif
