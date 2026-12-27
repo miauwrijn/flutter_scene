@@ -156,6 +156,24 @@ void main() {
     },
   );
 
+  test('a finished load makes room for the next within a frame', () async {
+    final stream = open();
+    final first = streaming.add(stream);
+    tables.addStreamedMesh(stream.mesh, firstPage: first);
+    streaming.maxConcurrentLoads = 2;
+    streaming
+      ..takeRequests(
+        Uint32List(streaming.pageLimit)
+          ..fillRange(first + 1, first + stream.mesh.pages.length, 100),
+      )
+      ..update();
+    expect(loaded, hasLength(2));
+    for (var i = 0; i < 20; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(loaded.length, greaterThan(8));
+  });
+
   test('memory stays within the budget, and pages in use stay', () async {
     streaming.memoryBytes = 2 << 20;
     final stream = open();

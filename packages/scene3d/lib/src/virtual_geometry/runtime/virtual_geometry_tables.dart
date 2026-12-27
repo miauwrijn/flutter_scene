@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:collection/collection.dart' show lowerBound;
 import 'package:scene3d/src/virtual_geometry/surface_displacement.dart';
 import 'package:scene3d/src/virtual_geometry/format/voxel_bricks.dart';
 import 'package:scene3d/src/virtual_geometry/format/cluster_mesh.dart';
@@ -757,12 +758,16 @@ class VirtualGeometryTables {
         _pageTriangles[page] = triangle;
       }
     });
+    final sorted = pages.keys.toList()..sort();
     _streamed.forEach((id, place) {
       final first = _placed[id]!.cluster;
-      for (final page in pages.keys) {
-        final p = page - place.firstPage;
-        if (p < 0 || p >= place.mesh.pages.length) continue;
-        for (final c in place.mesh.clustersOf(p)) {
+      final end = place.firstPage + place.mesh.pages.length;
+      for (
+        var i = lowerBound(sorted, place.firstPage);
+        i < sorted.length && sorted[i] < end;
+        i++
+      ) {
+        for (final c in place.mesh.clustersOf(sorted[i] - place.firstPage)) {
           _placeCluster(id, c);
           _changedClusters.add(first + c);
         }

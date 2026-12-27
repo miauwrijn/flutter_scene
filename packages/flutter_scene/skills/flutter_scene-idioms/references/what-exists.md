@@ -333,7 +333,7 @@ at once and loads in the background: set parameters right away, read them only a
 tangents:, fallbackError:, mask:, trianglesPerCluster = 128, clustersPerGroup = 8)` returns a `Geometry` for `Mesh` or `InstancedMesh`.
 Store it with `toBytes()`, read it with `VirtualGeometry.fromBytes(bytes)`. For `AlphaMode.mask` pass
 `mask: VirtualGeometryMask.fromRgba(rgba, width:, height:)`. Settings: `scene.virtualGeometry`
-(`enabled`, `pixelError`, `smallTriangleSize`, `occlusionCulling`, `maxInstances`, `maxClusters`,
+(`enabled`, `pixelError`, `smallTriangleSize`, `occlusionCulling`, `maxInstances`, `maxClusters`, `lowersDetailToFit`,
 `debugView`, `collectStatistics`, `statistics`). Needs compute (on the web WebGPU), a perspective camera, and an opaque or
 masked `PhysicallyBasedMaterial`; anything else draws its simplified mesh, and
 so do shadows.

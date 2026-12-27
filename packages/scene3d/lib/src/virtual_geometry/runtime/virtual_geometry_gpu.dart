@@ -595,7 +595,7 @@ class VirtualGeometryGpu {
   bool usesOcclusion;
 
   /// The raster kernels index their slots with these.
-  static const int _hardwareClusters = 1 << 20;
+  static const int maxHardwareClusters = 1 << 20;
   static const int _bigTriangles = 1 << 20;
   static const int _bigTiles = 1 << 18;
   static const int _occludedNodes = 1 << 20;
@@ -706,13 +706,13 @@ class VirtualGeometryGpu {
     );
     final lists = _lists = buffer(
       'lists',
-      (2 * maxSoftwareClusters + _hardwareClusters) * 16,
+      (2 * maxSoftwareClusters + maxHardwareClusters) * 16,
     );
     final jobs = buffer('jobs', math.max(1, scene.instanceCount) * 16);
     final occludedNodes = buffer('occludedNodes', _occludedNodes * 8);
     final state = buffer(
       'state',
-      (6 * maxSoftwareClusters + _hardwareClusters + _bigTriangles) * 4,
+      (6 * maxSoftwareClusters + maxHardwareClusters + _bigTriangles) * 4,
     );
 
     final info = Float32List(viewFloats)
@@ -722,7 +722,7 @@ class VirtualGeometryGpu {
         view.eyeX, view.eyeY, view.eyeZ, view.projectionScale, //
         view.pixelError, view.nearClamp, view.near, view.softwarePixels, //
         scene.instanceCount.toDouble(), drawableRoom.toDouble(), //
-        maxSoftwareClusters.toDouble(), _hardwareClusters.toDouble(), //
+        maxSoftwareClusters.toDouble(), maxHardwareClusters.toDouble(), //
         width.toDouble(),
         height.toDouble(),
         isAveraged ? (_frame++ % 64).toDouble() : -1, //
@@ -782,7 +782,7 @@ class VirtualGeometryGpu {
             'GeometryCounts': Uint32List.fromList([
               isFirstPass ? 1 : 0,
               maxSoftwareClusters,
-              _hardwareClusters,
+              maxHardwareClusters,
               hasFirstPieces ? 1 : 0,
             ]),
           },
