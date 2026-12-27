@@ -50,6 +50,8 @@ class GiScene {
 
   final Map<_BlasEntry, (int, int)> _staticOffsets = Map.identity();
   final Map<RenderItem, GiSkinnedRegion> _skinnedRegions = Map.identity();
+  final Map<RenderItem, _InstanceGroup> _groups = Map.identity();
+  _JoinedGroups? _joined;
 
   /// Material texture tiles, keyed by texture.
   final GiMaterialAtlas atlas = GiMaterialAtlas();
@@ -96,108 +98,85 @@ class GiScene {
     _repack(statics, skinned);
 
     final materials = _GiMaterialTable(atlas, emissiveBoost);
-    final bounded = <_Instance>[];
-    for (final (item, entry) in statics) {
-      final (nodeBase, triangleBase) = _staticOffsets[entry]!;
-      final material = materials.indexOf(item.material);
-      final transforms = item.instanceTransforms;
-      if (transforms == null) {
-        bounded.add(
-          _Instance.of(
-            item.worldTransform,
-            entry.blas!,
-            nodeBase,
-            triangleBase,
-            material,
-          ),
-        );
-      } else {
-        for (final local in transforms) {
-          bounded.add(
-            _Instance.of(
-              item.worldTransform.multiplied(local),
-              entry.blas!,
-              nodeBase,
-              triangleBase,
-              material,
-            ),
-          );
-        }
-      }
-    }
+    final groups = [
+      for (final (item, entry) in statics)
+        if (item.instanceTransforms?.isNotEmpty ?? true)
+          _groupFor(item, entry, materials.indexOf(item.material)),
+    ];
+    _dropUnusedGroups(statics);
+    final bounded = _joinGroups(groups);
 
-    // TODO(gi-trace-build): the top level is rebuilt on the UI thread every
-    // frame. Refit it instead while the instance set is unchanged.
-    final boxes = Float32List(bounded.length * 6);
-    for (var i = 0; i < bounded.length; i++) {
-      boxes.setAll(i * 6, bounded[i].bounds);
-    }
-    final tlas = GiBvhNodes.build(boxes, maxLeaf: 2);
     final skinnedRegions = [
       for (final (item, _) in skinned) _skinnedRegions[item]!,
     ];
-    final instanceCount = bounded.length + skinned.length;
-    final instances = Float32List(
-      math.max(1, instanceCount) * kGiInstanceStride,
-    );
-    for (var i = 0; i < bounded.length; i++) {
-      bounded[tlas.order[i]].write(instances, i * kGiInstanceStride);
+    final instanceCount = bounded.count + skinned.length;
+    var instances = bounded.instances;
+    if (skinned.isNotEmpty) {
+      instances = Float32List(instanceCount * kGiInstanceStride)
+        ..setRange(0, bounded.count * kGiInstanceStride, bounded.instances);
     }
     for (var i = 0; i < skinned.length; i++) {
-      final (item, _) = skinned[i];
       final region = skinnedRegions[i];
       // Skinned vertices are already in world space.
-      _Instance(
-        Matrix4.identity(),
-        const [],
-        region.nodeBase,
-        region.triangleBase,
-        materials.indexOf(item.material),
-        1.0,
-        region.triangleCount,
-      ).write(instances, (bounded.length + i) * kGiInstanceStride);
+      _writeInstance(
+        instances,
+        bounded.count + i,
+        worldToObject: Matrix4.identity(),
+        nodeBase: region.nodeBase,
+        triangleBase: region.triangleBase,
+        material: materials.indexOf(skinned[i].$1.material),
+        mirror: 1.0,
+      );
     }
 
     // Every instance with an emissive material, for kernels that aim at
     // their triangles.
     final emissive = <double>[];
     var emissiveTriangles = 0;
-    void addEmissive(int instance, int material, int triangles) {
+    void addEmissive(int instance, int material, int triangles, int count) {
       if (triangles == 0 || !materials.isEmissive(material)) return;
-      emissive.addAll([
-        instance.toDouble(),
-        emissiveTriangles.toDouble(),
-        triangles.toDouble(),
-        0,
-      ]);
-      emissiveTriangles += triangles;
+      for (var i = 0; i < count; i++) {
+        emissive.addAll([
+          (instance + i).toDouble(),
+          emissiveTriangles.toDouble(),
+          triangles.toDouble(),
+          0,
+        ]);
+        emissiveTriangles += triangles;
+      }
     }
 
-    for (var i = 0; i < bounded.length; i++) {
-      final instance = bounded[tlas.order[i]];
-      addEmissive(i, instance.material, instance.triangleCount);
+    for (var i = 0; i < groups.length; i++) {
+      final group = groups[i];
+      addEmissive(
+        bounded.bases[i],
+        group.material,
+        group.entry.blas!.triangleCount,
+        group.count,
+      );
     }
     for (var i = 0; i < skinned.length; i++) {
       addEmissive(
-        bounded.length + i,
+        bounded.count + i,
         materials.indexOf(skinned[i].$1.material),
         skinnedRegions[i].triangleCount,
+        1,
       );
     }
 
     debugLastFrame = (
-      bounded: bounded.length,
+      bounded: bounded.count,
       skinned: skinned.length,
       materials: materials.count,
       textures: atlas.textureCount,
     );
     return GiSceneFrame(
-      tlasNodes: tlas.nodeCount == 0
+      tlasNodes: bounded.count == 0
           ? Float32List(kGiBvhNodeStride)
-          : tlas.nodes,
-      tlasNodeCount: tlas.nodeCount,
+          : bounded.nodes,
+      tlasNodeCount: bounded.nodes.length ~/ kGiBvhNodeStride,
       instances: instances,
-      boundedCount: bounded.length,
+      boundedCount: bounded.count,
       instanceCount: instanceCount,
       materials: materials.finish(),
       emissive: Float32List.fromList(emissive),
@@ -206,6 +185,49 @@ class GiScene {
         for (var i = 0; i < skinned.length; i++)
           (skinned[i].$1.preSkinnedVertices!, skinnedRegions[i]),
       ],
+    );
+  }
+
+  // The item's instances, kept from the last frame while they stand still.
+  _InstanceGroup _groupFor(RenderItem item, _BlasEntry entry, int material) {
+    final (nodeBase, triangleBase) = _staticOffsets[entry]!;
+    var group = _groups[item];
+    if (group == null || !group.holds(item, entry)) {
+      group = _groups[item] = _InstanceGroup(item, entry);
+    }
+    if (group.address(nodeBase, triangleBase, material)) _joined = null;
+    return group;
+  }
+
+  void _dropUnusedGroups(List<(RenderItem, _BlasEntry)> statics) {
+    if (_groups.length <= statics.length) return;
+    final live = Set<RenderItem>.identity()
+      ..addAll([for (final (item, _) in statics) item]);
+    _groups.removeWhere((item, _) => !live.contains(item));
+  }
+
+  // One tree and one instance list over every group.
+  _JoinedGroups _joinGroups(List<_InstanceGroup> groups) {
+    final last = _joined;
+    if (last != null && listEquals(last.groups, groups)) return last;
+    final tree = joinGiBvhs([for (final group in groups) group.tree]);
+    var count = 0;
+    for (final group in groups) {
+      count += group.count;
+    }
+    final instances = Float32List(math.max(1, count) * kGiInstanceStride);
+    for (var i = 0; i < groups.length; i++) {
+      instances.setAll(
+        tree.primitiveBases[i] * kGiInstanceStride,
+        groups[i].instances,
+      );
+    }
+    return _joined = _JoinedGroups(
+      groups,
+      tree.nodes,
+      tree.primitiveBases,
+      instances,
+      count,
     );
   }
 
@@ -426,63 +448,142 @@ class _BlasEntry {
   GiBlas? blas;
 }
 
-class _Instance {
-  _Instance(
-    this.worldToObject,
-    this.bounds,
-    this.nodeBase,
-    this.triangleBase,
-    this.material,
-    this.mirror,
-    this.triangleCount,
-  );
-
-  factory _Instance.of(
-    Matrix4 world,
-    GiBlas blas,
-    int nodeBase,
-    int triangleBase,
-    int material,
-  ) {
-    // The root node's box, carried to world space by its eight corners.
-    final n = blas.nodes;
-    final low = Vector3(n[0], n[1], n[2]);
-    final high = Vector3(n[4], n[5], n[6]);
-    final box = Aabb3.minMax(low, high)..transform(world);
-    return _Instance(
-      Matrix4.inverted(world),
-      [...box.min.storage, ...box.max.storage],
-      nodeBase,
-      triangleBase,
-      material,
-      world.determinant() < 0 ? -1.0 : 1.0,
-      blas.triangleCount,
+// Every instance of one static item: a tree over their world-space boxes, and
+// their records in its leaf order.
+class _InstanceGroup {
+  factory _InstanceGroup(RenderItem item, _BlasEntry entry) {
+    final transforms = item.instanceTransforms;
+    final worlds = transforms == null
+        ? [item.worldTransform]
+        : [
+            for (final local in transforms)
+              item.worldTransform.multiplied(local),
+          ];
+    // The mesh's box, carried to world space by its eight corners.
+    final root = entry.blas!.nodes;
+    final low = Vector3(root[0], root[1], root[2]);
+    final high = Vector3(root[4], root[5], root[6]);
+    final boxes = Float32List(worlds.length * 6);
+    for (var i = 0; i < worlds.length; i++) {
+      final box = Aabb3.minMax(low, high)..transform(worlds[i]);
+      boxes
+        ..setAll(i * 6, box.min.storage)
+        ..setAll(i * 6 + 3, box.max.storage);
+    }
+    final tree = GiBvhNodes.build(boxes, maxLeaf: 2);
+    final instances = Float32List(worlds.length * kGiInstanceStride);
+    for (var i = 0; i < worlds.length; i++) {
+      final world = worlds[tree.order[i]];
+      _writeInstance(
+        instances,
+        i,
+        worldToObject: Matrix4.inverted(world),
+        nodeBase: 0,
+        triangleBase: 0,
+        material: 0,
+        mirror: world.determinant() < 0 ? -1.0 : 1.0,
+      );
+    }
+    return _InstanceGroup._(
+      entry,
+      item.worldTransform.clone(),
+      transforms,
+      item.instanceRevision,
+      tree,
+      instances,
     );
   }
 
-  final Matrix4 worldToObject;
-  final List<double> bounds;
-  final int nodeBase;
-  final int triangleBase;
-  final int material;
-  final double mirror;
-  final int triangleCount;
+  _InstanceGroup._(
+    this.entry,
+    this._world,
+    this._transforms,
+    this._revision,
+    this.tree,
+    this.instances,
+  );
 
-  void write(Float32List out, int offset) {
-    final m = worldToObject.storage;
-    for (var row = 0; row < 3; row++) {
-      out
-        ..[offset + row * 4] = m[row]
-        ..[offset + row * 4 + 1] = m[4 + row]
-        ..[offset + row * 4 + 2] = m[8 + row]
-        ..[offset + row * 4 + 3] = m[12 + row];
+  final _BlasEntry entry;
+  final Matrix4 _world;
+  final List<Matrix4>? _transforms;
+  final int _revision;
+  final GiBvhNodes tree;
+  final Float32List instances;
+  int _nodeBase = 0;
+  int _triangleBase = 0;
+  int material = 0;
+
+  int get count => tree.order.length;
+
+  // Whether [item] still stands where this was built.
+  bool holds(RenderItem item, _BlasEntry entry) =>
+      identical(entry, this.entry) &&
+      identical(item.instanceTransforms, _transforms) &&
+      item.instanceRevision == _revision &&
+      (item.instanceTransforms?.length ?? 1) == count &&
+      item.worldTransform == _world;
+
+  // Points the records at the packed mesh and the material, and returns
+  // whether that changed them.
+  bool address(int nodeBase, int triangleBase, int material) {
+    if (nodeBase == _nodeBase &&
+        triangleBase == _triangleBase &&
+        material == this.material) {
+      return false;
     }
-    out
-      ..[offset + 12] = nodeBase.toDouble()
-      ..[offset + 13] = triangleBase.toDouble()
-      ..[offset + 14] = material.toDouble()
-      ..[offset + 15] = mirror;
+    _nodeBase = nodeBase;
+    _triangleBase = triangleBase;
+    this.material = material;
+    for (var at = 0; at < instances.length; at += kGiInstanceStride) {
+      instances
+        ..[at + 12] = nodeBase.toDouble()
+        ..[at + 13] = triangleBase.toDouble()
+        ..[at + 14] = material.toDouble();
+    }
+    return true;
   }
+}
+
+// Every group under one tree. `bases` is each group's first instance.
+class _JoinedGroups {
+  _JoinedGroups(
+    this.groups,
+    this.nodes,
+    this.bases,
+    this.instances,
+    this.count,
+  );
+
+  final List<_InstanceGroup> groups;
+  final Float32List nodes;
+  final Int32List bases;
+  final Float32List instances;
+  final int count;
+}
+
+void _writeInstance(
+  Float32List out,
+  int index, {
+  required Matrix4 worldToObject,
+  required int nodeBase,
+  required int triangleBase,
+  required int material,
+  required double mirror,
+}) {
+  final offset = index * kGiInstanceStride;
+  final m = worldToObject.storage;
+  for (var row = 0; row < 3; row++) {
+    out
+      ..[offset + row * 4] = m[row]
+      ..[offset + row * 4 + 1] = m[4 + row]
+      ..[offset + row * 4 + 2] = m[8 + row]
+      ..[offset + row * 4 + 3] = m[12 + row];
+  }
+  out
+    ..[offset + 12] = nodeBase.toDouble()
+    ..[offset + 13] = triangleBase.toDouble()
+    ..[offset + 14] = material.toDouble()
+    ..[offset + 15] = mirror;
 }
 
 // This frame's materials, deduplicated by instance.
