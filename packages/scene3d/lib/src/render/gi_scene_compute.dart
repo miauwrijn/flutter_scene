@@ -126,8 +126,8 @@ class GiSceneCompute {
     TransientWriter transients,
   ) {
     if (skinned.isEmpty) return;
-    final nodes = wholeBuffer(scene.blasNodes!);
-    final triangles = wholeBuffer(scene.blasTriangles!);
+    final nodes = wholeBuffer(scene.blasNodes);
+    final triangles = wholeBuffer(scene.blasTriangles);
     // TODO(gi-trace-dynamic): batch every skinned mesh's level into one
     // dispatch instead of one per mesh per level.
     for (final (vertices, region) in skinned) {
@@ -141,7 +141,7 @@ class GiSceneCompute {
         )
         ..bindStorageBuffer(
           gpu.getStorageBufferSlot(skin, 'Corners'),
-          wholeBuffer(scene.corners!),
+          wholeBuffer(scene.corners),
         )
         ..bindStorageBuffer(
           gpu.getStorageBufferSlot(skin, 'Triangles'),
@@ -172,7 +172,7 @@ class GiSceneCompute {
         )
         ..bindStorageBuffer(
           gpu.getStorageBufferSlot(refit, 'Order'),
-          wholeBuffer(scene.refitOrder!),
+          wholeBuffer(scene.refitOrder),
         );
       final starts = region.levelStarts;
       for (var level = 0; level + 1 < starts.length; level++) {

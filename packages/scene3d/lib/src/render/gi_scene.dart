@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -9,6 +11,7 @@ import 'package:scene3d/src/material/physically_based_material.dart';
 import 'package:scene3d/src/material/unlit_material.dart';
 import 'package:scene3d/src/render/gi_bvh.dart';
 import 'package:scene3d/src/render/punctual_lights.dart';
+import 'package:scene3d/src/render/range_buffer.dart';
 import 'package:scene3d/src/render/render_scene.dart';
 import 'package:scene3d/src/virtual_geometry/virtual_geometry.dart';
 import 'package:vector_math/vector_math.dart';
@@ -29,8 +32,8 @@ const int kGiLightStride = 16;
 @visibleForTesting
 bool giBuildOnIsolate = true;
 
-/// The scene as traced global illumination sees it: packed bottom levels, rebuilt when
-/// the set of meshes changes, and per-frame instances, materials, and lights.
+/// The scene as traced global illumination sees it: packed bottom levels, and
+/// per-frame instances, materials, and lights.
 ///
 /// Each distinct mesh gets one bottom level in object space, built on another
 /// isolate, shared by every instance of it. Skinned meshes get a copy each,
@@ -39,17 +42,26 @@ bool giBuildOnIsolate = true;
 class GiScene {
   final Map<Geometry, _BlasEntry> _blases = Map.identity();
 
-  /// Packed bottom levels, reuploaded when [_layoutKey] changes.
-  gpu.DeviceBuffer? blasNodes;
-  gpu.DeviceBuffer? blasTriangles;
-  gpu.DeviceBuffer? corners;
-  gpu.DeviceBuffer? refitOrder;
-  List<Object> _layoutKey = const [];
+  final RangeBuffer _nodes = RangeBuffer(kGiBvhNodeStride * 4);
+  final RangeBuffer _triangles = RangeBuffer(kGiTriangleStride * 4);
+  final RangeBuffer _corners = RangeBuffer(4);
+  final RangeBuffer _refitOrder = RangeBuffer(4);
+
+  /// The packed bottom levels.
+  gpu.DeviceBuffer get blasNodes => _nodes.buffer;
+  gpu.DeviceBuffer get blasTriangles => _triangles.buffer;
+  gpu.DeviceBuffer get corners => _corners.buffer;
+  gpu.DeviceBuffer get refitOrder => _refitOrder.buffer;
+
+  // Meshes that wait for a turn to be built, and how many are being built.
+  static const int _buildsAtOnce = 4;
+  final Queue<(Geometry, _BlasEntry)> _waiting = Queue();
+  int _building = 0;
+  int _frame = 0;
 
   /// Whether a mesh of the scene still waits for its bottom level.
   bool get isBuilding => _blases.values.any((entry) => entry.blas == null);
 
-  final Map<_BlasEntry, (int, int)> _staticOffsets = Map.identity();
   final Map<RenderItem, GiSkinnedRegion> _skinnedRegions = Map.identity();
   final Map<RenderItem, _InstanceGroup> _groups = Map.identity();
   _JoinedGroups? _joined;
@@ -67,9 +79,10 @@ class GiScene {
   debugLastFrame;
 
   /// Gathers this frame's instances, building bottom levels for meshes seen
-  /// for the first time and repacking when the set of ready ones changed.
+  /// for the first time and uploading those that got ready.
   GiSceneFrame prepare(RenderScene scene, {double emissiveBoost = 1.0}) {
     atlas.reset();
+    _frame++;
     final statics = <(RenderItem, _BlasEntry)>[];
     final skinned = <(RenderItem, _BlasEntry)>[];
     for (final item in scene.items) {
@@ -96,7 +109,7 @@ class GiScene {
       if (entry == null) continue;
       (isSkinned ? skinned : statics).add((item, entry));
     }
-    _repack(statics, skinned);
+    _place(statics, skinned);
 
     final materials = _GiMaterialTable(atlas, emissiveBoost);
     final groups = [
@@ -191,12 +204,13 @@ class GiScene {
 
   // The item's instances, kept from the last frame while they stand still.
   _InstanceGroup _groupFor(RenderItem item, _BlasEntry entry, int material) {
-    final (nodeBase, triangleBase) = _staticOffsets[entry]!;
     var group = _groups[item];
     if (group == null || !group.holds(item, entry)) {
       group = _groups[item] = _InstanceGroup(item, entry);
     }
-    if (group.address(nodeBase, triangleBase, material)) _joined = null;
+    if (group.address(entry.nodeBase!, entry.triangleBase!, material)) {
+      _joined = null;
+    }
     return group;
   }
 
@@ -260,160 +274,146 @@ class GiScene {
     if (entry == null ||
         entry.version != version ||
         entry.tracedError != error) {
-      entry = _BlasEntry(version, error);
-      _blases[geometry] = entry;
-      _build(geometry, entry);
+      if (entry != null) _unplace(entry);
+      entry = _blases[geometry] = _BlasEntry(version, error);
+      if (giBuildOnIsolate) {
+        _waiting.add((geometry, entry));
+        _buildNext();
+      } else {
+        final watch = Stopwatch()..start();
+        entry.blas = buildGiBlas(_inputOf(geometry));
+        debugLastBuild = watch.elapsed;
+      }
     }
+    entry.lastFrame = _frame;
     return entry.blas == null ? null : entry;
   }
 
-  void _build(Geometry geometry, _BlasEntry entry) {
+  static GiBlasInput _inputOf(Geometry geometry) {
     final mesh = geometry is VirtualGeometry
         ? geometry.extractTracedMeshData()
         : geometry.extractMeshData();
     final indices = mesh.indices;
-    final input = GiBlasInput(
+    return GiBlasInput(
       positions: mesh.positions,
       uvs: mesh.texCoords,
       indices: indices == null
           ? null
           : (indices is Int32List ? indices : Int32List.fromList(indices)),
     );
-    if (!giBuildOnIsolate) {
-      final watch = Stopwatch()..start();
-      entry.blas = buildGiBlas(input);
-      debugLastBuild = watch.elapsed;
-      return;
-    }
-    final watch = Stopwatch()..start();
-    compute(buildGiBlas, input, debugLabel: 'gi bottom level').then(
-      (blas) {
-        debugLastBuild = watch.elapsed;
-        if (identical(_blases[geometry], entry)) entry.blas = blas;
-      },
-      onError: (Object error, StackTrace stack) {
-        reportEngineError(
-          error,
-          stack,
-          context: 'while building a traced GI mesh',
-        );
-      },
-    );
   }
 
-  // Packs every ready static bottom level, then a copy per skinned item,
-  // when the set of either changed since the last frame.
-  void _repack(
+  void _buildNext() {
+    while (_building < _buildsAtOnce && _waiting.isNotEmpty) {
+      final (geometry, entry) = _waiting.removeFirst();
+      if (!identical(_blases[geometry], entry)) continue;
+      _building++;
+      unawaited(_build(geometry, entry));
+    }
+  }
+
+  Future<void> _build(Geometry geometry, _BlasEntry entry) async {
+    try {
+      final watch = Stopwatch()..start();
+      final blas = await compute(
+        buildGiBlas,
+        _inputOf(geometry),
+        debugLabel: 'gi bottom level',
+      );
+      debugLastBuild = watch.elapsed;
+      if (identical(_blases[geometry], entry)) entry.blas = blas;
+    } catch (error, stack) {
+      reportEngineError(
+        error,
+        stack,
+        context: 'while building a traced GI mesh',
+      );
+    } finally {
+      _building--;
+      _buildNext();
+    }
+  }
+
+  // Uploads the bottom levels that got ready, with a copy per skinned item, and
+  // drops those of meshes that left the scene.
+  void _place(
     List<(RenderItem, _BlasEntry)> statics,
     List<(RenderItem, _BlasEntry)> skinned,
   ) {
-    final uniqueStatics = <_BlasEntry>{
-      for (final (_, entry) in statics) entry,
-    }.toList();
-    final key = <Object>[
-      ...uniqueStatics,
-      _separator,
-      for (final (item, entry) in skinned) ...[item, entry],
-    ];
-    if (listEquals(key, _layoutKey) && blasNodes != null) return;
-    _layoutKey = key;
-    // Unreferenced meshes are dropped, so a removed mesh frees its tree.
-    final live = <Geometry>{
-      for (final (item, _) in statics) item.geometry,
-      for (final (item, _) in skinned) item.geometry,
-    };
-    _blases.removeWhere(
-      (geometry, entry) => !live.contains(geometry) && entry.blas != null,
-    );
-
-    var nodeCount = 0;
-    var triangleCount = 0;
-    var cornerCount = 0;
-    var orderCount = 0;
-    for (final entry in uniqueStatics) {
-      nodeCount += entry.blas!.nodeCount;
-      triangleCount += entry.blas!.triangleCount;
+    for (final buffer in [_nodes, _triangles, _corners, _refitOrder]) {
+      buffer.beginFrame();
     }
-    for (final (_, entry) in skinned) {
-      nodeCount += entry.blas!.nodeCount;
-      triangleCount += entry.blas!.triangleCount;
-      cornerCount += entry.blas!.corners.length;
-      orderCount += entry.blas!.refitOrder.length;
+    _blases.removeWhere((_, entry) {
+      if (entry.lastFrame == _frame) return false;
+      _unplace(entry);
+      return true;
+    });
+    if (_skinnedRegions.isNotEmpty) {
+      final live = Map<RenderItem, _BlasEntry>.identity()
+        ..addEntries([
+          for (final (item, entry) in skinned) MapEntry(item, entry),
+        ]);
+      _skinnedRegions.removeWhere((item, region) {
+        if (identical(live[item]?.blas, region.blas)) return false;
+        _nodes.remove(region.nodeBase);
+        _triangles.remove(region.triangleBase);
+        _corners.remove(region.cornerBase);
+        _refitOrder.remove(region.orderBase);
+        return true;
+      });
     }
-    final nodes = Float32List(math.max(1, nodeCount) * kGiBvhNodeStride);
-    final triangles = Float32List(
-      math.max(1, triangleCount) * kGiTriangleStride,
-    );
-    final cornerData = Int32List(math.max(1, cornerCount));
-    final orderData = Int32List(math.max(1, orderCount));
-
-    var nodeBase = 0;
-    var triangleBase = 0;
-    _staticOffsets.clear();
-    void place(GiBlas blas) {
-      nodes.setAll(nodeBase * kGiBvhNodeStride, blas.nodes);
-      triangles.setAll(triangleBase * kGiTriangleStride, blas.triangles);
+    for (final (_, entry) in statics) {
+      if (entry.nodeBase != null) continue;
+      entry
+        ..nodeBase = _nodes.add(entry.blas!.nodes)
+        ..triangleBase = _triangles.add(entry.blas!.triangles);
     }
-
-    for (final entry in uniqueStatics) {
-      final blas = entry.blas!;
-      place(blas);
-      _staticOffsets[entry] = (nodeBase, triangleBase);
-      nodeBase += blas.nodeCount;
-      triangleBase += blas.triangleCount;
-    }
-    _skinnedRegions.clear();
-    var cornerBase = 0;
-    var orderBase = 0;
     for (final (item, entry) in skinned) {
-      final blas = entry.blas!;
-      place(blas);
-      cornerData.setAll(cornerBase, blas.corners);
-      orderData.setAll(orderBase, blas.refitOrder);
-      _skinnedRegions[item] = GiSkinnedRegion(
-        nodeBase: nodeBase,
-        triangleBase: triangleBase,
-        triangleCount: blas.triangleCount,
-        cornerBase: cornerBase,
-        orderBase: orderBase,
-        levelStarts: blas.levelStarts,
-      );
-      nodeBase += blas.nodeCount;
-      triangleBase += blas.triangleCount;
-      cornerBase += blas.corners.length;
-      orderBase += blas.refitOrder.length;
+      _skinnedRegions.putIfAbsent(item, () {
+        final blas = entry.blas!;
+        return GiSkinnedRegion(
+          blas: blas,
+          nodeBase: _nodes.add(blas.nodes),
+          triangleBase: _triangles.add(blas.triangles),
+          cornerBase: _corners.add(blas.corners),
+          orderBase: _refitOrder.add(blas.refitOrder),
+        );
+      });
     }
-
-    gpu.DeviceBuffer upload(TypedData data) =>
-        gpu.gpuContext.createDeviceBufferWithCopy(ByteData.sublistView(data));
-    blasNodes = upload(nodes);
-    blasTriangles = upload(triangles);
-    corners = upload(cornerData);
-    refitOrder = upload(orderData);
   }
 
-  static final Object _separator = Object();
+  void _unplace(_BlasEntry entry) {
+    final nodeBase = entry.nodeBase, triangleBase = entry.triangleBase;
+    if (nodeBase == null || triangleBase == null) return;
+    _nodes.remove(nodeBase);
+    _triangles.remove(triangleBase);
+    entry
+      ..nodeBase = null
+      ..triangleBase = null;
+  }
 }
 
 /// One skinned item's copy of its bottom level in the packed buffers.
 class GiSkinnedRegion {
   GiSkinnedRegion({
+    required this.blas,
     required this.nodeBase,
     required this.triangleBase,
-    required this.triangleCount,
     required this.cornerBase,
     required this.orderBase,
-    required this.levelStarts,
   });
 
+  /// What it is a copy of.
+  final GiBlas blas;
   final int nodeBase;
   final int triangleBase;
-  final int triangleCount;
   final int cornerBase;
   final int orderBase;
 
+  int get triangleCount => blas.triangleCount;
+
   /// Where each depth group starts in the refit order, deepest first.
-  final Int32List levelStarts;
+  Int32List get levelStarts => blas.levelStarts;
 }
 
 /// One frame of the traced scene, ready to upload.
@@ -453,6 +453,13 @@ class _BlasEntry {
   final int version;
   final double? tracedError;
   GiBlas? blas;
+
+  /// The last frame whose scene had the mesh.
+  int lastFrame = 0;
+
+  /// Where [blas] is in the packed buffers, once it is.
+  int? nodeBase;
+  int? triangleBase;
 }
 
 // Every instance of one static item: a tree over their world-space boxes, and

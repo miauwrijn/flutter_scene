@@ -107,7 +107,9 @@ class SurfaceCacheSettings {
       _warmUpRayMultiplier = _intInRange(value, 'warmUpRayMultiplier', 1, 16);
 
   /// The most rays traced per frame, from 1024 to 1048576, which bounds the
-  /// cost of a view full of new patches. Settled ones use far fewer.
+  /// cost of a view full of new patches. Settled ones use far fewer. Can be
+  /// changed from frame to frame up to 131072. A larger budget than any before
+  /// it starts the cache over.
   int get maxRaysPerFrame => _maxRaysPerFrame;
   int _maxRaysPerFrame = 65536;
   set maxRaysPerFrame(int value) =>
