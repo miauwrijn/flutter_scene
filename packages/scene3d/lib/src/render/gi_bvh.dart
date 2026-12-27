@@ -76,6 +76,59 @@ class GiBvhNodes {
   }
 }
 
+/// Joins [trees] under one top tree over their root boxes, without sorting
+/// their contents again. Leaves of tree `t` address the primitives from
+/// `primitiveBases[t]` on. No tree may be empty.
+({Float32List nodes, Int32List primitiveBases}) joinGiBvhs(
+  List<GiBvhNodes> trees,
+) {
+  const stride = kGiBvhNodeStride;
+  final boxes = Float32List(trees.length * 6);
+  for (var t = 0; t < trees.length; t++) {
+    final root = trees[t].nodes;
+    for (var axis = 0; axis < 3; axis++) {
+      boxes[t * 6 + axis] = root[axis];
+      boxes[t * 6 + 3 + axis] = root[4 + axis];
+    }
+  }
+  final top = GiBvhNodes.build(boxes, maxLeaf: 1);
+
+  // A top leaf gives way to its whole tree, which moves every node after it.
+  GiBvhNodes? treeAt(int node) {
+    final leaf = top.nodes[node * stride + 7];
+    return leaf < 0 ? null : trees[top.order[leaf.toInt() ~/ 8]];
+  }
+
+  final starts = Int32List(top.nodeCount + 1);
+  for (var n = 0; n < top.nodeCount; n++) {
+    starts[n + 1] = starts[n] + (treeAt(n)?.nodeCount ?? 1);
+  }
+  final nodes = Float32List(starts[top.nodeCount] * stride);
+  final primitiveBases = Int32List(trees.length);
+  var primitiveBase = 0;
+  for (var n = 0; n < top.nodeCount; n++) {
+    final miss = top.nodes[n * stride + 3];
+    final next = miss < 0 ? -1.0 : starts[miss.toInt()].toDouble();
+    final tree = treeAt(n);
+    final base = starts[n];
+    if (tree == null) {
+      nodes.setRange(base * stride, (base + 1) * stride, top.nodes, n * stride);
+      nodes[base * stride + 3] = next;
+      continue;
+    }
+    nodes.setAll(base * stride, tree.nodes);
+    for (var i = 0; i < tree.nodeCount; i++) {
+      final at = (base + i) * stride;
+      nodes[at + 3] = nodes[at + 3] < 0 ? next : nodes[at + 3] + base;
+      if (nodes[at + 7] >= 0) nodes[at + 7] += primitiveBase * 8;
+    }
+    final index = top.order[top.nodes[n * stride + 7].toInt() ~/ 8];
+    primitiveBases[index] = primitiveBase;
+    primitiveBase += tree.order.length;
+  }
+  return (nodes: nodes, primitiveBases: primitiveBases);
+}
+
 /// The input to [buildGiBlas], sendable to an isolate.
 class GiBlasInput {
   const GiBlasInput({required this.positions, this.uvs, this.indices});

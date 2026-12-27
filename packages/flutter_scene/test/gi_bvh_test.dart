@@ -230,6 +230,78 @@ void main() {
     expect(hits, greaterThan(20));
   });
 
+  test('joined trees reach every box a ray crosses, once', () {
+    final random = math.Random(5);
+    Float32List boxes(int count) {
+      final center = Vector3.random(random) * 20.0;
+      final out = Float32List(count * 6);
+      for (var i = 0; i < count; i++) {
+        final low = center + Vector3.random(random) * 6.0;
+        out
+          ..setAll(i * 6, low.storage)
+          ..setAll(i * 6 + 3, (low + Vector3.random(random)).storage);
+      }
+      return out;
+    }
+
+    for (final sizes in [
+      [1],
+      [1, 1],
+      [40, 1, 7, 130, 2],
+    ]) {
+      final groups = [for (final size in sizes) boxes(size)];
+      final trees = [
+        for (final group in groups) GiBvhNodes.build(group, maxLeaf: 2),
+      ];
+      final joined = joinGiBvhs(trees);
+      final count = sizes.reduce((a, b) => a + b);
+      // Each primitive of the joined tree as a box of its group.
+      final placed = Float32List(count * 6);
+      for (var g = 0; g < groups.length; g++) {
+        for (var i = 0; i < sizes[g]; i++) {
+          final from = trees[g].order[i] * 6;
+          placed.setRange(
+            (joined.primitiveBases[g] + i) * 6,
+            (joined.primitiveBases[g] + i + 1) * 6,
+            groups[g],
+            from,
+          );
+        }
+      }
+      // The boxes as nodes, for the same box test the walk makes.
+      final asNodes = Float32List(count * kGiBvhNodeStride);
+      for (var i = 0; i < count; i++) {
+        asNodes
+          ..setRange(i * 8, i * 8 + 3, placed, i * 6)
+          ..setRange(i * 8 + 4, i * 8 + 7, placed, i * 6 + 3);
+      }
+      for (var ray = 0; ray < 200; ray++) {
+        final o = Vector3.random(random) * 30.0;
+        final d = (Vector3.random(random) - Vector3.all(0.5)).normalized();
+        final inv = Vector3(1 / d.x, 1 / d.y, 1 / d.z);
+        final reached = <int>[];
+        _walk(
+          joined.nodes,
+          joined.nodes.length ~/ kGiBvhNodeStride,
+          o,
+          d,
+          double.infinity,
+          (primitive, best) {
+            if (_hitBox(asNodes, primitive, o, inv, double.infinity)) {
+              reached.add(primitive);
+            }
+            return double.infinity;
+          },
+        );
+        expect(reached..sort(), [
+          for (var i = 0; i < count; i++)
+            if (_hitBox(asNodes, i, o, inv, double.infinity)) i,
+        ]);
+      }
+    }
+    expect(joinGiBvhs(const []).nodes, isEmpty);
+  });
+
   test('a refit in level order bounds the deformed triangles', () {
     final random = math.Random(3);
     final positions = _soup(random, 300);
