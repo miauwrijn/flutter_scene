@@ -711,6 +711,7 @@ class RenderPassContext {
     Vector2? previousJitterNdc,
     CustomHistoryStore? historyStore,
     SubSceneRenderer? subSceneRenderer,
+    this.primaryView = false,
   }) : _previousViewProjection = previousViewProjection,
        _currentJitterNdc = currentJitterNdc,
        _previousJitterNdc = previousJitterNdc,
@@ -727,6 +728,10 @@ class RenderPassContext {
 
   /// The render-target size in physical pixels.
   final Size2D dimensions;
+
+  /// Whether this pass renders for a screen view's camera (false for texture
+  /// views and reflection captures), as mesh draw selectors see it.
+  final bool primaryView;
 
   // Null at [RenderStage.beforeScene], which has no color chain.
   final gpu.Texture? _destination;
@@ -1105,6 +1110,7 @@ class RenderPassContext {
               final node = item.sourceNode;
               return node == null ? fill : colorOf(node);
             },
+      primaryView: primaryView,
     );
     return mask;
   }
@@ -1468,7 +1474,9 @@ class UserRenderGraphPass extends RenderGraphPass {
     Vector2? previousJitterNdc,
     CustomHistoryStore? historyStore,
     SubSceneRenderer? subSceneRenderer,
+    bool primaryView = false,
   }) : _pass = pass,
+       _primaryView = primaryView,
        _camera = camera,
        _dimensions = dimensions,
        _destination = destination,
@@ -1493,6 +1501,7 @@ class UserRenderGraphPass extends RenderGraphPass {
   final Vector2? _previousJitterNdc;
   final CustomHistoryStore? _historyStore;
   final SubSceneRenderer? _subSceneRenderer;
+  final bool _primaryView;
 
   @override
   String get name => _pass.name;
@@ -1514,6 +1523,7 @@ class UserRenderGraphPass extends RenderGraphPass {
       previousJitterNdc: _previousJitterNdc,
       historyStore: _historyStore,
       subSceneRenderer: _subSceneRenderer,
+      primaryView: _primaryView,
     );
     _pass.execute(passContext);
     final destination = _destination;

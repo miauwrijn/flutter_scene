@@ -6050,6 +6050,7 @@ base class Scene implements SceneGraph {
           previousViewProjection: viewPreviousVp,
           historyStore: customHistoryStore,
           subSceneRenderer: subSceneRenderer,
+          primaryView: viewIndex >= 0,
         ),
       );
     }
@@ -6824,6 +6825,7 @@ base class Scene implements SceneGraph {
           viewLayerMask: view.layerMask,
           passIndex: 0,
           time: postTime,
+          primaryView: viewIndex >= 0,
         ),
       );
     }
@@ -6866,6 +6868,7 @@ base class Scene implements SceneGraph {
       previousJitterNdc: prevJitterNdc,
       historyStore: customHistoryStore,
       subSceneRenderer: subSceneRenderer,
+      primaryView: viewIndex >= 0,
     );
 
     // Depth of field on the linear HDR scene color, before the custom
@@ -7002,6 +7005,7 @@ base class Scene implements SceneGraph {
       previousJitterNdc: prevJitterNdc,
       historyStore: customHistoryStore,
       subSceneRenderer: subSceneRenderer,
+      primaryView: viewIndex >= 0,
     );
 
     // The display-referred chain is an ordered list of color-writing passes.
@@ -7044,6 +7048,7 @@ base class Scene implements SceneGraph {
           viewLayerMask: view.layerMask,
           passIndex: 0,
           time: postTime,
+          primaryView: viewIndex >= 0,
         ),
       );
     }
@@ -7066,6 +7071,7 @@ base class Scene implements SceneGraph {
           previousJitterNdc: prevJitterNdc,
           historyStore: customHistoryStore,
           subSceneRenderer: subSceneRenderer,
+          primaryView: viewIndex >= 0,
         ),
       );
     }
@@ -7149,6 +7155,7 @@ base class Scene implements SceneGraph {
           previousJitterNdc: prevJitterNdc,
           historyStore: customHistoryStore,
           subSceneRenderer: subSceneRenderer,
+          primaryView: viewIndex >= 0,
         ),
       );
     }
@@ -7482,6 +7489,7 @@ base class Scene implements SceneGraph {
     Vector2? previousJitterNdc,
     CustomHistoryStore? historyStore,
     SubSceneRenderer? subSceneRenderer,
+    required bool primaryView,
   }) {
     var i = 0;
     for (final pass in _passesAt(stage)) {
@@ -7508,6 +7516,7 @@ base class Scene implements SceneGraph {
           previousJitterNdc: previousJitterNdc,
           historyStore: historyStore,
           subSceneRenderer: subSceneRenderer,
+          primaryView: primaryView,
         ),
       );
       i++;
