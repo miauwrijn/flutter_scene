@@ -10,12 +10,12 @@ import 'package:vector_math/vector_math.dart';
 
 void main() {
   group('TemporalAntiAliasingSettings', () {
-    test('defaults match reference specification', () {
+    test('has its defaults', () {
       final s = TemporalAntiAliasingSettings();
-      expect(s.minimumCurrentWeight, 0.15);
+      expect(s.minimumCurrentWeight, 0.08);
       expect(s.varianceGamma, 1.2);
-      expect(s.sharpness, 0.15);
-      expect(s.jitterScale, 0.46);
+      expect(s.sharpness, 0.25);
+      expect(s.jitterScale, 1);
       expect(s.jitterSequenceLength, 11);
       expect(s.objectMotion, isFalse);
       expect(s.skinnedMotion, isFalse);

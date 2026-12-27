@@ -16,6 +16,9 @@ export 'src/fmat/target_shader_bundle.dart'
 export 'src/texture/build_textures.dart'
     if (dart.library.js_interop) 'src/texture/build_textures_unsupported.dart'
     show TextureAssetMode, TextureEncoding, buildTextures;
+export 'src/virtual_geometry/build_virtual_geometry.dart'
+    if (dart.library.js_interop) 'src/virtual_geometry/build_virtual_geometry_unsupported.dart'
+    show FoliageOptions, VirtualGeometryInput, buildVirtualGeometry;
 export 'src/virtual_texture/build_virtual_textures.dart'
     if (dart.library.js_interop) 'src/virtual_texture/build_virtual_textures_unsupported.dart'
     show VirtualTextureInput, buildVirtualTextures, encodeVirtualTexture;

@@ -1,0 +1,206 @@
+import 'package:scene3d/src/virtual_geometry/virtual_geometry.dart';
+
+/// What [VirtualGeometrySettings.debugView] shows in place of the materials.
+/// {@category Geometry}
+enum VirtualGeometryDebugView {
+  /// The materials themselves.
+  none,
+
+  /// A color per cluster.
+  clusters,
+
+  /// A color per triangle.
+  triangles,
+
+  /// Green where small triangles were rasterized by the compute shader that
+  /// takes whole triangles, red where large ones went through its tiles.
+  rasterizer,
+
+  /// A color per instance.
+  instances,
+
+  /// The simplification error of each cluster, from blue for none to red.
+  levels,
+}
+
+/// What virtual geometry did in a recent frame.
+/// {@category Geometry}
+class VirtualGeometryStatistics {
+  /// The meshes and instances that passed culling.
+  int instances = 0;
+
+  /// The clusters drawn.
+  int clusters = 0;
+
+  /// The triangles of the clusters drawn.
+  int triangles = 0;
+
+  /// The triangles every instance has at full detail.
+  int sourceTriangles = 0;
+
+  /// The pieces that displaced triangles were split into.
+  int displacedPieces = 0;
+
+  /// What did not fit [VirtualGeometrySettings.maxInstances],
+  /// [VirtualGeometrySettings.maxClusters] or
+  /// [VirtualGeometrySettings.maxDisplacedPieces] and is missing from the
+  /// picture.
+  int dropped = 0;
+
+  /// The pages of streamed meshes in memory, and the bytes they take.
+  int streamedPages = 0;
+  int streamedBytes = 0;
+
+  /// The pages that are wanted and not in memory yet.
+  int pendingPages = 0;
+
+  @override
+  String toString() =>
+      'instances $instances, clusters $clusters, triangles $triangles of '
+      '$sourceTriangles, displaced pieces $displacedPieces, dropped $dropped, '
+      'streamed pages $streamedPages ($streamedBytes bytes), '
+      'pending $pendingPages';
+}
+
+/// How a scene draws its [VirtualGeometry].
+///
+/// It needs compute shaders and a perspective camera. Render textures,
+/// environment captures, planar reflections, and devices without compute draw
+/// the simplified mesh each [VirtualGeometry] carries, and so do shadows.
+/// Traced lighting sees it too, unless [VirtualGeometry.tracedError] asks for
+/// another. `Scene.raycast` hits the triangles at full detail, or the finest in
+/// memory of a streamed mesh.
+/// {@category Geometry}
+class VirtualGeometrySettings {
+  /// Whether clusters are drawn. When false every [VirtualGeometry] draws its
+  /// simplified mesh.
+  bool enabled = true;
+
+  /// How far a drawn surface may lie from the full detail one, in pixels.
+  /// Raise it to draw fewer triangles.
+  ///
+  /// It measures how far the surface moves and not how its shading changes, so
+  /// fine relief may look smoother. A smaller value keeps more of it.
+  double get pixelError => _pixelError;
+  double _pixelError = 1.0;
+  set pixelError(double value) {
+    if (!(value > 0.0) || !value.isFinite) {
+      throw ArgumentError.value(value, 'pixelError', 'must be positive');
+    }
+    _pixelError = value;
+  }
+
+  /// The mean triangle size, in pixels, up to which a cluster is drawn one
+  /// whole triangle at a time. Larger ones are split over screen tiles.
+  double get smallTriangleSize => _smallTriangleSize;
+  double _smallTriangleSize = 8.0;
+  set smallTriangleSize(double value) {
+    if (!(value >= 0.0)) {
+      throw ArgumentError.value(
+        value,
+        'smallTriangleSize',
+        'must not be negative',
+      );
+    }
+    _smallTriangleSize = value;
+  }
+
+  /// How many pixels a triangle of a [VirtualGeometry.displacement] is wide. A
+  /// larger value draws fewer of them.
+  double get displacementPixels => _displacementPixels;
+  double _displacementPixels = 3.0;
+  set displacementPixels(double value) {
+    if (!(value >= 0.5) || !value.isFinite) {
+      throw ArgumentError.value(
+        value,
+        'displacementPixels',
+        'must be at least 0.5',
+      );
+    }
+    _displacementPixels = value;
+  }
+
+  /// The most pieces of displaced triangles a view draws in a frame. A piece has
+  /// up to 64 triangles and takes 8 bytes.
+  /// None are taken without a [VirtualGeometry.displacement].
+  int get maxDisplacedPieces => _maxDisplacedPieces;
+  int _maxDisplacedPieces = 1 << 18;
+  set maxDisplacedPieces(int value) {
+    RangeError.checkValueInInterval(value, 1, 1 << 24, 'maxDisplacedPieces');
+    _maxDisplacedPieces = value;
+  }
+
+  /// Whether clusters hidden behind others are skipped.
+  bool occlusionCulling = true;
+
+  /// The most instances a view draws in a frame.
+  int get maxInstances => _maxInstances;
+  int _maxInstances = 1 << 20;
+  set maxInstances(int value) {
+    RangeError.checkValueInInterval(value, 1, 1 << 24, 'maxInstances');
+    _maxInstances = value;
+  }
+
+  /// The most clusters of small triangles a view draws in a frame. The buffers
+  /// for them take about 60 bytes each.
+  int get maxClusters => _maxClusters;
+  int _maxClusters = 1 << 19;
+  set maxClusters(int value) {
+    RangeError.checkValueInInterval(value, 1, 1 << 22, 'maxClusters');
+    _maxClusters = value;
+  }
+
+  /// The most bytes of GPU memory for the pages of streamed meshes. See
+  /// `VirtualGeometry.open`.
+  ///
+  /// Pages unused for longest make way for others. When all of them are on
+  /// screen the rest of the picture stays coarser. Changing it loads every page
+  /// again.
+  int get streamingMemory => _streamingMemory;
+  int _streamingMemory = 256 << 20;
+  set streamingMemory(int value) {
+    RangeError.checkValueInInterval(value, 1 << 20, 1 << 31, 'streamingMemory');
+    _streamingMemory = value;
+  }
+
+  /// The most pages of streamed meshes to load at once.
+  int get maxConcurrentLoads => _maxConcurrentLoads;
+  int _maxConcurrentLoads = 16;
+  set maxConcurrentLoads(int value) {
+    RangeError.checkValueInInterval(value, 1, 1024, 'maxConcurrentLoads');
+    _maxConcurrentLoads = value;
+  }
+
+  /// The most bytes of loaded pages to copy to the GPU in a frame. At least one
+  /// page is copied.
+  int get maxStreamingUpload => _maxStreamingUpload;
+  int _maxStreamingUpload = 4 << 20;
+  set maxStreamingUpload(int value) {
+    RangeError.checkValueInInterval(value, 1, 1 << 31, 'maxStreamingUpload');
+    _maxStreamingUpload = value;
+  }
+
+  /// Whether raycasts hit the pages of streamed meshes that are in memory.
+  ///
+  /// It keeps them in main memory as well, up to [streamingMemory] more bytes.
+  /// When false rays hit the simplified mesh, or the coarsest clusters of a
+  /// character. Changing it loads every page again.
+  bool raycastsStreamedPages = true;
+
+  /// How long to wait before a page that failed to load is loaded again.
+  Duration streamingRetryDelay = const Duration(seconds: 2);
+
+  /// Called when a page of a streamed mesh failed to load. When null the error
+  /// is reported like any other of the engine.
+  void Function(Object error, StackTrace stack)? onStreamingError;
+
+  /// What to show in place of the materials.
+  VirtualGeometryDebugView debugView = VirtualGeometryDebugView.none;
+
+  /// Whether [statistics] is read back from the GPU.
+  bool collectStatistics = false;
+
+  /// The first view's work, a few frames old. Zero until
+  /// [collectStatistics] is set.
+  final VirtualGeometryStatistics statistics = VirtualGeometryStatistics();
+}

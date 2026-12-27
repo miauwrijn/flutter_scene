@@ -6,7 +6,9 @@ import 'package:scene_core/src/base/foundation.dart';
 import 'package:scene_core/src/fmat/fmat_definition.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:scene3d/src/light.dart';
+import 'package:scene3d/src/fmat/material_registry.dart' show newInstanceOf;
 import 'package:scene3d/src/material/physical_material_variant.dart';
+import 'package:scene3d/src/material/surface_sway.dart';
 import 'package:scene3d/src/material/engine_lighting.dart';
 import 'package:scene3d/src/material/environment.dart';
 import 'package:scene3d/src/material/fmat_material.dart';
@@ -1423,9 +1425,135 @@ class PhysicallyBasedMaterial extends Material {
   int _variantKey = 0;
   bool _materialDataDirty = true;
   PhysicalMaterialVariant? _preparedVariant;
+  int _dataRevision = 0;
+
+  /// Moves the surface as wind does, or null to leave it where it is.
+  ///
+  /// Motion vectors include the movement.
+  SurfaceSway? get sway => _sway;
+  SurfaceSway? _sway;
+  set sway(SurfaceSway? value) {
+    _sway = value;
+    if (value != null) requestPhysicalMaterialResources();
+  }
+
+  SurfaceSwayStage? _swayStage;
+
+  @override
+  @internal
+  SurfaceSway? get vertexStageSway =>
+      surfaceReach > 0.0 && physicalMaterialResourcesReady ? _sway : null;
+
+  @override
+  double get surfaceReach => _sway?.reach ?? 0.0;
+
+  @override
+  @internal
+  gpu.Shader? materialVertexShader(String variant) {
+    if (vertexStageSway == null) return null;
+    return (_swayStage ??= SurfaceSwayStage()).materialVertexShader(variant);
+  }
+
+  @override
+  @internal
+  void bindVertexStage(
+    gpu.RenderPass pass,
+    gpu.Shader vertexShader,
+    TransientWriter transientsBuffer,
+  ) {
+    _swayStage!
+      ..update(_sway!)
+      ..bindVertexStage(pass, vertexShader, transientsBuffer);
+  }
+
+  /// Shades [VirtualGeometry] drawn with this material, in place of this
+  /// material's own look. Null for that look.
+  ///
+  /// The `.fmat` includes `virtual_geometry_surface.glsl` and declares the
+  /// parameters that file and `virtual_geometry_tile_cull.glsl` list. It can
+  /// compute any surface. This material still draws the simplified mesh, and
+  /// sets the cutout, the sides, the sway, and the shadow.
+  ///
+  /// Load it with `loadFmatMaterial`. Throws an [ArgumentError] for a material
+  /// built by hand, or one without those parameters.
+  FmatMaterial? get virtualGeometryMaterial => _virtualGeometryMaterial;
+  FmatMaterial? _virtualGeometryMaterial;
+  set virtualGeometryMaterial(FmatMaterial? value) {
+    if (value != null) {
+      if (value.isLoaded && newInstanceOf(value) == null) {
+        throw ArgumentError.value(
+          value,
+          'virtualGeometryMaterial',
+          'was not loaded from a .fmat',
+        );
+      }
+      for (final name in _virtualGeometrySamplers) {
+        if (value.isLoaded && !value.parameters.hasSampler(name)) {
+          throw ArgumentError.value(
+            value,
+            'virtualGeometryMaterial',
+            'declares no sampler "$name"',
+          );
+        }
+      }
+    }
+    _virtualGeometryMaterial = value;
+  }
+
+  static const _virtualGeometrySamplers = [
+    'geometry_surface_a',
+    'geometry_surface_b',
+    'geometry_tiles',
+  ];
+
+  /// Whether virtual geometry can shade this material: opaque or masked, with
+  /// everything its one shader has room for.
+  @internal
+  bool get supportsVirtualGeometry =>
+      runtimeType == PhysicallyBasedMaterial &&
+      (alphaMode == AlphaMode.opaque ||
+          (alphaMode == AlphaMode.mask && baseColorFactor.a >= alphaCutoff)) &&
+      (_virtualGeometryMaterial?.isLoaded ?? _hasClusterShading);
+
+  bool get _hasClusterShading =>
+      transmission <= 0.0 &&
+      lightmapTexture == null &&
+      environment == null &&
+      !_wantsParallax &&
+      vertexColorWeight == 1.0 &&
+      lodFade == 1.0 &&
+      (emissiveTexture == null || occlusionTexture == null) &&
+      clearcoatTexture == null &&
+      clearcoatRoughnessTexture == null &&
+      clearcoatNormalTexture == null &&
+      sheenColorTexture == null &&
+      sheenRoughnessTexture == null &&
+      iridescenceTexture == null &&
+      iridescenceThicknessTexture == null &&
+      anisotropy == 0.0 &&
+      diffuseTransmissionTexture == null &&
+      diffuseTransmissionColorTexture == null &&
+      specularTexture == null &&
+      specularColorTexture == null;
+
+  /// Changes whenever [virtualGeometryDescriptor] may.
+  @internal
+  int get dataRevision => _dataRevision;
+
+  /// What a [PhysicalMaterialVariant.forVirtualGeometry] of this material is
+  /// made and updated from.
+  @internal
+  PhysicalMaterialDescriptor get virtualGeometryDescriptor => _toDescriptor();
+
+  /// The extensions that variant is built with.
+  @internal
+  int get virtualGeometryExtensionBits => physicalExtensionBitsOf([
+    for (final feature in _definition.features) feature.name,
+  ]);
 
   void _markMaterialDataDirty({bool variant = false}) {
     _materialDataDirty = true;
+    _dataRevision++;
     if (!variant) return;
     final previousTransmission = _usesTransmissionVariant;
     _variantKey = _computeVariantKey();
@@ -1921,6 +2049,7 @@ class PhysicallyBasedMaterial extends Material {
     _updateStandardShaderNames();
     _requestPhysicalAssetsIfNeeded();
     _materialDataDirty = true;
+    _dataRevision++;
   }
 
   void _applyAdvancedDescriptor(PhysicalMaterialDescriptor d) {

@@ -1,0 +1,49 @@
+// Builds one level of the depth pyramid. The first takes the farthest depth of
+// 8 by 8 pixels, and each other level that of 2 by 2 texels before it.
+layout(local_size_x = 64) in;
+layout(std430) buffer;
+
+// The pyramid, and then the depth.
+layout(binding = 4) buffer Screen { uint d[]; } screen;
+
+uniform GeometryOcclusionBuild {
+  // x the level, yz the target's size.
+  vec4 level;
+  // x the first word of the level, yz its size, w the first word of the one
+  // before.
+  vec4 at;
+  // xy the size of the level before, z the first word of the depth.
+  vec4 before;
+}
+level_info;
+
+void main() {
+  int i = int(gl_GlobalInvocationID.x);
+  ivec2 size = ivec2(level_info.at.yz);
+  if (i >= size.x * size.y) return;
+  ivec2 t = ivec2(i % size.x, i / size.x);
+  uint far = 0u;
+  if (int(level_info.level.x + 0.5) == 0) {
+    ivec2 full = ivec2(level_info.level.yz);
+    int first = int(level_info.before.z + 0.5);
+    for (int y = 0; y < 8; y++) {
+      for (int x = 0; x < 8; x++) {
+        ivec2 p = t * 8 + ivec2(x, y);
+        // Past the edge is empty, and hides nothing.
+        uint v = p.x < full.x && p.y < full.y
+            ? screen.d[first + p.y * full.x + p.x] : 0xFFFFFFFFu;
+        far = max(far, v);
+      }
+    }
+  } else {
+    ivec2 prev = ivec2(level_info.before.xy);
+    int base = int(level_info.at.w + 0.5);
+    for (int y = 0; y < 2; y++) {
+      for (int x = 0; x < 2; x++) {
+        ivec2 p = min(t * 2 + ivec2(x, y), prev - 1);
+        far = max(far, screen.d[base + p.y * prev.x + p.x]);
+      }
+    }
+  }
+  screen.d[int(level_info.at.x + 0.5) + i] = far;
+}

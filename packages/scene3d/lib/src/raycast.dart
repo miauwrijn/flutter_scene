@@ -23,6 +23,11 @@ import 'package:scene3d/src/importer/constants.dart';
 import 'package:scene3d/src/instanced_mesh.dart';
 import 'package:scene3d/src/mesh.dart';
 import 'package:scene3d/src/node.dart';
+import 'package:scene3d/src/virtual_geometry/cluster_geometry.dart';
+import 'package:scene3d/src/virtual_geometry/runtime/cluster_ray_tree.dart';
+import 'package:scene3d/src/virtual_geometry/runtime/cluster_rays.dart';
+import 'package:scene3d/src/virtual_geometry/skinned_virtual_geometry.dart';
+import 'package:scene3d/src/virtual_geometry/virtual_geometry.dart';
 import 'package:vector_math/vector_math.dart';
 
 /// A render-geometry intersection from [raycastNode] (or `Scene.raycast`).
@@ -64,7 +69,9 @@ class SceneRaycastHit {
   final Vector3 barycentrics;
 
   /// The index of the hit triangle within its primitive's index/vertex
-  /// stream.
+  /// stream. For a [VirtualGeometry] it counts the triangles in the order of its
+  /// clusters, those at full detail first, for every placement of foliage in
+  /// turn.
   final int triangleIndex;
 
   /// The index of the hit [MeshPrimitive] within the node's mesh.
@@ -82,7 +89,8 @@ class SceneRaycastHit {
 /// primitive with `MeshPrimitive.visible` false is likewise skipped unless
 /// [includeInvisible] is set. Nodes must intersect [layerMask] (against
 /// [Node.layers]), have [Node.raycastable] set, and pass [where] when
-/// provided. Skinned meshes are tested at rest pose. Geometry with
+/// provided. Skinned meshes are tested at rest pose, except a
+/// [SkinnedVirtualGeometry], which is tested in its pose. Geometry with
 /// caller-managed vertex buffers (`setVertices`) or non-triangle topology is
 /// skipped.
 /// {@category Picking and input}
@@ -229,6 +237,17 @@ void _testNodeMesh(
     final worldSpace = geometry.vertexSpace == VertexSpace.world;
     final primitiveRay = worldSpace ? worldRay : localRay;
     if (geometry.primitiveType != gpu.PrimitiveType.triangle) continue;
+    if (geometry is SkinnedVirtualGeometry && node.skin != null) {
+      _testPosedClusters(
+        node: node,
+        primitiveIndex: p,
+        geometry: geometry,
+        worldRay: worldRay,
+        maxDistance: maxDistance,
+        emit: emit,
+      );
+      continue;
+    }
     final data = geometry.cpuMeshData;
     if (data.vertexCount == 0) continue;
 
@@ -255,6 +274,21 @@ void _testNodeMesh(
     if (bounds != null &&
         !_rayIntersectsAabb(primitiveRay, bounds, maxDistance)) {
       continue;
+    }
+
+    if (geometry is ClusterGeometry) {
+      final isTested = _testClusters(
+        node: node,
+        primitiveIndex: p,
+        instanceIndex: null,
+        geometry: geometry,
+        localRay: primitiveRay,
+        worldTransform: worldSpace ? _identity : worldTransform,
+        worldRay: worldRay,
+        maxDistance: maxDistance,
+        emit: emit,
+      );
+      if (isTested) continue;
     }
 
     _testTriangles(
@@ -340,6 +374,20 @@ void _testInstancedMesh(
       final localOrigin = toInstanceLocal.transform3(ray.origin.clone());
       final localTip = toInstanceLocal.transform3(ray.origin + worldDirection);
       final localRay = Ray.originDirection(localOrigin, localTip - localOrigin);
+      if (geometry is ClusterGeometry) {
+        final isTested = _testClusters(
+          node: node,
+          primitiveIndex: 0,
+          instanceIndex: i,
+          geometry: geometry,
+          localRay: localRay,
+          worldTransform: instanceWorld,
+          worldRay: Ray.originDirection(ray.origin, worldDirection),
+          maxDistance: maxDistance,
+          emit: emit,
+        );
+        if (isTested) return;
+      }
       _testTriangles(
         node: node,
         primitiveIndex: 0,
@@ -361,6 +409,160 @@ void _testInstancedMesh(
       );
     },
   );
+}
+
+// Tests the clusters of [geometry] where its node's joints and morph weights put
+// them.
+void _testPosedClusters({
+  required Node node,
+  required int primitiveIndex,
+  required SkinnedVirtualGeometry geometry,
+  required Ray worldRay,
+  required double maxDistance,
+  required void Function(SceneRaycastHit) emit,
+}) {
+  final skin = node.skin!;
+  geometry.rays!.visit(
+    worldRay,
+    maxDistance,
+    pose: (
+      matrices: geometry.skin!.matricesFrom(
+        skin.computeJointMatrices(),
+        skin.joints.length,
+      ),
+      morphWeights: node.internalMorphWeights,
+    ),
+    (triangles) => _testRayTriangles(
+      triangles,
+      node: node,
+      primitiveIndex: primitiveIndex,
+      instanceIndex: null,
+      localRay: worldRay,
+      worldTransform: _identity,
+      worldRay: worldRay,
+      maxDistance: maxDistance,
+      emit: emit,
+    ),
+  );
+}
+
+void _testRayTriangles(
+  RayTriangles triangles, {
+  required Node node,
+  required int primitiveIndex,
+  required int? instanceIndex,
+  required Ray localRay,
+  required Matrix4 worldTransform,
+  required Ray worldRay,
+  required double maxDistance,
+  required void Function(SceneRaycastHit) emit,
+}) => _testTriangles(
+  node: node,
+  primitiveIndex: primitiveIndex,
+  instanceIndex: instanceIndex,
+  positions: triangles.positions,
+  texCoords: triangles.texCoords,
+  indices: null,
+  indexType: gpu.IndexType.int32,
+  indexCount: 0,
+  vertexCount: triangles.positions.length ~/ 3,
+  firstTriangle: triangles.firstTriangle,
+  localRay: localRay,
+  worldTransform: worldTransform,
+  worldOrigin: worldRay.origin,
+  worldDirection: worldRay.direction,
+  maxDistance: maxDistance,
+  emit: emit,
+);
+
+// Tests the finest triangles of [geometry] in memory, or returns false when the
+// simplified mesh is as good.
+bool _testClusters({
+  required Node node,
+  required int primitiveIndex,
+  required int? instanceIndex,
+  required ClusterGeometry geometry,
+  required Ray localRay,
+  required Matrix4 worldTransform,
+  required Ray worldRay,
+  required double maxDistance,
+  required void Function(SceneRaycastHit) emit,
+}) {
+  final rays = geometry.rays;
+  void testRays(Ray ray, Matrix4 transform, int firstTriangle) => rays!.visit(
+    ray,
+    maxDistance,
+    (triangles) => _testRayTriangles(
+      (
+        firstTriangle: firstTriangle + triangles.firstTriangle,
+        positions: triangles.positions,
+        texCoords: triangles.texCoords,
+      ),
+      node: node,
+      primitiveIndex: primitiveIndex,
+      instanceIndex: instanceIndex,
+      localRay: ray,
+      worldTransform: transform,
+      worldRay: worldRay,
+      maxDistance: maxDistance,
+      emit: emit,
+    ),
+  );
+
+  final rayMesh = rays == null && geometry is VirtualGeometry
+      ? geometry.rayMesh
+      : null;
+  if (rays == null && rayMesh == null) return false;
+
+  void testMesh(Ray ray, Matrix4 transform, int firstTriangle) {
+    final (mesh, tree) = rayMesh!;
+    tree.visit(ray, maxDistance, (cluster) {
+      final first = mesh.clusters.firstIndex[cluster];
+      final count = mesh.clusters.indexCount[cluster];
+      _testTriangles(
+        node: node,
+        primitiveIndex: primitiveIndex,
+        instanceIndex: instanceIndex,
+        positions: mesh.positions,
+        texCoords: mesh.uvs,
+        indices: ByteData.sublistView(mesh.indices, first, first + count),
+        indexType: gpu.IndexType.int32,
+        indexCount: count,
+        vertexCount: mesh.vertexCount,
+        firstTriangle: firstTriangle + first ~/ 3,
+        localRay: ray,
+        worldTransform: transform,
+        worldOrigin: worldRay.origin,
+        worldDirection: worldRay.direction,
+        maxDistance: maxDistance,
+        emit: emit,
+      );
+    });
+  }
+
+  final test = rays == null ? testMesh : testRays;
+  final placements = geometry is VirtualGeometry
+      ? geometry.rayPlacements
+      : null;
+  if (placements == null) {
+    test(localRay, worldTransform, 0);
+    return true;
+  }
+  final toPlacement = Matrix4.zero();
+  placements.tree.visit(localRay, maxDistance, (i) {
+    final placement = Matrix4.fromFloat32List(
+      ClusterRayTree.placementOf(placements.matrices, i),
+    );
+    if (toPlacement.copyInverse(placement) == 0.0) return;
+    final origin = toPlacement.transformed3(localRay.origin);
+    final tip = toPlacement.transformed3(localRay.origin + localRay.direction);
+    test(
+      Ray.originDirection(origin, tip - origin),
+      worldTransform.multiplied(placement),
+      i * placements.partTriangles,
+    );
+  });
+  return true;
 }
 
 // Byte offsets within the engine vertex layout (see importer/constants.dart):
@@ -522,6 +724,7 @@ void _testTriangles({
   required gpu.IndexType indexType,
   required int indexCount,
   required int vertexCount,
+  int firstTriangle = 0,
   required Ray localRay,
   required Matrix4 worldTransform,
   required Vector3 worldOrigin,
@@ -543,7 +746,7 @@ void _testTriangles({
         worldNormal: worldNormal,
         uv: hit.uv,
         barycentrics: hit.barycentrics,
-        triangleIndex: hit.triangleIndex,
+        triangleIndex: firstTriangle + hit.triangleIndex,
         primitiveIndex: primitiveIndex,
         instanceIndex: instanceIndex,
       ),

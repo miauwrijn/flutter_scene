@@ -156,7 +156,10 @@ enum GeneratedAssetFamily {
   shaderVariants('shadervariants'),
 
   /// One file of an image cut into pages, recorded as `<name>#<file>`.
-  virtualTexture('virtualtexture');
+  virtualTexture('virtualtexture'),
+
+  /// One file of a mesh split into pages, recorded as `<name>#<file>`.
+  virtualGeometry('virtualgeometry');
 
   const GeneratedAssetFamily(this.prefix);
 

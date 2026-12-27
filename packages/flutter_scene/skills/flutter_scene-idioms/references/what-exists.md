@@ -327,6 +327,47 @@ at once and loads in the background: set parameters right away, read them only a
 `setVec2/3/4`, `setMat4`, `setColor(name, Color)`, `setTexture(name, gpu.Texture, {sampler})`,
 `operator []=`, `parameterNames`, `samplerNames`, `hasUniformBlock`.
 
+### Virtual geometry (meshes with millions of triangles)
+
+`await VirtualGeometry.bake(positions:, indices:, normals:, texCoords:, texCoords1:, colors:,
+tangents:, fallbackError:, mask:, trianglesPerCluster = 128, clustersPerGroup = 8)` returns a `Geometry` for `Mesh` or `InstancedMesh`.
+Store it with `toBytes()`, read it with `VirtualGeometry.fromBytes(bytes)`. For `AlphaMode.mask` pass
+`mask: VirtualGeometryMask.fromRgba(rgba, width:, height:)`. Settings: `scene.virtualGeometry`
+(`enabled`, `pixelError`, `smallTriangleSize`, `occlusionCulling`, `maxInstances`, `maxClusters`,
+`debugView`, `collectStatistics`, `statistics`). Needs compute (on the web WebGPU), a perspective camera, and an opaque or
+masked `PhysicallyBasedMaterial`; anything else draws its simplified mesh, and
+so do shadows.
+A height map becomes real shape with `VirtualGeometry.bake(displacement: SurfaceDisplacement(...))`, or while
+drawing with `geometry.displacement = ...` (`displacementPixels`, `maxDisplacedPieces`; needs smooth normals, rays do not see it).
+Skinned characters use `SkinnedVirtualGeometry` (`bakeGeometry` from an imported `SkinnedGeometry`), with morph targets and `encodePages`/`open`.
+`Scene.raycast` hits the full detail (a streamed mesh: the finest in memory, a character: its pose), and `tracedError` picks the mesh traced lighting sees.
+MSAA does not work with clusters: `msaa` and `auto` become `taa` in a view that shows them.
+
+### Trees, plants and grass as virtual geometry
+
+`await VirtualGeometry.bakeFoliage(positions:, indices:, normals:, texCoords:, colors:, placements:,
+placementShades:, mask:, options: FoliageOptions(...))`. Leaves cannot be simplified by `bake`. Here they
+merge and turn into voxels from afar. With `placements` the arrays are one twig, stored once and placed
+at each `Matrix4`. Leaves are the pieces whose triangles share vertices, or `leafOfTriangle`. Use a
+double-sided material, bake the trunk with `bake`, and give both the same `sway`. `encodePages` and
+`VirtualGeometryInput(foliage: FoliageOptions())` split foliage into pages like any mesh.
+
+### Streamed virtual geometry (meshes too large for memory)
+
+`buildVirtualGeometry(buildInput:, buildOutput:, meshes: [VirtualGeometryInput(name: 'cliff', source:
+'models/cliff.glb')])` in `hook/build.dart` splits a mesh into pages, and `await
+loadVirtualGeometry('cliff')` returns a `VirtualGeometry` that loads finer ones as views come close.
+From a server: `VirtualGeometry.open((name) => bytes)`, files from `await geometry.encodePages()`.
+Settings on `scene.virtualGeometry`: `streamingMemory`, `maxConcurrentLoads`, `maxStreamingUpload`,
+`streamingRetryDelay`, `onStreamingError`; `statistics` has `streamedPages`, `streamedBytes`, `pendingPages`.
+
+### Wind on foliage (or any swaying surface)
+
+`material.sway = SurfaceSway(strength:, startHeight:, height:, direction:, speed:, gustLength:, turbulence:)`
+on a `PhysicallyBasedMaterial` moves meshes, `VirtualGeometry`, and their shadows with the scene's ticks.
+Its `virtualGeometryMaterial` takes a `.fmat` that shades the clusters instead, such as for
+terrain layers.
+
 ### Runtime virtual texture (large blended surfaces, baked decals)
 
 `RuntimeVirtualTexture({required gpu.Shader bakeShader, required VirtualTextureLayout layout, layers =

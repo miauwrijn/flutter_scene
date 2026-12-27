@@ -166,6 +166,9 @@ void main() async {
     'shadow_catcher': File(
       'assets/materials/shadow_catcher.fmat',
     ).readAsStringSync(),
+    'physical_virtual_geometry': File(
+      '../scene3d/assets/materials/physical_virtual_geometry.fmat',
+    ).readAsStringSync(),
   };
   for (final debugViews in [false, true]) {
     final suffix = debugViews ? ' with debug views' : '';

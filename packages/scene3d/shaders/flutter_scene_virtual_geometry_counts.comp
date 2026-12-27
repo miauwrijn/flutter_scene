@@ -1,0 +1,36 @@
+// Copies the counters to where the kernels only read them. WebGPU lets a loop
+// hold a barrier when its length comes from a buffer that nothing writes.
+layout(local_size_x = 64) in;
+layout(std430) buffer;
+#include <virtual_geometry_counters.glsl>
+
+layout(binding = 5) buffer Counters { uint n[]; } counters;
+layout(binding = 6) writeonly buffer ListCounts { uint n[]; } counts;
+
+uniform GeometryCounts {
+  // x 1 to note where the lists of the second occlusion pass will start, y the
+  // room for software clusters, z the room for hardware clusters, w 1 to note
+  // where the pieces of the second occlusion pass will start.
+  uvec4 info;
+}
+count_info;
+
+void main() {
+  int i = int(gl_GlobalInvocationID.x);
+  if (i >= kCounterWords) return;
+  uint n = counters.n[i];
+  if (count_info.info.x != 0u) {
+    if (i == kCountSoftwareFirst) {
+      n = min(counters.n[kCountSoftware], count_info.info.y);
+      counters.n[i] = n;
+    } else if (i == kCountHardwareEarly) {
+      n = min(counters.n[kCountHardware], count_info.info.z);
+      counters.n[i] = n;
+    }
+  }
+  if (count_info.info.w != 0u && i == kCountPiecesFirst) {
+    n = counters.n[kCountPieces];
+    counters.n[i] = n;
+  }
+  counts.n[i] = n;
+}

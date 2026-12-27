@@ -1,0 +1,53 @@
+// Tests the clusters that the first pass held back against the depth of this
+// frame. Those in sight join the lists of the rasterizers.
+layout(local_size_x = 64) in;
+#include <virtual_geometry_common.glsl>
+#include <virtual_geometry_tables.glsl>
+layout(binding = 4) readonly buffer Screen { uint d[]; } screen;
+#include <virtual_geometry_occlusion.glsl>
+
+layout(binding = 2) readonly buffer Drawables { vec4 t[]; } drawables;
+layout(binding = 3) buffer ClusterLists { vec4 t[]; } lists;
+layout(binding = 5) buffer Counters { uint n[]; } counters;
+
+void main() {
+  int stride = int(gl_NumWorkGroups.x) * 64;
+  uint triangles = 0u;
+  int count = min(int(counters.n[kCountOccludedClusters]), int(view.counts.z));
+  for (int r = int(gl_GlobalInvocationID.x); r < count; r += stride) {
+    vec4 e = lists.t[OccludedList() + r];
+    int k = int(e.x + 0.5), cluster = int(e.y + 0.5);
+    int o = k * kDrawableTexels;
+    vec4 r0 = drawables.t[o], r1 = drawables.t[o + 1], r2 = drawables.t[o + 2];
+    float scale = ScaleOf(r0, r1, r2);
+    vec4 c = ClusterTexel(cluster * kClusterTexels + 3);
+    vec4 still = SphereThrough(r0, r1, r2, scale,
+                               ClusterTexel(cluster * kClusterTexels));
+    float reach = drawables.t[o + 4].w;
+    vec4 b = Grown(still, reach);
+    if (Occluded(b)) {
+      atomicAdd(counters.n[kCountOccluded], 1u);
+      continue;
+    }
+    bool bricks = ClusterTexel(cluster * kClusterTexels + 4).w > kBrickMarker;
+    if (!bricks) triangles += uint(c.w + 0.5);
+    bool is_displaced = e.z > 0.5;
+    if (is_displaced ||
+        (bricks ? PastNear(b) : IsSoftware(still, reach, c.w))) {
+      uint slot = atomicAdd(counters.n[kCountSoftware], 1u);
+      if (float(slot) < view.counts.z) {
+        lists.t[int(slot)] = e;
+      } else {
+        atomicAdd(counters.n[kCountSoftwareDropped], 1u);
+      }
+    } else {
+      uint slot = atomicAdd(counters.n[kCountHardware], 1u);
+      if (float(slot) < view.counts.w) {
+        lists.t[HardwareList() + int(slot)] = e;
+      } else {
+        atomicAdd(counters.n[kCountHardwareDropped], 1u);
+      }
+    }
+  }
+  if (triangles > 0u) atomicAdd(counters.n[kCountTriangles], triangles);
+}

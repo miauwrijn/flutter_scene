@@ -1,0 +1,19 @@
+// Copies a range of words from one buffer to another.
+layout(local_size_x = 64) in;
+layout(std430) buffer;
+
+layout(binding = 0) readonly buffer Source { uint words[]; } source;
+layout(binding = 1) writeonly buffer Target { uint words[]; } target;
+
+uniform GeometryCopy {
+  // x the first word to read, y the first to write, z how many.
+  uvec4 range;
+}
+copy;
+
+void main() {
+  uint i = gl_GlobalInvocationID.x + gl_WorkGroupID.y * 65535u * 64u;
+  if (i < copy.range.z) {
+    target.words[copy.range.y + i] = source.words[copy.range.x + i];
+  }
+}

@@ -185,12 +185,18 @@ class RenderItem {
   bool get shadowDoubleSided =>
       shadowCastingMode == ShadowCastingMode.doubleSided;
 
+  /// Whether something else draws this item's color for now. A view that draws
+  /// virtual geometry sets it on the meshes it draws from clusters.
+  @internal
+  bool colorSuppressed = false;
+
   /// Whether this item draws into the color image this frame: visible, its
   /// primitive shown, and not a shadows-only caster. The shadow passes test
   /// [castsShadows] instead, so the two are independent.
   bool get drawsColor =>
       visible &&
       primitiveVisible &&
+      !colorSuppressed &&
       shadowCastingMode != ShadowCastingMode.shadowsOnly;
 
   /// The owning node's joints texture and its edge length in texels, or
@@ -246,6 +252,42 @@ class RenderItem {
     if (weights == null) return;
     drawnGeometry.setMorphWeights(weights);
   }
+
+  /// The values of [morphWeights] in the frame before.
+  Float32List? get previousMorphWeights => _previousMorphWeights;
+  Float32List? _previousMorphWeights;
+  Float32List? _lastMorphWeights;
+  bool _isMorphing = false;
+
+  /// Takes over [weights] for this frame.
+  void refreshMorphWeights(Float32List? weights) {
+    morphWeights = weights;
+    if (weights == null) {
+      _previousMorphWeights = _lastMorphWeights = null;
+      _isMorphing = false;
+      return;
+    }
+    final last = _lastMorphWeights;
+    if (last == null || last.length != weights.length) {
+      _lastMorphWeights = Float32List.fromList(weights);
+      _previousMorphWeights = Float32List.fromList(weights);
+      _isMorphing = false;
+      return;
+    }
+    _isMorphing = false;
+    for (var i = 0; i < weights.length; i++) {
+      if (last[i] != weights[i]) _isMorphing = true;
+    }
+    _lastMorphWeights = _previousMorphWeights!..setAll(0, weights);
+    _previousMorphWeights = last;
+  }
+
+  /// Whether motion vectors have to be drawn for this item: it moved, or its
+  /// vertex stage moved its surface.
+  bool get hasMotion =>
+      isMoving ||
+      (_isMorphing && geometry.usesGpuMorphing) ||
+      (material.vertexStageSway?.isMoving ?? false);
 
   /// World-space transform, refreshed each frame from the owning node.
   final Matrix4 worldTransform = Matrix4.identity();
@@ -479,20 +521,21 @@ class RenderItem {
     }
     final instanceWorldBounds = _instanceWorldBounds!;
 
+    final reach = material.surfaceReach;
     final visible = _visibleInstanceScratch..clear();
     for (var i = 0; i < instances.length; i++) {
       final offset = i * 6;
-      if (_outsidePlane(instanceWorldBounds, offset, frustum.plane0) ||
-          _outsidePlane(instanceWorldBounds, offset, frustum.plane1) ||
-          _outsidePlane(instanceWorldBounds, offset, frustum.plane2) ||
-          _outsidePlane(instanceWorldBounds, offset, frustum.plane3) ||
-          _outsidePlane(instanceWorldBounds, offset, frustum.plane4) ||
-          _outsidePlane(instanceWorldBounds, offset, frustum.plane5)) {
+      if (_outsidePlane(instanceWorldBounds, offset, frustum.plane0, reach) ||
+          _outsidePlane(instanceWorldBounds, offset, frustum.plane1, reach) ||
+          _outsidePlane(instanceWorldBounds, offset, frustum.plane2, reach) ||
+          _outsidePlane(instanceWorldBounds, offset, frustum.plane3, reach) ||
+          _outsidePlane(instanceWorldBounds, offset, frustum.plane4, reach) ||
+          _outsidePlane(instanceWorldBounds, offset, frustum.plane5, reach)) {
         continue;
       }
       var outside = false;
       for (final plane in additionalPlanes) {
-        if (_outsidePlane(instanceWorldBounds, offset, plane)) {
+        if (_outsidePlane(instanceWorldBounds, offset, plane, reach)) {
           outside = true;
           break;
         }
@@ -653,12 +696,17 @@ class RenderItem {
     return nearest.isFinite ? nearest : null;
   }
 
-  static bool _outsidePlane(Float32List bounds, int offset, Plane plane) {
+  static bool _outsidePlane(
+    Float32List bounds,
+    int offset,
+    Plane plane, [
+    double reach = 0.0,
+  ]) {
     final normal = plane.normal;
     final x = bounds[offset + (normal.x < 0 ? 0 : 3)];
     final y = bounds[offset + (normal.y < 0 ? 1 : 4)];
     final z = bounds[offset + (normal.z < 0 ? 2 : 5)];
-    return normal.x * x + normal.y * y + normal.z * z + plane.constant < 0;
+    return normal.x * x + normal.y * y + normal.z * z + plane.constant < -reach;
   }
 
   static bool _insidePlane(Aabb3 bounds, Plane plane) {
@@ -702,6 +750,12 @@ class RenderItem {
   // allocates nothing.
   static final Aabb3 _worldBoundsScratch = Aabb3();
 
+  double _boundsReach = 0.0;
+
+  /// Whether the material's `surfaceReach` is another one than [worldBounds]
+  /// was made with.
+  bool get hasNewReach => material.surfaceReach != _boundsReach;
+
   /// Recomputes [worldBounds] from [cullBounds] and [worldTransform], and
   /// returns whether the value changed since the previous call.
   ///
@@ -717,6 +771,11 @@ class RenderItem {
     _worldBoundsScratch
       ..copyFrom(local)
       ..transform(worldTransform);
+    final reach = _boundsReach = material.surfaceReach;
+    if (reach > 0.0) {
+      _worldBoundsScratch.min.sub(Vector3.all(reach));
+      _worldBoundsScratch.max.add(Vector3.all(reach));
+    }
     final current = worldBounds;
     if (current == null) {
       worldBounds = Aabb3.copy(_worldBoundsScratch);

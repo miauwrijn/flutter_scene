@@ -10,6 +10,7 @@ import 'package:scene3d/src/material/unlit_material.dart';
 import 'package:scene3d/src/render/gi_bvh.dart';
 import 'package:scene3d/src/render/punctual_lights.dart';
 import 'package:scene3d/src/render/render_scene.dart';
+import 'package:scene3d/src/virtual_geometry/virtual_geometry.dart';
 import 'package:vector_math/vector_math.dart';
 
 /// Floats per instance record: the world-to-object rows, then the bottom
@@ -199,8 +200,11 @@ class GiScene {
   _BlasEntry? _entryFor(Geometry geometry) {
     final version = geometry.localBoundsVersion;
     var entry = _blases[geometry];
-    if (entry == null || entry.version != version) {
-      entry = _BlasEntry(version);
+    final error = geometry is VirtualGeometry ? geometry.tracedError : null;
+    if (entry == null ||
+        entry.version != version ||
+        entry.tracedError != error) {
+      entry = _BlasEntry(version, error);
       _blases[geometry] = entry;
       _build(geometry, entry);
     }
@@ -208,7 +212,9 @@ class GiScene {
   }
 
   void _build(Geometry geometry, _BlasEntry entry) {
-    final mesh = geometry.extractMeshData();
+    final mesh = geometry is VirtualGeometry
+        ? geometry.extractTracedMeshData()
+        : geometry.extractMeshData();
     final indices = mesh.indices;
     final input = GiBlasInput(
       positions: mesh.positions,
@@ -380,8 +386,9 @@ class GiSceneFrame {
 }
 
 class _BlasEntry {
-  _BlasEntry(this.version);
+  _BlasEntry(this.version, this.tracedError);
   final int version;
+  final double? tracedError;
   GiBlas? blas;
 }
 

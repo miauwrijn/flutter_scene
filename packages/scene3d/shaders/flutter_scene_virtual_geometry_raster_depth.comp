@@ -1,0 +1,135 @@
+// Draws the depth of the small triangles and the voxel bricks.
+//
+// Each workgroup takes a batch of clusters, leaves out the groups of 16
+// triangles that are occluded, and spreads the rest over its lanes. Groups held
+// back in the first pass are tested again in the second.
+#include <virtual_geometry_raster.glsl>
+#include <virtual_geometry_occlusion.glsl>
+
+#include <virtual_geometry_cluster_state.glsl>
+
+layout(binding = 6) readonly buffer ListCounts { uint n[]; } counts;
+
+uniform GeometryRasterRange {
+  // x 1 in the second pass, y the frame's stamp.
+  vec4 range;
+}
+raster_pass;
+
+int current_slot = 0;
+int current_item = 0;
+bool item_won = false;
+
+void DrawBigTriangle(int drawable, int triangle) {
+  uint slot = atomicAdd(counters.n[kCountBig], 1u);
+  if (int(slot) < kBigCapacity) {
+    int at = kFirstBig + 2 * int(slot);
+    counters.n[at] = uint(drawable);
+    counters.n[at + 1] = uint(triangle);
+  }
+}
+
+// A plain read may be stale, but the atomic in DrawPixel decides.
+bool MayDraw(int at, float nearest, float farthest) {
+  return floatBitsToUint(nearest) < screen.d[DepthWord(at)];
+}
+
+void DrawPixel(int at, float dist, uint id) {
+  uint bits = floatBitsToUint(dist);
+  int word = DepthWord(at);
+  if (bits >= screen.d[word] || bits >= atomicMin(screen.d[word], bits)) return;
+  if (item_won) return;
+  item_won = true;
+  state.n[current_slot] = uint(raster_pass.range.y + 0.5);
+  atomicOr(state.n[WonBitsWord(current_slot) + (current_item >> 5)],
+           1u << uint(current_item & 31));
+}
+
+const int kMostClusters = 64;
+const int kLeastClusters = 16;
+shared int batch_drawable[kMostClusters];
+shared int batch_first[kMostClusters];
+shared int batch_brick[kMostClusters];
+shared int batch_items[kMostClusters];
+shared uint batch_groups[kMostClusters];
+shared uint batch_held[kMostClusters];
+shared uint group_list[kMostClusters * kClusterGroups];
+shared uint group_count;
+
+bool GroupOccluded(int slot, int group) {
+  if (occlusion.info.x < 0.5) return false;
+  vec4 e = lists.t[slot];
+  int o = int(e.y + 0.5) * kClusterTexels;
+  float code = ClusterTexel(o + 5 + (group >> 2))[group & 3];
+  if (code < 0.0) return false;
+  int d = int(e.x + 0.5) * kDrawableTexels;
+  vec4 r0 = drawables.t[d], r1 = drawables.t[d + 1], r2 = drawables.t[d + 2];
+  vec4 bounds = SphereThrough(r0, r1, r2, ScaleOf(r0, r1, r2),
+                              GroupSphere(ClusterTexel(o), code));
+  return Occluded(Grown(bounds, drawables.t[d + 4].w));
+}
+
+void main() {
+  int lane = int(gl_LocalInvocationID.x);
+  int workgroups = int(gl_NumWorkGroups.x);
+  int count = min(int(counts.n[kCountSoftware]), int(view.counts.z));
+  bool second = raster_pass.range.x > 0.5;
+  int before = min(int(counts.n[kCountSoftwareFirst]), count);
+  // Smaller batches when there are too few clusters to fill the workgroups.
+  int batch = clamp((count + workgroups - 1) / workgroups, kLeastClusters,
+                    kMostClusters);
+  for (int base = int(gl_WorkGroupID.x) * batch; base < count;
+       base += workgroups * batch) {
+    int size = min(batch, count - base);
+    if (lane < size) {
+      int slot = base + lane;
+      uint groups = second && slot < before ? state.n[HeldWord(slot)] : 0xFFu;
+      batch_groups[lane] = groups;
+      batch_held[lane] = 0u;
+      if (groups != 0u) {
+        vec4 e = lists.t[slot];
+        int o = int(e.y + 0.5) * kClusterTexels;
+        vec4 info = ClusterTexel(o + 3);
+        vec4 b = ClusterTexel(o + 4);
+        bool bricks = b.w > kBrickMarker;
+        // The pieces of a displaced cluster are drawn elsewhere.
+        if (e.z > 0.5) batch_groups[lane] = 0u;
+        batch_drawable[lane] = int(e.x + 0.5);
+        batch_first[lane] = UnpackIndex(info.z);
+        batch_brick[lane] = bricks ? UnpackIndex(b.x) : -1;
+        batch_items[lane] = bricks ? int(b.y + 0.5) : int(info.w + 0.5);
+      }
+    }
+    if (lane == 0) group_count = 0u;
+    barrier();
+    for (int q = lane; q < size * kClusterGroups; q += 64) {
+      int j = q / kClusterGroups, group = q % kClusterGroups;
+      if ((batch_groups[j] & (1u << uint(group))) == 0u) continue;
+      if (group * kGroupTriangles >= batch_items[j]) continue;
+      if (GroupOccluded(base + j, group)) {
+        atomicOr(batch_held[j], 1u << uint(group));
+        continue;
+      }
+      group_list[atomicAdd(group_count, 1u)] = uint(q);
+    }
+    barrier();
+    if (!second && lane < size) state.n[HeldWord(base + lane)] = batch_held[lane];
+    int total = int(group_count) * kGroupTriangles;
+    for (int item = lane; item < total; item += 64) {
+      int q = int(group_list[item / kGroupTriangles]);
+      int j = q / kClusterGroups;
+      int i = (q % kClusterGroups) * kGroupTriangles + item % kGroupTriangles;
+      if (i >= batch_items[j]) continue;
+      current_slot = base + j;
+      current_item = i;
+      item_won = false;
+      if (batch_brick[j] >= 0) {
+        RasterBrick(batch_drawable[j], batch_brick[j] + kBrickTriangles * i,
+                    batch_first[j], 0u);
+      } else {
+        RasterTriangle(batch_drawable[j], batch_first[j] + i, 0u);
+      }
+    }
+    barrier();
+  }
+}

@@ -1,0 +1,96 @@
+// Draws the pieces of displaced triangles, a lane to each: their depth, and
+// once all depth is there the ids of their triangles.
+#define VIRTUAL_GEOMETRY_NO_COUNTERS
+#include <virtual_geometry_raster.glsl>
+#include <virtual_geometry_ids.glsl>
+#include <virtual_geometry_displacement.glsl>
+
+layout(binding = 6) readonly buffer ListCounts { uint n[]; } counts;
+layout(binding = 12) readonly buffer Pieces { uint n[]; } pieces;
+
+uniform GeometryPieces {
+  // x the pixels of a segment, y the room for pieces, z the mode.
+  vec4 info;
+}
+piece_pass;
+
+const int kModeDepth = 0;
+const int kModeSecondDepth = 1;
+const int kModeIds = 2;
+
+void DrawBigTriangle(int drawable, int triangle) {}
+
+bool MayDraw(int at, float nearest, float farthest) {
+  // Without a branch, which the WGSL translator cannot place.
+  uint drawn = screen.d[DepthWord(at)];
+  return piece_pass.info.z > 1.5
+      ? nearest <= uintBitsToFloat(drawn) * 1.00001
+      : floatBitsToUint(nearest) < drawn;
+}
+
+void DrawPixel(int at, float dist, uint id) {
+  if (piece_pass.info.z > 1.5) {
+    screen.d[IdWord(at)] = id;
+  } else {
+    atomicMin(screen.d[DepthWord(at)], floatBitsToUint(dist));
+  }
+}
+
+void DrawTriangle(int drawable, int triangle, vec3 a, vec3 b, vec3 c,
+                  vec2 uv_a, vec2 uv_b, vec2 uv_c, int mask, uint id) {
+  vec3 corners[3];
+  vec2 uvs[3];
+  corners[0] = a;
+  corners[1] = b;
+  corners[2] = c;
+  uvs[0] = uv_a;
+  uvs[1] = uv_b;
+  uvs[2] = uv_c;
+  RasterCorners(drawable, triangle, corners, uvs, mask, 1e30, id);
+}
+
+void DrawPiece(int drawable, int triangle, uint shape, uint id) {
+  int mask = TriangleMask(drawable, triangle);
+  int side = int((shape >> 8u) & 255u), segments = int(shape >> 16u);
+  ivec3 a, b, c;
+  PieceCorners(int(shape & 255u), side, a, b, c);
+  vec3 last[kPieceSegments + 1], now[kPieceSegments + 1];
+  vec2 last_uv[kPieceSegments + 1], now_uv[kPieceSegments + 1];
+  for (int row = 0; row <= segments; row++) {
+    for (int k = 0; k <= row; k++) {
+      now[k] = SplitPoint(a * (segments - row) + b * (row - k) + c * k,
+                          side * segments, now_uv[k]);
+    }
+    for (int k = 0; k < row; k++) {
+      DrawTriangle(drawable, triangle, last[k], now[k], now[k + 1],
+                   last_uv[k], now_uv[k], now_uv[k + 1], mask, id);
+      if (k + 1 < row) {
+        DrawTriangle(drawable, triangle, last[k], now[k + 1], last[k + 1],
+                     last_uv[k], now_uv[k + 1], last_uv[k + 1], mask, id);
+      }
+    }
+    for (int k = 0; k <= row; k++) {
+      last[k] = now[k];
+      last_uv[k] = now_uv[k];
+    }
+  }
+}
+
+void main() {
+  int mode = int(piece_pass.info.z + 0.5);
+  int count =
+      int(min(float(counts.n[kCountPieces]), piece_pass.info.y));
+  int from = mode == kModeSecondDepth ? int(counts.n[kCountPiecesFirst]) : 0;
+  int lanes = int(gl_NumWorkGroups.x) * 64;
+  for (int i = from + int(gl_GlobalInvocationID.x); i < count; i += lanes) {
+    uint id = pieces.n[i * 2];
+    vec4 entry = lists.t[int(id >> 7u)];
+    int drawable = int(entry.x + 0.5);
+    int triangle =
+        UnpackIndex(ClusterTexel(int(entry.y + 0.5) * kClusterTexels + 3).z) +
+        int(id & 127u);
+    int mesh = int(drawables.t[drawable * kDrawableTexels + 3].z + 0.5);
+    LoadSplit(drawable, triangle, mesh, HeightMapOf(mesh), piece_pass.info.x);
+    DrawPiece(drawable, triangle, pieces.n[i * 2 + 1], id);
+  }
+}

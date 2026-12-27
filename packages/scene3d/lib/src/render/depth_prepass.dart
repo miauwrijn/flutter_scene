@@ -228,7 +228,7 @@ class DepthPrepass extends RenderGraphPass {
         if (item.isMoving) mrtHasMoving = true;
       } else {
         regularItems.add(item);
-        if (_writeVelocity && item.isMoving) {
+        if (_writeVelocity && item.hasMotion) {
           fallbackMovingItems.add(item);
         }
       }
@@ -781,62 +781,6 @@ class TranslucentDepthPatchPass extends RenderGraphPass {
   }
 }
 
-/// Draws the pages of runtime virtual textures that the camera sees into
-/// [renderPass], hidden by whatever is in front of them. [feedback] is the
-/// `VirtualTextureFeedbackInfo` block of `virtual_texture.glsl`.
-///
-/// With [occlusion] off only the surfaces that read a virtual texture are
-/// drawn.
-void encodeVirtualTextureFeedback(
-  gpu.RenderPass renderPass, {
-  required TransientWriter transientsBuffer,
-  required RenderScene renderScene,
-  required Matrix4 cameraTransform,
-  required Frustum frustum,
-  required DepthRaster raster,
-  required Vector3 cameraPosition,
-  required Vector3 cameraForward,
-  required Float32List feedback,
-  int layerMask = kRenderLayerAll,
-  List<Plane> cullingPlanes = const [],
-  bool occlusion = true,
-  bool primaryView = false,
-}) {
-  final opaque = <RenderItem>[];
-  final translucent = <RenderItem>[];
-  renderScene.cull(frustum, (item) {
-    if (!item.drawsColor || (item.layers & layerMask) == 0) return;
-    final material = item.material;
-    final reads =
-        material.depthSurfaceShader(DepthSurfaceKind.virtualTexture) != null;
-    if (!reads && !(occlusion && material.depthPrepassParticipates)) return;
-    if (!item.cullVisibleInstances(frustum, cullingPlanes)) return;
-    (material.drawsOpaque ? opaque : translucent).add(item);
-  }, additionalPlanes: cullingPlanes);
-  final encoder = _DepthPrepassEncoder(
-    renderPass,
-    transientsBuffer,
-    cameraTransform,
-    frustum,
-    raster,
-    cameraPosition,
-    cameraForward,
-    layerMask,
-    cullingPlanes,
-    writeNormals: false,
-    cameraRight: Vector3.zero(),
-    cameraUp: Vector3.zero(),
-    primaryView: primaryView,
-    virtualTextureFeedback: feedback,
-  );
-  encoder.addPreculled(opaque);
-  encoder.flush();
-  if (translucent.isEmpty) return;
-  renderPass.setDepthWriteEnable(false);
-  encoder.addPreculled(translucent);
-  encoder.flush();
-}
-
 /// Collects the translucent surfaces in view that shadows fall on, which
 /// [DepthPrepass] leaves out.
 List<RenderItem> cullTranslucentReceivers({
@@ -893,6 +837,62 @@ void encodeLinearDepth(
     )
     ..addPreculled(items)
     ..flush();
+}
+
+/// Draws the pages of runtime virtual textures that the camera sees into
+/// [renderPass], hidden by whatever is in front of them. [feedback] is the
+/// `VirtualTextureFeedbackInfo` block of `virtual_texture.glsl`.
+///
+/// With [occlusion] off only the surfaces that read a virtual texture are
+/// drawn.
+void encodeVirtualTextureFeedback(
+  gpu.RenderPass renderPass, {
+  required TransientWriter transientsBuffer,
+  required RenderScene renderScene,
+  required Matrix4 cameraTransform,
+  required Frustum frustum,
+  required DepthRaster raster,
+  required Vector3 cameraPosition,
+  required Vector3 cameraForward,
+  required Float32List feedback,
+  int layerMask = kRenderLayerAll,
+  List<Plane> cullingPlanes = const [],
+  bool occlusion = true,
+  bool primaryView = false,
+}) {
+  final opaque = <RenderItem>[];
+  final translucent = <RenderItem>[];
+  renderScene.cull(frustum, (item) {
+    if (!item.drawsColor || (item.layers & layerMask) == 0) return;
+    final material = item.material;
+    final reads =
+        material.depthSurfaceShader(DepthSurfaceKind.virtualTexture) != null;
+    if (!reads && !(occlusion && material.depthPrepassParticipates)) return;
+    if (!item.cullVisibleInstances(frustum, cullingPlanes)) return;
+    (material.drawsOpaque ? opaque : translucent).add(item);
+  }, additionalPlanes: cullingPlanes);
+  final encoder = _DepthPrepassEncoder(
+    renderPass,
+    transientsBuffer,
+    cameraTransform,
+    frustum,
+    raster,
+    cameraPosition,
+    cameraForward,
+    layerMask,
+    cullingPlanes,
+    writeNormals: false,
+    cameraRight: Vector3.zero(),
+    cameraUp: Vector3.zero(),
+    primaryView: primaryView,
+    virtualTextureFeedback: feedback,
+  );
+  encoder.addPreculled(opaque);
+  encoder.flush();
+  if (translucent.isEmpty) return;
+  renderPass.setDepthWriteEnable(false);
+  encoder.addPreculled(translucent);
+  encoder.flush();
 }
 
 /// Records each opaque object's planar view-space depth into the prepass

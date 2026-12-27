@@ -72,6 +72,7 @@ import 'material/environment.dart';
 import 'material/material.dart';
 import 'material/fmat_material.dart'
     show fmatMaterialLoadsPending, fmatMaterialLoadsSettled;
+import 'material/surface_sway.dart';
 import 'material/physical_material_variant.dart'
     show
         initializePhysicalMaterialResources,
@@ -166,6 +167,10 @@ import 'render/taa_pass.dart';
 import 'render/irradiance_bake.dart';
 import 'package:scene3d/src/shader_variants/scene_entry_points.dart';
 import 'package:scene3d/src/shader_variants/exact_variants.dart';
+import 'virtual_geometry/cluster_geometry.dart';
+import 'virtual_geometry/virtual_geometry.dart';
+import 'virtual_geometry/virtual_geometry_renderer.dart';
+import 'virtual_geometry/virtual_geometry_settings.dart';
 import 'virtual_shadow/virtual_shadow_frame.dart';
 import 'virtual_shadow/virtual_shadow_local_lights.dart';
 import 'virtual_shadow/virtual_shadow_map.dart';
@@ -230,7 +235,8 @@ enum AntiAliasingMode {
   /// against a reprojected history, so edges, specular shimmer, and
   /// screen-space effect noise all resolve. Needs the depth prepass, and
   /// adds a velocity pass when the scene has moving geometry. Tuned by
-  /// [Scene.temporalAntiAliasing].
+  /// [Scene.temporalAntiAliasing]. Takes the place of [msaa] in views that
+  /// show [VirtualGeometry].
   taa,
 
   /// Selects [msaa] when the backend supports it and [fxaa] otherwise.
@@ -665,6 +671,7 @@ base class Scene implements SceneGraph {
   AntiAliasingMode _antiAliasingMode = AntiAliasingMode.auto;
   bool _warnedUnsupportedAntiAliasing = false;
   bool _warnedUnsupportedCaptureMsaa = false;
+  bool _warnedVirtualGeometryMsaa = false;
   bool _warnedMsaaLoadSceneDepth = false;
 
   // Whether a capture pass that asks for MSAA gets it. Falls back to a single
@@ -692,9 +699,11 @@ base class Scene implements SceneGraph {
   /// kept; when it isn't supported by the active Flutter GPU backend
   /// (currently only [AntiAliasingMode.msaa] can be unsupported),
   /// rendering uses [AntiAliasingMode.fxaa] instead and a warning is
-  /// printed once in debug mode. Read [effectiveAntiAliasingMode] for the
-  /// technique that actually runs, and check support up front with
-  /// [isAntiAliasingModeSupported].
+  /// printed once in debug mode. [VirtualGeometry] does not support
+  /// [AntiAliasingMode.msaa] either, and a view that shows it uses
+  /// [AntiAliasingMode.taa] instead, with a warning of its own. Read
+  /// [effectiveAntiAliasingMode] for the technique that actually runs, and
+  /// check support up front with [isAntiAliasingModeSupported].
   set antiAliasingMode(AntiAliasingMode value) {
     _antiAliasingMode = value;
     if (_resolveAntiAliasingMode(value) == AntiAliasingMode.smaa) {
@@ -724,11 +733,24 @@ base class Scene implements SceneGraph {
   /// [AntiAliasingMode.msaa] where offscreen MSAA is supported and
   /// [AntiAliasingMode.fxaa] otherwise, medium picks fxaa, low picks none),
   /// and an unsupported [AntiAliasingMode.msaa] request resolves to
-  /// [AntiAliasingMode.fxaa]. Never returns [AntiAliasingMode.auto].
-  AntiAliasingMode get effectiveAntiAliasingMode =>
-      _resolveAntiAliasingMode(_antiAliasingMode);
+  /// [AntiAliasingMode.fxaa]. While the scene shows [VirtualGeometry],
+  /// [AntiAliasingMode.taa] takes the place of [AntiAliasingMode.msaa]. Never
+  /// returns [AntiAliasingMode.auto].
+  AntiAliasingMode get effectiveAntiAliasingMode => _resolveAntiAliasingMode(
+    _antiAliasingMode,
+    showsVirtualGeometry: _virtualGeometryRenderer?.isReady ?? false,
+  );
 
-  AntiAliasingMode _resolveAntiAliasingMode(AntiAliasingMode requested) {
+  AntiAliasingMode _resolveAntiAliasingMode(
+    AntiAliasingMode requested, {
+    bool showsVirtualGeometry = false,
+  }) {
+    if (showsVirtualGeometry) {
+      final mode = _resolveAntiAliasingMode(requested);
+      final replaced =
+          mode == AntiAliasingMode.msaa || requested == AntiAliasingMode.msaa;
+      return replaced ? AntiAliasingMode.taa : mode;
+    }
     switch (requested) {
       case AntiAliasingMode.none:
         return AntiAliasingMode.none;
@@ -1237,6 +1259,7 @@ base class Scene implements SceneGraph {
     _disposeSvgfStates();
     _irradianceField.dispose();
     virtualTextureFeedback.dispose();
+    _virtualGeometryRenderer?.dispose();
     _punctualLightBuffer.releaseTextures();
     _autoExposureState = null;
     _directionalShadowCache?.dispose();
@@ -2662,6 +2685,29 @@ base class Scene implements SceneGraph {
   /// they were, but a page drawn later shows them where they are by then.
   VirtualShadowMap? virtualShadowMap;
 
+  /// How the scene draws its [VirtualGeometry]. On by default, and free while
+  /// the scene holds none.
+  final VirtualGeometrySettings virtualGeometry = VirtualGeometrySettings();
+  VirtualGeometryRenderer? _virtualGeometryRenderer;
+
+  void _beginVirtualGeometryFrame() {
+    SurfaceSway.sceneSeconds = _swaySeconds;
+    SurfaceSway.previousSceneSeconds = _drawnSwaySeconds;
+    _drawnSwaySeconds = _swaySeconds;
+    if (_virtualGeometryRenderer == null) {
+      if (!renderScene.items.any((item) => item.geometry is ClusterGeometry)) {
+        return;
+      }
+      _virtualGeometryRenderer = VirtualGeometryRenderer(
+        renderScene,
+        onNews: _repaintRequested.notify,
+      );
+    }
+    _virtualGeometryRenderer!.beginFrame(virtualGeometry);
+    _repaintWhenLoaded(EngineComputeShaders.virtualGeometry.pendingLoad);
+    _repaintWhenLoaded(physicalMaterialResourcesLoad);
+  }
+
   // The pages of each screen view by its index, of a view group by a
   // [_GroupPages] key, of a render texture by its target, and of environment
   // captures by [_captureShadowKey].
@@ -2895,6 +2941,8 @@ base class Scene implements SceneGraph {
   // when only [render] is called.
   int? _lastTickMillis;
   double _lastTickSeconds = 0.0;
+  double _swaySeconds = 0.0;
+  double _drawnSwaySeconds = 0.0;
 
   // Unconsumed wall-clock time carried between frames so the fixed-step
   // physics driver can take an integer number of steps per frame.
@@ -2916,6 +2964,7 @@ base class Scene implements SceneGraph {
   void _tick(double deltaSeconds) {
     _lastTickMillis = DateTime.now().millisecondsSinceEpoch;
     _lastTickSeconds = deltaSeconds;
+    _swaySeconds += deltaSeconds;
     _tickListeners.beforeTick(deltaSeconds);
     _stepPhysics(deltaSeconds);
     root.scenePrePass(deltaSeconds);
@@ -3490,6 +3539,7 @@ base class Scene implements SceneGraph {
 
     // Only for a frame that draws, since a held one waits for the GPU.
     virtualTextureFeedback.beginFrame();
+    _beginVirtualGeometryFrame();
 
     final lighting = _prepareFrameLighting(
       views,
@@ -4220,6 +4270,7 @@ base class Scene implements SceneGraph {
     final transientsBuffer = _beginFrameTransients();
     _tickFrame();
     virtualTextureFeedback.beginFrame();
+    _beginVirtualGeometryFrame();
     declaredSceneFeatureBits = features?.bits;
     _beginCanvasFrame();
 
@@ -5276,13 +5327,36 @@ base class Scene implements SceneGraph {
       view.camera.getViewTransform(viewportSize ?? pixelSize),
       viewportSize ?? pixelSize,
     );
+    final showsVirtualGeometry =
+        _virtualGeometryRenderer?.drawsIn(
+          viewIndex,
+          ProjectionParams.of(camera.projection, pixelSize),
+          view.layerMask,
+        ) ??
+        false;
     // A linear capture skips every resampling pass, but multisampling
     // resolves inside the scene pass, so a view that asks for it keeps it.
     final effectiveAa = captureLinearColor
         ? (view.antiAliasingMode == AntiAliasingMode.msaa
               ? _resolveAntiAliasingMode(AntiAliasingMode.msaa)
               : AntiAliasingMode.none)
-        : _resolveAntiAliasingMode(view.antiAliasingMode ?? _antiAliasingMode);
+        : _resolveAntiAliasingMode(
+            view.antiAliasingMode ?? _antiAliasingMode,
+            showsVirtualGeometry: showsVirtualGeometry,
+          );
+    if (showsVirtualGeometry &&
+        !captureLinearColor &&
+        !_warnedVirtualGeometryMsaa &&
+        (view.antiAliasingMode ?? _antiAliasingMode) == AntiAliasingMode.msaa) {
+      _warnedVirtualGeometryMsaa = true;
+      debugPrint(
+        'AntiAliasingMode.msaa is not supported together with VirtualGeometry; '
+        'rendering with AntiAliasingMode.taa instead. Set '
+        'Scene.antiAliasingMode to AntiAliasingMode.taa, or '
+        'Scene.virtualGeometry.enabled to false to draw simplified meshes '
+        'with MSAA.',
+      );
+    }
     // A surface debug view or overlay turns the frame into a measurement:
     // every post effect and every anti-aliasing pass that resamples the
     // image is skipped so the pixels are the values the materials wrote
@@ -6193,6 +6267,23 @@ base class Scene implements SceneGraph {
           camera.getViewTransform(pixelSize);
       svgfCurrentToPrev = prevVp * viewToWorld;
     }
+    final virtualGeometryPass = projectionValid && excludeNodes == null
+        ? _virtualGeometryRenderer?.beginPass(
+            viewIndex: viewIndex,
+            settings: virtualGeometry,
+            camera: camera,
+            projection: projection,
+            dimensions: pixelSize,
+            viewProjection:
+                currentJitteredViewProjection ?? camera.rasterViewTransform(),
+            layerMask: view.layerMask,
+            previousViewProjection: wantVelocity
+                ? taaState?.previousViewTransform ?? viewPreviousVp
+                : null,
+            isAveraged: enableTaa,
+          )
+        : null;
+    if (virtualGeometryPass != null) graph.addPass(virtualGeometryPass);
     IrradianceFieldBinding? irradianceBinding;
     if (projectionValid) {
       // The occlusion chain also carries the sun contact-shadow term, so it
@@ -6301,6 +6392,7 @@ base class Scene implements SceneGraph {
         graph.addPass(
           VelocityPass(
             camera: camera,
+            cameraForward: cameraForward,
             renderScene: renderScene,
             dimensions: pixelSize,
             currentViewProjection:
@@ -6318,6 +6410,9 @@ base class Scene implements SceneGraph {
             publishWhenStill: wantCustomVelocity,
           ),
         );
+        if (virtualGeometryPass != null) {
+          graph.addPass(_virtualGeometryRenderer!.motionPass(viewIndex));
+        }
       }
       if (wantAo) {
         Vector3? contactDirectionView;
@@ -6464,6 +6559,9 @@ base class Scene implements SceneGraph {
         holdShadowVariant: sunShadow == DirectionalShadowState.paused,
       ),
     );
+    if (virtualGeometryPass != null) {
+      graph.addPass(_virtualGeometryRenderer!.endPass());
+    }
     if (wantSceneColorHistory) {
       graph.addPass(
         SceneColorHistoryPass(
@@ -6693,7 +6791,6 @@ base class Scene implements SceneGraph {
           settings: temporalAntiAliasing,
           state: taaState,
           currentToPreviousViewProjection: currentToPrev,
-          cameraPosition: camera.position,
           projection: projection,
           currentJitterNdc: currentJitterNdc,
           previousJitterNdc: prevJitterNdc,

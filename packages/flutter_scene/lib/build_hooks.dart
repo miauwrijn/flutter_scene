@@ -6,9 +6,10 @@
 /// custom-material files into a Flutter GPU shader bundle plus a parameter
 /// sidecar, [buildTextures] cooks loose images into the engine's compressed
 /// `.fstex` container (or standard ETC1S `.ktx2`, see [TextureEncoding]),
-/// [buildVirtualTextures] cuts large ones into pages to stream, and
-/// [buildTargetShaderBundleJson] compiles raw shader
-/// manifests without unused platform backends. [buildEngineAssets] is
+/// [buildVirtualTextures] cuts large ones into pages to stream,
+/// [buildVirtualGeometry] does the same for large meshes, and
+/// [buildTargetShaderBundleJson] compiles raw shader manifests without unused
+/// platform backends. [buildEngineAssets] is
 /// optional, putting the shaders flutter_scene itself needs in this app's
 /// generated assets rather than in flutter_scene's own.
 ///

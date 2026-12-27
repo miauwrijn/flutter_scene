@@ -1,0 +1,63 @@
+// Culls the instances, a lane each. A mesh in view becomes a drawable. An
+// assembly in view becomes a drawable of its far mesh, and a job for its parts
+// unless the far mesh is detailed enough everywhere.
+layout(local_size_x = 64) in;
+#include <virtual_geometry_common.glsl>
+#include <virtual_geometry_tables.glsl>
+
+layout(binding = 10) readonly buffer Instances { vec4 t[]; } instances;
+layout(binding = 2) writeonly buffer Drawables { vec4 t[]; } drawables;
+layout(binding = 9) writeonly buffer AssemblyJobs { vec4 t[]; } jobs;
+layout(binding = 5) buffer Counters { uint n[]; } counters;
+
+
+void Place(int i) {
+  int o = i * kInstanceTexels;
+  vec4 r0 = instances.t[o], r1 = instances.t[o + 1], r2 = instances.t[o + 2];
+  vec4 info = instances.t[o + 3];
+  // A removed instance.
+  if (info.x < -0.5) return;
+  float farthest = instances.t[o + 4].w;
+  if (farthest > 0.0 &&
+      distance(view.eye.xyz, vec3(r0.w, r1.w, r2.w)) > farthest) {
+    return;
+  }
+  bool assembly = info.x > 0.5;
+  int id = int(info.y + 0.5);
+  int mesh =
+      assembly ? int(AssemblyTexel(id * kAssemblyTexels).y + 0.5) : id;
+  float scale = ScaleOf(r0, r1, r2);
+  vec4 s = Grown(
+      SphereThrough(r0, r1, r2, scale, MeshTexel(mesh * kMeshTexels + 2)),
+      info.z);
+  if (Outside(s)) {
+    atomicAdd(counters.n[kCountInstancesCulled], 1u);
+    return;
+  }
+  uint slot = atomicAdd(counters.n[kCountDrawables], 1u);
+  if (float(slot) < view.counts.y) {
+    int d = int(slot) * kDrawableTexels;
+    drawables.t[d] = r0;
+    drawables.t[d + 1] = r1;
+    drawables.t[d + 2] = r2;
+    drawables.t[d + 3] = vec4(float(i), -1.0 - info.w, float(mesh), 0.0);
+    drawables.t[d + 4] = vec4(r0.w, r1.w, r2.w, info.z);
+  } else {
+    atomicAdd(counters.n[kCountDrawablesDropped], 1u);
+  }
+  if (!assembly) return;
+  float finest = MeshTexel(mesh * kMeshTexels + 1).y;
+  if (Projected(finest * scale, s) <= view.rule.x) return;
+  uint job = atomicAdd(counters.n[kCountAssemblyJobs], 1u);
+  if (float(job) >= view.counts.y) {
+    atomicAdd(counters.n[kCountDrawablesDropped], 1u);
+    return;
+  }
+  jobs.t[int(job)] = vec4(float(i), float(id), 0.0, 0.0);
+}
+
+void main() {
+  int i = int(gl_GlobalInvocationID.x);
+  if (i >= int(view.counts.x)) return;
+  Place(i);
+}

@@ -534,6 +534,9 @@ String emitFragmentGlsl(
   if (material.writesDepthOverride) {
     sb.writeln('#define FLUTTER_SCENE_DEPTH_OVERRIDE');
   }
+  if (material.writableVaryings) {
+    sb.writeln('#define FLUTTER_SCENE_WRITABLE_VARYINGS');
+  }
   for (final define in defines) {
     sb.writeln('#define $define');
   }
@@ -1007,7 +1010,8 @@ void _writeDepthSurfaceMain(
       sb.writeln(
         '  float view_depth = -dot(v_viewvector, depth_info.camera_forward.xyz);',
       );
-      if (material.writesDepthOverride) {
+      // Writable varyings already carry the overridden surface's position.
+      if (material.writesDepthOverride && !material.writableVaryings) {
         sb.writeln('  if (material.depth_override != gl_FragCoord.z) {');
         sb.writeln('    if (pass_depth_info.depth_params.z > 0.5) {');
         sb.writeln(
@@ -1032,7 +1036,8 @@ void _writeDepthSurfaceMain(
       sb.writeln(
         '  float view_depth = -dot(v_viewvector, info.camera_forward.xyz);',
       );
-      if (material.writesDepthOverride) {
+      // Writable varyings already carry the overridden surface's position.
+      if (material.writesDepthOverride && !material.writableVaryings) {
         sb.writeln('  if (material.depth_override != gl_FragCoord.z) {');
         sb.writeln('    if (pass_depth_info.depth_params.z > 0.5) {');
         sb.writeln(
@@ -1961,6 +1966,7 @@ Map<String, Object?> buildSidecar(FmatDocument material) {
     if (material.alphaToCoverage) 'alpha_to_coverage': true,
     if (material.alphaHash) 'alpha_hash': true,
     if (material.writesDepthOverride) 'writes_depth_override': true,
+    if (material.writableVaryings) 'writable_varyings': true,
     if (material.text) 'text': textEntryName(material.name),
     'blending': material.blending.name,
     if (material.blendEquation != null)

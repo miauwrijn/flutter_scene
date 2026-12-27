@@ -17,6 +17,8 @@ const String physicalOpaqueSourcePath =
     'packages/scene3d/assets/materials/physical_opaque.fmat';
 const String physicalTransmissionSourcePath =
     'packages/scene3d/assets/materials/physical_transmission.fmat';
+const String physicalVirtualGeometrySourcePath =
+    'packages/scene3d/assets/materials/physical_virtual_geometry.fmat';
 
 /// The id of the material bundle the engine builds them into.
 const String physicalMaterialBundleId = 'physical';

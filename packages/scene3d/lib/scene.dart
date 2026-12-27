@@ -86,6 +86,7 @@ export 'src/material/material.dart' show Material;
 export 'src/material/material_group.dart' show MaterialGroup;
 export 'src/material/material_parameters.dart' show MaterialParameters;
 export 'src/material/parallax_silhouette.dart' show ParallaxSilhouette;
+export 'src/material/surface_sway.dart' show SurfaceSway;
 export 'src/material/physically_based_material.dart'
     show
         AlphaMode,
@@ -424,5 +425,19 @@ export 'src/skybox.dart'
 export 'src/sun_light.dart' show SunLight;
 export 'src/surface.dart' show Surface;
 export 'src/tone_mapping.dart' show ToneMappingMode;
+export 'src/virtual_geometry/foliage_options.dart' show FoliageOptions;
+export 'src/virtual_geometry/load_virtual_geometry.dart'
+    show loadVirtualGeometry;
+export 'src/virtual_geometry/skinned_virtual_geometry.dart'
+    show SkinnedVirtualGeometry;
+export 'src/virtual_geometry/surface_displacement.dart'
+    show SurfaceDisplacement;
+export 'src/virtual_geometry/virtual_geometry.dart'
+    show VirtualGeometry, VirtualGeometryMask;
+export 'src/virtual_geometry/virtual_geometry_settings.dart'
+    show
+        VirtualGeometryDebugView,
+        VirtualGeometrySettings,
+        VirtualGeometryStatistics;
 export 'src/virtual_shadow/virtual_shadow_map.dart'
     show VirtualShadowDebugView, VirtualShadowMap, VirtualShadowStatistics;

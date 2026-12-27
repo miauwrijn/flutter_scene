@@ -1,0 +1,26 @@
+// The vertex stage of a SurfaceSway. Only its vertex shaders are drawn with,
+// under the fragment shader of the material that sways.
+material {
+  name: "SurfaceSway",
+  shading_model: unlit,
+  parameters: [
+    { type: vec4, name: sway_shape, default: [0, 0, 1, 0] },
+    { type: vec4, name: sway_wind, default: [1, 0, 0, 0] },
+    { type: float, name: sway_time, default: 0 },
+  ],
+}
+
+vertex {
+  #include <surface_sway.glsl>
+
+  void Vertex(inout VertexInputs vertex) {
+    vertex.world_position += SurfaceSwayOffset(
+        vertex.world_position, vertex.model_transform[3].xyz,
+        material_params.sway_shape, material_params.sway_wind,
+        material_params.sway_time);
+  }
+}
+
+fragment {
+  void Surface(inout MaterialInputs material) { PrepareMaterial(material); }
+}

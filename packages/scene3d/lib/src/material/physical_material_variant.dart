@@ -259,6 +259,8 @@ class PhysicalMaterialVariant extends FmatMaterial {
     required this.lightmapped,
     required this.parallax,
     required String family,
+    this.virtualGeometry = false,
+    super.vertexShaders,
   }) : super.loaded() {
     fragmentVariantFamilyName = family;
   }
@@ -271,6 +273,9 @@ class PhysicalMaterialVariant extends FmatMaterial {
 
   /// Whether this variant marches parallax occlusion.
   final bool parallax;
+
+  /// Whether this variant shades the pixels of virtual geometry.
+  final bool virtualGeometry;
 
   @override
   bool get usesLightmapVariant => lightmapped;
@@ -363,6 +368,43 @@ class PhysicalMaterialVariant extends FmatMaterial {
     return material;
   }
 
+  /// Creates the variant that shades virtual geometry. It takes one of the
+  /// emissive and occlusion textures.
+  static PhysicalMaterialVariant forVirtualGeometry(
+    PhysicalMaterialDescriptor descriptor,
+  ) {
+    const entry = 'PhysicalVirtualGeometry';
+    final assets = requirePhysicalBundleAssets();
+    gpu.Shader require(String name) =>
+        assets.library[name] ??
+        (throw StateError('Physical shader entry "$name" is missing.'));
+    final metadata = (assets.metadata[entry] as Map).cast<String, Object?>();
+    final vertex = (metadata['vertex'] as Map).cast<String, Object?>();
+    return PhysicalMaterialVariant._(
+        fragmentShader: require(entry),
+        metadata: metadata,
+        transmissive: false,
+        lightmapped: false,
+        parallax: false,
+        family: entry,
+        virtualGeometry: true,
+        vertexShaders: {
+          for (final MapEntry(:key, :value) in vertex.entries)
+            key: require(value as String),
+        },
+      )
+      ..setShadowFragmentShader(require('${entry}Shadow'))
+      ..setRadianceCubeFragmentShaders(
+        require(radianceCubeEntryName(entry)),
+        shadow: require(radianceCubeEntryName('${entry}Shadow')),
+      )
+      ..setDepthSurfaceShadersFromMetadata(
+        metadata,
+        (name) => assets.library[name],
+      )
+      ..updateDescriptor(descriptor);
+  }
+
   /// Updates parameters without rebuilding the shader-backed material.
   void updateDescriptor(PhysicalMaterialDescriptor descriptor) {
     if ((descriptor.transmission > 0.0) != transmissive) {
@@ -382,7 +424,10 @@ class PhysicalMaterialVariant extends FmatMaterial {
     _reflectionBaseColor.setFrom(descriptor.baseColor.xyz);
     _reflectionBaseColorTexture = descriptor.baseColorTexture;
     final isHashed = descriptor.alphaMode == AlphaMode.hash;
-    final isCutout = descriptor.alphaMode == AlphaMode.mask || isHashed;
+    // The rasterizer has already cut virtual geometry out.
+    final isCutout =
+        !virtualGeometry &&
+        (descriptor.alphaMode == AlphaMode.mask || isHashed);
     _isOpaque =
         !transmissive &&
         descriptor.alphaMode != AlphaMode.blend &&
@@ -586,25 +631,27 @@ class PhysicalMaterialVariant extends FmatMaterial {
       (4, d.specularColorTexture),
       (3, d.specularTexture),
     ].where((entry) => entry.$2.source != null).toList();
-    if (features.length > 3) {
+    final slots = virtualGeometry ? 1 : 3;
+    if (features.length > slots) {
       debugPrint(
         'PhysicallyBasedMaterial "$name" has ${features.length} material texture '
-        'inputs; this shader permutation samples the first three. '
+        'inputs; this shader permutation samples the first $slots. '
         'TODO(material-permutations): cook a texture-mask-specific shader '
-        'per imported material to remove the three-input limit.',
+        'per imported material to remove the limit.',
       );
     }
     final first = features.isEmpty ? null : features[0];
     final second = features.length < 2 ? null : features[1];
     final third = features.length < 3 ? null : features[2];
+    parameters.setInt('feature_a', first?.$1 ?? 0);
+    _setTexture('feature_texture_a', first?.$2 ?? PhysicalTexture());
+    _setTransform('feature_a', first?.$2 ?? PhysicalTexture());
+    if (virtualGeometry) return;
     parameters
-      ..setInt('feature_a', first?.$1 ?? 0)
       ..setInt('feature_b', second?.$1 ?? 0)
       ..setInt('feature_c', third?.$1 ?? 0);
-    _setTexture('feature_texture_a', first?.$2 ?? PhysicalTexture());
     _setTexture('feature_texture_b', second?.$2 ?? PhysicalTexture());
     _setTexture('feature_texture_c', third?.$2 ?? PhysicalTexture());
-    _setTransform('feature_a', first?.$2 ?? PhysicalTexture());
     _setTransform('feature_b', second?.$2 ?? PhysicalTexture());
     _setTransform('feature_c', third?.$2 ?? PhysicalTexture());
   }
@@ -655,7 +702,7 @@ class PhysicalMaterialVariant extends FmatMaterial {
           transform.scale.y,
         ),
       )
-      ..setFloat('${name}_uv_rotation', transform.rotation)
-      ..setInt('${name}_uv_set', texture.texCoord.clamp(0, 1));
+      ..setFloat('${name}_uv_rotation', transform.rotation);
+    parameters.setInt('${name}_uv_set', texture.texCoord.clamp(0, 1));
   }
 }

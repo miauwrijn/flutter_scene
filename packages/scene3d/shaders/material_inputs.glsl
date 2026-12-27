@@ -119,6 +119,9 @@ struct MaterialInputs {
 // surface normal (NOT a constant), so a lit Surface() that never assigns
 // material.normal still shades with the geometry's curvature.
 MaterialInputs InitMaterialInputs() {
+#ifdef FLUTTER_SCENE_WRITABLE_VARYINGS
+  CopyWritableVaryings();
+#endif
   MaterialInputs material;
   material.base_color = vec4(1.0);
   material.normal = GetWorldNormal();

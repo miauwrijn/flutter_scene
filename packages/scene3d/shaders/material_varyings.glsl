@@ -11,6 +11,23 @@ in highp vec2 v_texture_coords_1;
 in vec4 v_color;
 in vec4 v_tangent;
 
+#ifdef FLUTTER_SCENE_WRITABLE_VARYINGS
+// A `writable_varyings` material assigns these three. The inputs keep their
+// names, since WebGL links stages by name, and every later use reads a global
+// that InitMaterialInputs() fills.
+highp vec3 writable_position;
+vec3 writable_normal;
+highp vec3 writable_viewvector;
+void CopyWritableVaryings() {
+  writable_position = v_position;
+  writable_normal = v_normal;
+  writable_viewvector = v_viewvector;
+}
+#define v_position writable_position
+#define v_normal writable_normal
+#define v_viewvector writable_viewvector
+#endif
+
 out vec4 frag_color;
 
 // A shader that takes only the varyings (the depth and mask passes) defines
@@ -39,8 +56,12 @@ highp vec3 GetWorldPosition() { return v_position; }
 // Normalized world-space geometric normal (before any normal-map perturbation).
 // Back-facing fragments use the reversed normal required by two-sided lighting.
 vec3 GetWorldNormal() {
+#ifdef FLUTTER_SCENE_WRITABLE_VARYINGS
+  return normalize(v_normal);
+#else
   float face_direction = gl_FrontFacing ? 1.0 : -1.0;
   return normalize(v_normal) * face_direction;
+#endif
 }
 
 #ifndef FLUTTER_SCENE_NO_VIEW_INFO

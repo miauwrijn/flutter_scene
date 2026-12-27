@@ -1,0 +1,23 @@
+// Writes single texels of a buffer, here the clusters whose pages came or went.
+// A frame then sees all of them change at once.
+layout(local_size_x = 64) in;
+layout(std430) buffer;
+
+// For each the texel to write, as five words: its index and its value.
+layout(binding = 0) readonly buffer Source { uint words[]; } source;
+layout(binding = 1) writeonly buffer Target { uvec4 texels[]; } target;
+
+uniform GeometryPatch {
+  // x how many.
+  uvec4 info;
+}
+patch_info;
+
+void main() {
+  int i = int(gl_GlobalInvocationID.x);
+  if (uint(i) >= patch_info.info.x) return;
+  int o = i * 5;
+  target.texels[int(source.words[o])] =
+      uvec4(source.words[o + 1], source.words[o + 2], source.words[o + 3],
+            source.words[o + 4]);
+}
