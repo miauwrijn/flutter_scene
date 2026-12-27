@@ -334,5 +334,21 @@
   "ShadowTransmissionFragment": {
     "type": "fragment",
     "file": "shaders/flutter_scene_shadow_transmission.frag"
+  },
+  "VirtualTextureBakeVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_virtual_texture_bake.vert"
+  },
+  "VirtualTextureDrawVertex": {
+    "type": "vertex",
+    "file": "shaders/flutter_scene_virtual_texture_draw.vert"
+  },
+  "VirtualTextureDrawFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_virtual_texture_draw.frag"
+  },
+  "VirtualTexturePagesFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_virtual_texture_pages.frag"
   }
 }

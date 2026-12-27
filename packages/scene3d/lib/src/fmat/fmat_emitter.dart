@@ -443,10 +443,34 @@ bool materialHasDepthSurface(FmatDocument material) =>
 /// surface materials that opt in via `depth_normal_surface: true` (with no
 /// engine scene inputs) emit `linearDepthNormal` so the depth+normal prepass
 /// carries their per-pixel bump normals, roughness, metallic, and base color
-/// for SSR and SSGI.
-List<DepthSurfaceKind> materialDepthSurfaceKinds(FmatDocument material) {
+/// for SSR and SSGI. A material that reads a runtime virtual texture adds the
+/// feedback fragment.
+List<DepthSurfaceKind> materialDepthSurfaceKinds(FmatDocument material) => [
+  ..._materialDepthPassKinds(material),
+  if (materialReadsVirtualTexture(material)) DepthSurfaceKind.virtualTexture,
+];
+
+/// Whether [material] gets the feedback fragment of runtime virtual textures:
+/// it includes `virtual_texture.glsl`, and its `Surface()` runs without the
+/// engine's scene inputs.
+bool materialReadsVirtualTexture(FmatDocument material) =>
+    material.domain == FmatDomain.surface &&
+    material.engineInputs.isEmpty &&
+    _virtualTextureIncludePattern.hasMatch(material.fragmentSource) &&
+    !_fragmentReadsEngineEnvironment(material.fragmentSource);
+
+final RegExp _virtualTextureIncludePattern = RegExp(
+  r'^\s*#include\s*[<"]virtual_texture\.glsl[>"]',
+  multiLine: true,
+);
+
+/// Compiles the page requests into `virtual_texture.glsl`.
+const String kVirtualTextureFeedbackDefine =
+    'FLUTTER_SCENE_VIRTUAL_TEXTURE_FEEDBACK';
+
+List<DepthSurfaceKind> _materialDepthPassKinds(FmatDocument material) {
   if (materialHasDepthSurface(material)) {
-    return DepthSurfaceKind.values;
+    return DepthSurfaceKind.depthPasses;
   }
   if (material.depthNormalSurface &&
       material.domain == FmatDomain.surface &&
@@ -512,6 +536,9 @@ String emitFragmentGlsl(
   }
   for (final define in defines) {
     sb.writeln('#define $define');
+  }
+  if (depthSurface == DepthSurfaceKind.virtualTexture) {
+    sb.writeln('#define $kVirtualTextureFeedbackDefine');
   }
   if (text) sb.writeln('#define $kTextDefine');
   if (material.shadingModel == FmatShadingModel.physical) {
@@ -948,6 +975,8 @@ void _writeDepthSurfaceMain(
       sb.writeln('  return high_m ? -payload : payload;');
       sb.writeln('}');
     case DepthSurfaceKind.shadow:
+    case DepthSurfaceKind.virtualTexture:
+      // virtual_texture.glsl declares the feedback block.
       break;
   }
   // The main shader declares the keep-alive block only when the material
@@ -1043,6 +1072,8 @@ void _writeDepthSurfaceMain(
       } else {
         sb.writeln('  frag_color = vec4(gl_FragCoord.z, 1.0, 1.0, 1.0);');
       }
+    case DepthSurfaceKind.virtualTexture:
+      sb.writeln('  frag_color = virtual_texture_request;');
   }
   // The engine blocks the pass binds (the camera ones Surface() may read)
   // are kept too, so binding them is always valid.

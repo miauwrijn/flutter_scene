@@ -174,6 +174,10 @@ const List<String> _sceneGenerator = [
   'package:scene/',
 ];
 const List<String> _textureGenerator = ['package:scene3d/src/texture/'];
+const List<String> _virtualTextureGenerator = [
+  ..._textureGenerator,
+  'package:scene3d/src/virtual_texture/',
+];
 const List<String> _materialCompiler = ['package:scene3d/src/fmat/'];
 
 /// Fingerprint of the code that writes `.fsceneb` scenes.
@@ -182,6 +186,10 @@ String sceneGeneratorFingerprint() => _generator(_sceneGenerator).fingerprint;
 /// Fingerprint of the code that writes `.fstex` textures.
 String textureGeneratorFingerprint() =>
     _generator(_textureGenerator).fingerprint;
+
+/// Fingerprint of the code that cuts streamed virtual textures into pages.
+String virtualTextureGeneratorFingerprint() =>
+    _generator(_virtualTextureGenerator).fingerprint;
 
 /// Fingerprint of the `.fmat` compiler.
 String materialCompilerFingerprint() =>

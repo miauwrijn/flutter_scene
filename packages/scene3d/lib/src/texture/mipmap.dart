@@ -67,6 +67,26 @@ List<MipLevel> generateMipChain(
   return levels;
 }
 
+/// [level] at half the size, an odd side rounded up, so a texel of the result
+/// covers exactly two of the source. The missing half of an odd side repeats
+/// its last texel.
+MipLevel halveRoundingUp(MipLevel level, TextureContent content) {
+  final width = (level.width + 1) >> 1;
+  final height = (level.height + 1) >> 1;
+  return MipLevel(
+    width,
+    height,
+    _downsample(
+      level.pixels,
+      level.width,
+      level.height,
+      width,
+      height,
+      content,
+    ),
+  );
+}
+
 /// The number of mip levels for a [width] x [height] texture.
 int mipLevelCountFor(int width, int height) =>
     (math.log(math.max(width, height)) / math.ln2).floor() + 1;

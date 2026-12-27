@@ -40,6 +40,7 @@ import 'package:scene3d/src/render/mip_sampling_probe.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:scene_core/src/gpu/raster_sync.dart';
 import 'package:scene_core/src/gpu/shared/live_objects.dart';
+import 'package:scene3d/src/virtual_texture/virtual_texture_feedback.dart';
 import 'package:vector_math/vector_math.dart'
     show Frustum, Matrix3, Matrix4, Plane, Ray, Vector2, Vector3, Vector4;
 
@@ -1219,6 +1220,7 @@ base class Scene implements SceneGraph {
     _disposeCustomHistoryStores();
     _disposeSvgfStates();
     _irradianceField.dispose();
+    virtualTextureFeedback.dispose();
     _punctualLightBuffer.releaseTextures();
     _autoExposureState = null;
     _directionalShadowCache?.dispose();
@@ -2377,6 +2379,11 @@ base class Scene implements SceneGraph {
   /// and orthographic cameras.
   final AmbientOcclusionSettings ambientOcclusion = AmbientOcclusionSettings();
 
+  /// How views tell runtime virtual textures which pages they need. Does
+  /// nothing until a material reads a [RuntimeVirtualTexture].
+  final VirtualTextureFeedback virtualTextureFeedback =
+      VirtualTextureFeedback();
+
   /// Screen-space reflection settings. Off by default; set
   /// [ScreenSpaceReflectionsSettings.enabled] to turn it on. Works with
   /// perspective and orthographic cameras.
@@ -3295,6 +3302,9 @@ base class Scene implements SceneGraph {
       return;
     }
 
+    // Only for a frame that draws, since a held one waits for the GPU.
+    virtualTextureFeedback.beginFrame();
+
     final lighting = _prepareFrameLighting(
       views,
       viewSizeOf: (view) => _viewDrawArea(drawArea, view.viewport).size,
@@ -3958,6 +3968,7 @@ base class Scene implements SceneGraph {
     final environmentMap = _resolveFrameEnvironment();
     final transientsBuffer = _beginFrameTransients();
     _tickFrame();
+    virtualTextureFeedback.beginFrame();
     declaredSceneFeatureBits = features?.bits;
     _beginCanvasFrame();
 
@@ -5812,6 +5823,17 @@ base class Scene implements SceneGraph {
                 (currentJitteredViewProjection ??
                     camera.getViewTransform(pixelSize)))
           : null;
+      final virtualTexturePass = virtualTextureFeedback.passFor(
+        viewIndex: viewIndex,
+        camera: camera,
+        renderScene: renderScene,
+        dimensions: pixelSize,
+        cameraForward: cameraForward,
+        layerMask: view.layerMask,
+        cullingPlanes: view.cullingPlanes,
+        cullingFrustum: cullingFrustum,
+      );
+      if (virtualTexturePass != null) graph.addPass(virtualTexturePass);
       if (wantDepthPrepass) {
         // Ambient occlusion evaluates its chain (depth prepass, occlusion,
         // blur) at one resolution so depth is sampled 1:1 (a half-resolution

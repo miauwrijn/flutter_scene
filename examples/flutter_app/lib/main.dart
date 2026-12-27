@@ -70,6 +70,7 @@ import 'example_raw_shader.dart';
 import 'example_toon.dart';
 import 'example_toon_fmat.dart';
 import 'example_vertex_curve.dart';
+import 'example_virtual_texture.dart';
 import 'example_xr.dart';
 
 void main() {
@@ -304,6 +305,7 @@ class _MyAppState extends State<MyApp> {
       'Navigation Route': (context) => const ExampleNavRoute(),
       'Toon': (context) => const ExampleToon(),
       'Raw shader': (context) => const ExampleRawShader(),
+      'Virtual Texture': (context) => const ExampleVirtualTexture(),
       'Debug views': (context) => const ExampleDebugViews(),
       'Toon (.fmat)': (context) => const ExampleToonFmat(),
       'Custom vertices (.fmat)': (context) => const ExampleVertexCurve(),

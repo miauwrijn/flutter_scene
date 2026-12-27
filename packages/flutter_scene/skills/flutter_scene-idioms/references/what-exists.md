@@ -327,6 +327,29 @@ at once and loads in the background: set parameters right away, read them only a
 `setVec2/3/4`, `setMat4`, `setColor(name, Color)`, `setTexture(name, gpu.Texture, {sampler})`,
 `operator []=`, `parameterNames`, `samplerNames`, `hasUniformBlock`.
 
+### Runtime virtual texture (large blended surfaces, baked decals)
+
+`RuntimeVirtualTexture({required gpu.Shader bakeShader, required VirtualTextureLayout layout, layers =
+const [VirtualTextureLayer(), VirtualTextureLayer()], Vector2? center, pageBudget = 32, requestLifetime
+= 12, lodBias = 0, maxAnisotropy = 4})` caches a surface's finished look in pages, baked as visible
+pixels ask for them. Any coordinates work: world position or mesh UVs. `bind(material.parameters, name:,
+samplers: {'ground_albedo': 0})` and the scene updates it. `setTexture`, `setUniformBlockFromFloats`,
+`invalidate()`, `invalidateRect(u0, v0, u1, v1)`, `requestRegion`, `dispose()`. Meshes and decals:
+`add(VirtualTextureDraw(...))`, `VirtualTextureDraw.decal(center:, size:, layerTextures:)`. Layout:
+`VirtualTextureLayout(extent:, finestTexelSize:, pageSize:, borderSize:, poolColumns:, poolRows:)`.
+Feedback settings: `scene.virtualTextureFeedback`. The bake shader includes
+`<virtual_texture_bake.glsl>`, the material `<virtual_texture.glsl>`; see `doc/materials.md`.
+
+### Streamed virtual texture (images too large for memory)
+
+`buildVirtualTextures(buildInput:, buildOutput:, textures: [VirtualTextureInput(name: 'wall', layers:
+{'images/wall.png': TextureContent.color}, repeat: false)])` in `hook/build.dart` cuts images into pages,
+and `await loadVirtualTexture('wall')` returns a `StreamedVirtualTexture` that loads the ones on screen.
+Same `bind`, feedback, and `<virtual_texture.glsl>` as the runtime kind (both extend `VirtualTexture`).
+From a server: `ChunkedVirtualTextureSource.open((name) => bytes)`, files from `encodeVirtualTexture`.
+Custom tiles: extend `VirtualTextureSource`. Settings: `poolColumns`, `poolRows`, `pageBudget`,
+`maxConcurrentLoads`, `retryDelay`, `onLoadError`; `imageExtent` scales UVs of an image that is not square.
+
 ### Textures
 
 `TextureSource` (interface): implementers are `Texture2D`, `RenderTexture`, `GpuTextureSource`. Every

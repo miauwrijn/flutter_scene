@@ -14,5 +14,13 @@
     "RippleFragment": {
         "type": "fragment",
         "file": "shaders/example_ripple.frag"
+    },
+    "GroundBakeFragment": {
+        "type": "fragment",
+        "file": "shaders/example_ground_bake.frag"
+    },
+    "RockBakeFragment": {
+        "type": "fragment",
+        "file": "shaders/example_rock_bake.frag"
     }
 }

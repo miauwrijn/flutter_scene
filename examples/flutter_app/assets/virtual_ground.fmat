@@ -1,0 +1,51 @@
+// Ground read from a RuntimeVirtualTexture baked by
+// shaders/example_ground_bake.frag. See lib/example_virtual_texture.dart.
+
+material {
+  name: "VirtualGround",
+  shading_model: lit,
+  parameters: [
+    { type: sampler2d, name: ground_albedo, hint: default_white },
+    { type: sampler2d, name: ground_normal, hint: default_white },
+    { type: sampler2d, name: ground_pages },
+    { type: vec4, name: ground_area },
+    { type: vec4, name: ground_pool },
+    { type: vec4, name: ground_sampling },
+    // 0 the ground, 1 the level each pixel reads, 2 what is still missing.
+    { type: float, name: view, default: 0.0 },
+  ],
+}
+
+fragment {
+#include <virtual_texture.glsl>
+
+  void Surface(inout MaterialInputs material) {
+    VirtualTexture ground = MakeVirtualTexture(
+        material_params.ground_area, material_params.ground_pool,
+        material_params.ground_sampling);
+    highp vec2 p = GetWorldPosition().xz;
+    VirtualTextureLookup at =
+        LookupVirtualTexture(ground, ground_pages, p, dFdx(p), dFdy(p));
+    vec3 albedo = SampleVirtualTexture(ground_albedo, at).rgb;
+    vec3 packed_normal = SampleVirtualTexture(ground_normal, at).rgb;
+
+    material.metallic = 0.0;
+    if (VirtualTextureReady(ground)) {
+      vec2 slope = packed_normal.xy * 2.0 - 1.0;
+      material.normal = normalize(vec3(
+          slope.x, sqrt(max(1.0 - dot(slope, slope), 0.0)), slope.y));
+      material.base_color = vec4(albedo * albedo, 1.0);
+      material.roughness = packed_normal.z;
+      if (material_params.view > 1.5) {
+        material.base_color.rgb = VirtualTextureResidencyColor(at);
+      } else if (material_params.view > 0.5) {
+        material.base_color.rgb *= 0.4;
+        material.base_color.rgb += 0.4 * VirtualTextureLevelColor(at);
+      }
+    } else {
+      material.base_color = vec4(0.15, 0.17, 0.08, 1.0);
+      material.roughness = 1.0;
+    }
+    PrepareMaterial(material);
+  }
+}

@@ -1,0 +1,44 @@
+// A curved surface read from a RuntimeVirtualTexture by its own texture
+// coordinates, baked by shaders/example_rock_bake.frag. See
+// lib/example_virtual_texture.dart.
+
+material {
+  name: "VirtualRock",
+  shading_model: lit,
+  parameters: [
+    { type: sampler2d, name: rock_albedo, hint: default_white },
+    { type: sampler2d, name: rock_pages },
+    { type: vec4, name: rock_area },
+    { type: vec4, name: rock_pool },
+    { type: vec4, name: rock_sampling },
+    // The same views as virtual_ground.fmat.
+    { type: float, name: view, default: 0.0 },
+  ],
+}
+
+fragment {
+#include <virtual_texture.glsl>
+
+  void Surface(inout MaterialInputs material) {
+    VirtualTexture rock = MakeVirtualTexture(
+        material_params.rock_area, material_params.rock_pool,
+        material_params.rock_sampling);
+    highp vec2 uv = GetUV0();
+    VirtualTextureLookup at =
+        LookupVirtualTexture(rock, rock_pages, uv, dFdx(uv), dFdy(uv));
+    vec4 baked = SampleVirtualTexture(rock_albedo, at);
+
+    material.metallic = 0.0;
+    material.roughness = 0.9;
+    material.base_color = VirtualTextureReady(rock)
+        ? vec4(baked.rgb * baked.rgb, 1.0)
+        : vec4(0.2, 0.2, 0.2, 1.0);
+    if (material_params.view > 1.5) {
+      material.base_color.rgb = VirtualTextureResidencyColor(at);
+    } else if (material_params.view > 0.5) {
+      material.base_color.rgb *= 0.4;
+      material.base_color.rgb += 0.4 * VirtualTextureLevelColor(at);
+    }
+    PrepareMaterial(material);
+  }
+}

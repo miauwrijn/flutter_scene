@@ -40,7 +40,7 @@ void main() {
       'linear_depth_normal': 'FinDepthNormalSurface',
       'shadow': 'FinShadowSurface',
     });
-    for (final kind in DepthSurfaceKind.values) {
+    for (final kind in DepthSurfaceKind.depthPasses) {
       final source = emitFragmentGlsl(compiled.material, depthSurface: kind);
       expect(source, contains('if (material.base_color.a < 0.5)'));
     }
@@ -61,7 +61,7 @@ void main() {
     final temp = Directory.systemTemp.createTempSync('effects_depth');
     try {
       final compiled = compileFmat(_fin, fileName: 'fin.fmat');
-      for (final kind in DepthSurfaceKind.values) {
+      for (final kind in DepthSurfaceKind.depthPasses) {
         final input = File.fromUri(temp.uri.resolve('${kind.name}.frag'))
           ..writeAsStringSync(
             emitFragmentGlsl(compiled.material, depthSurface: kind),
