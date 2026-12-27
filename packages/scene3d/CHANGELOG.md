@@ -21,6 +21,10 @@
 * `RenderView.reversedDepth` and `RenderView.fitNearPlane` override the scene depth settings for one view, so a custom offscreen view can use the standard depth range and its camera's own near plane while the main view stays fitted and reversed.
 * Traced global illumination reads metalness textures, so a model that leaves its metallic factor at 1, as most glTF models do, reflects diffuse light.
 * `GlobalIlluminationSettings.technique` can be `GlobalIlluminationTechnique.surfaceCache`, which keeps indirect light in small patches on the surfaces, lit by tracing rays on devices with compute. `SurfaceCacheSettings` tunes it. The irradiance field stays the default.
+* `Material.globalIlluminationColor` and `globalIlluminationTexture` give traced global illumination the color of a material whose shader decides it.
+* With `GlobalIlluminationTechnique.surfaceCache`, the environment's reflection fades where little of the environment's light arrives, so closed rooms no longer reflect the sky.
+* `Node.contributesToGlobalIllumination` set false keeps a node's meshes out of traced global illumination, for fine detail such as grass.
+* `.fmat` materials with `writes_depth_override: true` can set `material.flat_normal`, the surface normal without relief, which `GlobalIlluminationTechnique.surfaceCache` uses to place its light.
 
 ## 0.25.0
 

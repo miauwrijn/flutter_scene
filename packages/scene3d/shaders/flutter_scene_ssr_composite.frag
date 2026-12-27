@@ -9,6 +9,7 @@
 // environment and area-light specular across the hit coverage before adding the
 // screen-space hit so dark reflectors are not washed out by unoccluded glare.
 
+#include <diffuse_sh.glsl>
 #include <texture.glsl>
 #include <view_projection.glsl>
 
@@ -16,6 +17,7 @@ uniform sampler2D input_color;
 uniform sampler2D ssr_reflection;
 uniform sampler2D linear_depth;
 uniform sampler2D brdf_lut;
+uniform highp sampler2D irradiance_field;
 uniform RadianceSampler prefiltered_radiance;
 
 #define MAX_SSR_AREA_LIGHTS 4
@@ -41,6 +43,9 @@ uniform CompositeInfo {
   // x = 1 enables reduced-res 2x2 bilateral upsample, y = 1 marks exact 2x
   // (2*tx, 2*ty) grid alignment, z is max roughness cutoff, w is unused.
   vec4 upsample;
+  // The surface cache: xy is its reduced resolution, z its intensity, and w is
+  // 1 when it lights the scene.
+  vec4 surface_cache;
   // Up to MAX_SSR_AREA_LIGHTS area lights, 4 vec4s each.
   // [0] world position xyz and type (1 = rect, 2 = sphere)
   // [1] radiance rgb and inverse range
@@ -52,6 +57,9 @@ composite;
 
 in vec2 v_uv;
 out vec4 frag_color;
+
+#define SURFACE_CACHE_NO_FRAG_INFO
+#include <surface_cache_receiver.glsl>
 
 const float kPi = 3.14159265359;
 
@@ -268,6 +276,32 @@ vec4 SampleBilateralReflection(vec2 uv, out vec4 center_depth_sample,
   return result;
 }
 
+// The share of the environment's reflection the lit pass kept.
+vec3 EnvironmentReflectionScale(float depth, highp vec2 depth_slope,
+                                vec3 normal) {
+  vec3 scale = vec3(1.0);
+  if (composite.surface_cache.w > 0.5) {
+    SurfaceCacheLight light = SampleSurfaceCacheAt(
+        1.0 / vec2(textureSize(input_color, 0)),
+        ivec2(composite.surface_cache.xy), composite.proj_offset.z > 0.5,
+        composite.surface_cache.z, depth, depth_slope);
+    if (light.coverage > 0.0) {
+      vec3 world_normal = composite.cam_right.xyz * normal.x +
+                          composite.cam_up.xyz * normal.y +
+                          composite.cam_forward.xyz * normal.z;
+      vec3 env_normal = composite.env_right.xyz * normal.x +
+                        composite.env_up.xyz * normal.y +
+                        composite.env_forward.xyz * normal.z;
+      highp vec3 sky =
+          max(EvaluateDiffuseSH(irradiance_field, env_normal, 0), vec3(0.0)) *
+          composite.params.z;
+      scale = SurfaceCacheReflectionScale(
+          EvaluateSurfaceCache(light, world_normal), sky);
+    }
+  }
+  return scale;
+}
+
 void main() {
   int debug_view = int(composite.params.x + 0.5);
   if (debug_view != 0) {
@@ -279,6 +313,8 @@ void main() {
     vec4 refl = SampleBilateralReflection(v_uv, center_depth_sample,
                                           has_center_depth);
     vec4 base = texture(input_color, v_uv);
+    highp float slope_depth = textureLod(linear_depth, v_uv, 0.0).r;
+    highp vec2 depth_slope = vec2(dFdx(slope_depth), dFdy(slope_depth));
     float weight = clamp(refl.a, 0.0, 1.0);
     if (composite.params.y > 0.5) {
       if (weight > 1e-4) {
@@ -310,7 +346,9 @@ void main() {
             vec3 env_rad =
                 SampleRadianceEnv(prefiltered_radiance, r_env, roughness) *
                 composite.params.z;
-            occluded_spec += env_rad * fss_ess;
+            occluded_spec +=
+                env_rad * fss_ess *
+                EnvironmentReflectionScale(depth_sample.r, depth_slope, normal);
           }
 
           int area_count = int(composite.params.w + 0.5);

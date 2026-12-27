@@ -376,7 +376,11 @@ Lights (all in `light.dart`, all fields mutable):
 `Node.shadowCastingMode` (`ShadowCastingMode` = `on` (default) | `off` | `doubleSided` |
 `shadowsOnly`) selects how a node's meshes cast; `Node.castsShadows` is a deprecated two-state
 view of it. `Node.receivesShadows` (true, not inherited) set false skips all shadow sampling on
-the node's meshes (sun cascades and contact shadow, spot, point) while they still cast. Every light also has `shadowCasterChannelMask` (8-bit), tested against
+the node's meshes (sun cascades and contact shadow, spot, point) while they still cast.
+`Material.globalIlluminationColor` and `globalIlluminationTexture` give traced light the color of a
+material whose shader decides it (otherwise mid gray).
+`Node.contributesToGlobalIllumination` (true, not inherited) set false keeps the node's meshes out of
+traced global illumination, for fine detail such as grass. Every light also has `shadowCasterChannelMask` (8-bit), tested against
 `Node.lightChannelMask`, to drop casters from one light's map.
 
 `ShadowCasterFaces` = `front` | `back` | `both`. `DirectionalShadowFilter` = `rotatedPoisson` |

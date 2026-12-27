@@ -954,8 +954,8 @@ void _writeDepthSurfaceMain(
     sb.writeln('$kFragmentKeepAliveInstance;');
   }
   sb.writeln();
-  // A surface that writes its own depth is not where its triangles are, so it
-  // has no normal but the one Surface() gives.
+  // A surface that writes its own depth is not where its triangles are, so
+  // Surface() gives both normals.
   final flatNormal =
       kind == DepthSurfaceKind.linearDepthNormal &&
       !material.writesDepthOverride;
@@ -1030,7 +1030,9 @@ void _writeDepthSurfaceMain(
       }
       sb.writeln('  vec3 n = normalize(material.normal);');
       sb.writeln('  highp vec2 oct = PackDepthNormals(');
-      sb.writeln('      n, ${flatNormal ? 'flat_normal' : 'vec3(0.0)'},');
+      sb.writeln(
+        '      n, ${flatNormal ? 'flat_normal' : 'material.flat_normal'},',
+      );
       sb.writeln('      info.camera_right.xyz, info.camera_up.xyz,');
       sb.writeln('      info.camera_forward.xyz);');
       sb.writeln('  bool skip_ssr = info.camera_forward.w > 1.5;');

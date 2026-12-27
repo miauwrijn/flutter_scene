@@ -88,6 +88,7 @@ class GiScene {
       final geometry = item.geometry;
       if (!item.visible ||
           !item.primitiveVisible ||
+          !item.contributesToGlobalIllumination ||
           !geometry.isReadable ||
           geometry.primitiveType != gpu.PrimitiveType.triangle ||
           item.material.drawsNothing) {
@@ -111,11 +112,12 @@ class GiScene {
     _place(statics, skinned);
 
     final materials = _GiMaterialTable(atlas, emissiveBoost);
-    final groups = [
-      for (final (item, entry) in statics)
-        if (item.instanceTransforms?.isNotEmpty ?? true)
-          _groupFor(item, entry, materials.indexOf(item.material)),
-    ];
+    final groups = <_InstanceGroup>[];
+    for (final (item, entry) in statics) {
+      if (item.instanceTransforms?.isEmpty ?? false) continue;
+      final material = materials.indexOf(item.material);
+      groups.add(_groupFor(item, entry, material, groups.length));
+    }
     _dropUnusedGroups(statics);
     final bounded = _joinGroups(groups);
 
@@ -201,9 +203,19 @@ class GiScene {
     );
   }
 
-  // The item's instances, kept from the last frame while they stand still.
-  _InstanceGroup _groupFor(RenderItem item, _BlasEntry entry, int material) {
-    var group = _groups[item];
+  // The item's instances, kept from the last frame while they stand still. They
+  // are mostly still at [index].
+  _InstanceGroup _groupFor(
+    RenderItem item,
+    _BlasEntry entry,
+    int material,
+    int index,
+  ) {
+    final last = _joined?.groups;
+    var group =
+        last != null && index < last.length && identical(last[index].item, item)
+        ? last[index]
+        : _groups[item];
     if (group == null || !group.holds(item, entry)) {
       group = _groups[item] = _InstanceGroup(item, entry);
     }
@@ -492,6 +504,7 @@ class _InstanceGroup {
       );
     }
     return _InstanceGroup._(
+      item,
       entry,
       item.worldTransform.clone(),
       transforms,
@@ -502,6 +515,7 @@ class _InstanceGroup {
   }
 
   _InstanceGroup._(
+    this.item,
     this.entry,
     this._world,
     this._transforms,
@@ -510,6 +524,7 @@ class _InstanceGroup {
     this.instances,
   );
 
+  final RenderItem item;
   final _BlasEntry entry;
   final Matrix4 _world;
   final List<Matrix4>? _transforms;
@@ -619,6 +634,20 @@ class _GiMaterialTable {
       : Float32List.fromList(_data);
 
   List<double> _entry(Material material) {
+    final entry = _ownEntry(material);
+    final color = material.globalIlluminationColor;
+    if (color != null) {
+      final (x, y) = atlas.tileFor(
+        material.globalIlluminationTexture?.sampledTexture,
+      );
+      entry
+        ..setRange(0, 3, [color.x, color.y, color.z])
+        ..setRange(8, 10, [x, y]);
+    }
+    return entry;
+  }
+
+  List<double> _ownEntry(Material material) {
     final sides = material.doubleSided ? 1.0 : 0.0;
     switch (material) {
       case PhysicallyBasedMaterial m:
@@ -657,8 +686,6 @@ class _GiMaterialTable {
           -1, -1, ex, ey,
         ];
       default:
-        // TODO(gi-trace-albedo): read other material kinds instead of a
-        // gray default.
         return [0.5, 0.5, 0.5, sides, 0, 0, 0, 0, -1, -1, -1, -1];
     }
   }

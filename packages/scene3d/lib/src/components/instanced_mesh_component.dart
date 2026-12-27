@@ -83,6 +83,8 @@ class InstancedMeshComponent extends Component {
         item.shadowStatic == node.shadowStatic &&
         item.shadowCastingMode == node.shadowCastingMode &&
         item.receivesShadows == node.receivesShadows &&
+        item.contributesToGlobalIllumination ==
+            node.contributesToGlobalIllumination &&
         item.lightChannelMask == lightChannelMask) {
       return;
     }
@@ -115,6 +117,7 @@ class InstancedMeshComponent extends Component {
     item.shadowStatic = node.shadowStatic;
     item.shadowCastingMode = node.shadowCastingMode;
     item.receivesShadows = node.receivesShadows;
+    item.contributesToGlobalIllumination = node.contributesToGlobalIllumination;
     item.lightChannelMask = lightChannelMask;
     item.instanceTransforms = instancedMesh.instances;
     item.instanceRevision = instanceRevision;

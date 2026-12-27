@@ -161,6 +161,10 @@ class RenderItem {
   /// encoder hands it to the material before picking its shader.
   bool receivesShadows = true;
 
+  /// Mirrors the owning node's `contributesToGlobalIllumination`, refreshed
+  /// each frame.
+  bool contributesToGlobalIllumination = true;
+
   /// Mirrors the owning `MeshPrimitive.castsShadow`, refreshed each frame.
   /// Kept apart from [shadowCastingMode] rather than folded into it: a
   /// primitive opting out must stop the casting without also pulling a

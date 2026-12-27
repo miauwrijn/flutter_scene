@@ -13,7 +13,8 @@ import 'dart:ui' as ui;
 
 import 'package:flutter_scene/scene.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:scene3d/src/render/gi_scene.dart' show giBuildOnIsolate;
+import 'package:scene3d/src/render/gi_scene.dart'
+    show GiScene, giBuildOnIsolate;
 import 'package:scene3d/src/render/range_buffer.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:vector_math/vector_math.dart' as vm;
@@ -21,6 +22,11 @@ import 'package:vector_math/vector_math.dart' as vm;
 import 'support/gpu_available.dart';
 
 const _size = 256;
+
+final _coated = FmatMaterial.define(
+  PhysicallyBasedMaterial.source,
+  features: const {PhysicallyBasedFeature.clearcoat},
+);
 
 PhysicallyBasedMaterial _matte(
   double r,
@@ -184,6 +190,53 @@ void main() {
     }
   });
 
+  test('keeps the reflection of the sky out of a closed room', () async {
+    final glossy = PhysicallyBasedMaterial(definition: _coated)
+      ..baseColorFactor = vm.Vector4(0.5, 0.5, 0.5, 1)
+      ..metallicFactor = 0
+      ..roughnessFactor = 0.3
+      ..clearcoat = 1
+      ..clearcoatRoughness = 0.1;
+    _addRoom(scene, glossy, glossy, glossy);
+    for (final screenSpace in const [false, true]) {
+      scene.screenSpaceReflections
+        ..enabled = screenSpace
+        ..replaceEnvironmentSpecular = true;
+      final light = mean(await drawFrames(120), 0.1, 0.1, 0.9, 0.9);
+      printOnFailure('$light');
+      expect(light.length, lessThan(0.003));
+    }
+  });
+
+  test('lights every compartment of a bookcase', () async {
+    // Boards closer together than a patch is wide, in the room where the light
+    // is 0.4 on every surface.
+    final glow = _matte(0.5, 0.5, 0.5, glow: 0.2);
+    _addRoom(scene, glow, glow, glow);
+    for (var i = 0; i < 10; i++) {
+      scene.add(
+        Node(
+          mesh: Mesh(CuboidGeometry(vm.Vector3(2, 0.02, 0.3)), glow),
+          localTransform: vm.Matrix4.translation(
+            vm.Vector3(0, 0.9 + 0.13 * i, -3.85),
+          ),
+        ),
+      );
+    }
+    camera = PerspectiveCamera(
+      position: vm.Vector3(0.3, 1.6, -1.8),
+      target: vm.Vector3(0, 1.5, -4),
+    );
+    scene.globalIllumination.surfaceCache.debugView =
+        SurfaceCacheDebugView.irradiance;
+    final pixels = await drawFrames(120, 'bookcase');
+    var off = 0;
+    for (var i = 1; i < pixels.length; i += 4) {
+      if ((linear(pixels[i]) - 0.4).abs() > 0.06) off++;
+    }
+    expect(off / (_size * _size), lessThan(0.01));
+  });
+
   test('reads the metalness of a surface from its texture', () async {
     // The same room, white, with the half of it that is not metal coming from
     // the texture. The factor stays at 1, as glTF leaves it.
@@ -204,6 +257,19 @@ void main() {
     final light = mean(pixels, 0.4, 0.4, 0.5, 0.5);
     printOnFailure('$light');
     expect(light.g, closeTo(0.4, 0.02));
+  });
+
+  test('takes the color a material gives for traced light', () async {
+    // Drawn half gray, but traced as one that reflects nothing, so a wall only
+    // gets the 0.2 that the others glow with.
+    final glow = _matte(0.5, 0.5, 0.5, glow: 0.2)
+      ..globalIlluminationColor = vm.Vector3.zero();
+    _addRoom(scene, glow, glow, glow);
+    scene.globalIllumination.surfaceCache.debugView =
+        SurfaceCacheDebugView.irradiance;
+    final light = mean(await drawFrames(120), 0.4, 0.4, 0.5, 0.5);
+    printOnFailure('$light');
+    expect(light.g, closeTo(0.2, 0.01));
   });
 
   test('carries the colors of the walls through a lamp-lit room', () async {
@@ -256,6 +322,37 @@ void main() {
     expect(buffer.add(block(100)), second);
     expect(buffer.uploadedBytes - before, 100 * 16);
     expect(first, 0);
+  });
+
+  test('a node can stay out of the traced scene', () async {
+    final glow = _matte(0.5, 0.5, 0.5, glow: 0.2);
+    _addRoom(scene, glow, glow, glow);
+    final cube = CuboidGeometry(vm.Vector3.all(0.2));
+    final single = Node(mesh: Mesh(cube, glow));
+    final many = Node()
+      ..addComponent(
+        InstancedMeshComponent(
+          InstancedMesh(geometry: cube, material: glow)
+            ..addInstance(vm.Matrix4.translation(vm.Vector3(1, 1, 0)))
+            ..addInstance(vm.Matrix4.translation(vm.Vector3(-1, 1, 0))),
+        ),
+      );
+    // Static nodes skip their refresh while nothing changes.
+    for (final node in [single, many]) {
+      scene.add(node..shadowStatic = true);
+    }
+    Future<int> traced() async {
+      await drawFrames(3);
+      return GiScene.debugLastFrame!.bounded;
+    }
+
+    expect(await traced(), 9);
+    single.contributesToGlobalIllumination = false;
+    expect(await traced(), 8);
+    many.contributesToGlobalIllumination = false;
+    expect(await traced(), 6);
+    many.contributesToGlobalIllumination = true;
+    expect(await traced(), 8);
   });
 
   test('keeps its light when the ray budget changes', () async {

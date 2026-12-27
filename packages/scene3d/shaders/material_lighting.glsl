@@ -1479,6 +1479,7 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
 #endif
   prefiltered_color *= frag_info.environment_intensity;
 
+  highp vec3 environment_reflection_scale = vec3(1.0);
 #ifndef FLUTTER_SCENE_LIGHTMAP
   // The world-space irradiance field replaces the environment's diffuse term
   // inside its volume, so bounce light persists for surfaces off screen and
@@ -1507,6 +1508,11 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
 #endif
     if (gi_from_cache) {
       gi = EvaluateSurfaceCache(cache_light, normal);
+      // The screen-space reflection composite takes away the same amount.
+      environment_reflection_scale =
+          mix(vec3(1.0), SurfaceCacheReflectionScale(gi, irradiance),
+              gi_coverage);
+      prefiltered_color *= environment_reflection_scale;
 #ifdef FLUTTER_SCENE_PHYSICAL_DIFFUSE_TRANSMISSION
       gi_back = EvaluateSurfaceCache(cache_light, -normal);
 #endif
@@ -1682,7 +1688,7 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
         DfgLutUv(vec2(coat_n_dot_v, min(coat_roughness, 0.99)))).rg;
     coat_ibl = coat_prefiltered *
                (vec3(0.04) * coat_ab.x + coat_ab.y) *
-               frag_info.environment_intensity;
+               frag_info.environment_intensity * environment_reflection_scale;
   }
 #endif
 

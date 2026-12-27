@@ -1,9 +1,9 @@
 // The lit shader's read of the surface cache, which the engine resolves for
 // each view at reduced resolution (flutter_scene_surface_cache_resolve.comp).
 //
-// Requires the FragInfo block and the `irradiance_field` sampler. In this mode
-// gi_atlas.y is negative, gi_counts.xy is the reduced resolution, and
-// gi_grid.w the intensity.
+// Requires the `irradiance_field` sampler, and the FragInfo block unless
+// SURFACE_CACHE_NO_FRAG_INFO is defined. In this mode gi_atlas.y is negative,
+// gi_counts.xy is the reduced resolution, and gi_grid.w the intensity.
 
 struct SurfaceCacheLight {
   // The irradiance over pi for a normal n is x + dot(yzw, n).
@@ -14,22 +14,20 @@ struct SurfaceCacheLight {
   float coverage;
 };
 
-bool IndirectLightIsSurfaceCache() { return frag_info.gi_atlas.y < 0.0; }
-
 // Geometry-aware bilinear upsampling. Texels are weighted by how well their
 // depth matches the plane of this surface, predicted from [view_depth] and its
 // screen derivative [depth_slope]. A surface that is not in the depth prepass
 // uses the light of what is behind it.
-SurfaceCacheLight SampleSurfaceCache(highp float view_depth,
-                                     highp vec2 depth_slope) {
-  ivec2 size = ivec2(frag_info.gi_counts.xy);
+SurfaceCacheLight SampleSurfaceCacheAt(highp vec2 inverse_resolution,
+                                       ivec2 size, bool orthographic,
+                                       highp float intensity,
+                                       highp float view_depth,
+                                       highp vec2 depth_slope) {
   highp vec2 position =
-      gl_FragCoord.xy * frag_info.ssao_params.zw * vec2(size) - 0.5;
+      gl_FragCoord.xy * inverse_resolution * vec2(size) - 0.5;
   highp vec2 base = floor(position);
   highp vec2 fraction = position - base;
-  highp vec2 pixels_per_texel =
-      1.0 / (vec2(size) * frag_info.ssao_params.zw);
-  bool orthographic = frag_info.view_projection.z > 0.5;
+  highp vec2 pixels_per_texel = 1.0 / (vec2(size) * inverse_resolution);
   highp float inverse_depth = 1.0 / max(view_depth, 1e-6);
   highp vec2 inverse_slope = -depth_slope * inverse_depth * inverse_depth;
   highp float tolerance = 0.02 * abs(view_depth) +
@@ -75,7 +73,6 @@ SurfaceCacheLight SampleSurfaceCache(highp float view_depth,
     light.green += vec4(any.g, green) * weights[i];
     light.blue += vec4(any.b, blue) * weights[i];
   }
-  highp float intensity = frag_info.gi_grid.w;
   light.red *= intensity;
   light.green *= intensity;
   light.blue *= intensity;
@@ -89,3 +86,22 @@ highp vec3 EvaluateSurfaceCache(SurfaceCacheLight light, highp vec3 normal) {
   return max(vec3(dot(light.red, q), dot(light.green, q), dot(light.blue, q)),
              vec3(0.0));
 }
+
+// How much of the environment's reflection reaches a surface, by how its light
+// compares to [sky], what the open environment would give for the same normal.
+// Without it a closed room reflects the sky.
+vec3 SurfaceCacheReflectionScale(highp vec3 irradiance, highp vec3 sky) {
+  return vec3(clamp(irradiance / max(sky, vec3(1e-6)), 0.0, 1.0));
+}
+
+#ifndef SURFACE_CACHE_NO_FRAG_INFO
+bool IndirectLightIsSurfaceCache() { return frag_info.gi_atlas.y < 0.0; }
+
+SurfaceCacheLight SampleSurfaceCache(highp float view_depth,
+                                     highp vec2 depth_slope) {
+  return SampleSurfaceCacheAt(
+      frag_info.ssao_params.zw, ivec2(frag_info.gi_counts.xy),
+      frag_info.view_projection.z > 0.5, frag_info.gi_grid.w, view_depth,
+      depth_slope);
+}
+#endif
