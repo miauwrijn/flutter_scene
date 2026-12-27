@@ -111,8 +111,10 @@ Directory _package() {
       'configVersion': 2,
       'packages': [
         {
-          'name': 'flutter_scene',
-          'rootUri': Directory.current.absolute.uri.toString(),
+          'name': 'scene3d',
+          'rootUri': Directory.current.absolute.uri
+              .resolve('../scene3d/')
+              .toString(),
           'packageUri': 'lib/',
         },
       ],

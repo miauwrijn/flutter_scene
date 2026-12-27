@@ -36,20 +36,24 @@ Future<int> _floorUnder(Component light) async {
       Node(localTransform: Matrix4.translationValues(0, 1, 0))
         ..addComponent(light),
     );
-  final recorder = ui.PictureRecorder();
-  scene.render(
-    PerspectiveCamera(
-      position: Vector3(0, 3, 0),
-      target: Vector3.zero(),
-      up: Vector3(0, 0, -1),
-    ),
-    ui.Canvas(recorder),
-    viewport: const ui.Rect.fromLTWH(0, 0, _size + 0.0, _size + 0.0),
-    pixelRatio: 1.0,
-  );
-  final image = await recorder.endRecording().toImage(_size, _size);
-  final bytes = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
-  image.dispose();
+  // A new pipeline's first frames can be empty.
+  late ByteData bytes;
+  for (var frame = 0; frame < 4; frame++) {
+    final recorder = ui.PictureRecorder();
+    scene.render(
+      PerspectiveCamera(
+        position: Vector3(0, 3, 0),
+        target: Vector3.zero(),
+        up: Vector3(0, 0, -1),
+      ),
+      ui.Canvas(recorder),
+      viewport: const ui.Rect.fromLTWH(0, 0, _size + 0.0, _size + 0.0),
+      pixelRatio: 1.0,
+    );
+    final image = await recorder.endRecording().toImage(_size, _size);
+    bytes = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+    image.dispose();
+  }
   scene.dispose();
   return bytes.getUint8(((_size ~/ 2) * _size + _size ~/ 2) * 4);
 }

@@ -79,16 +79,20 @@ Future<(int, int)> _floor(
       far: 10,
     ),
   );
-  final recorder = ui.PictureRecorder();
-  scene.render(
-    camera,
-    ui.Canvas(recorder),
-    viewport: const ui.Rect.fromLTWH(0, 0, _size + 0.0, _size + 0.0),
-    pixelRatio: 1.0,
-  );
-  final image = await recorder.endRecording().toImage(_size, _size);
-  final bytes = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
-  image.dispose();
+  // A new pipeline's first frames can be empty.
+  late ByteData bytes;
+  for (var frame = 0; frame < 4; frame++) {
+    final recorder = ui.PictureRecorder();
+    scene.render(
+      camera,
+      ui.Canvas(recorder),
+      viewport: const ui.Rect.fromLTWH(0, 0, _size + 0.0, _size + 0.0),
+      pixelRatio: 1.0,
+    );
+    final image = await recorder.endRecording().toImage(_size, _size);
+    bytes = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+    image.dispose();
+  }
   scene.dispose();
   // The view spans x in [-2, 2]; x = -1 and +1 sit a quarter in from each
   // edge. Which screen side is world -x is the camera's business, so the
@@ -101,17 +105,10 @@ Future<(int, int)> _floor(
     final bottom = at(_size ~/ 2, 3 * _size ~/ 4);
     return zUp ? (bottom, top) : (top, bottom);
   }
-  final screenX = Vector3(1, 0, 0).dot(_screenRight(camera)) > 0;
+  final screenX = camera.right.x > 0;
   final left = at(_size ~/ 4, _size ~/ 2);
   final right = at(3 * _size ~/ 4, _size ~/ 2);
   return screenX ? (left, right) : (right, left);
-}
-
-// The world direction that points to screen right for [camera]: `up x
-// forward` in the engine's camera convention.
-Vector3 _screenRight(OrthographicCamera camera) {
-  final forward = (camera.target - camera.position)..normalize();
-  return camera.up.cross(forward)..normalize();
 }
 
 DirectionalLight _sun({gpu.Texture? cookie}) => DirectionalLight(
