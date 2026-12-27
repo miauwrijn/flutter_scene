@@ -323,6 +323,7 @@ export 'src/render/debug_view.dart'
         SurfaceDebugGroup;
 export 'src/render/render_stats.dart'
     show
+        GpuPassTimer,
         RenderCounters,
         RenderFrameStats,
         RenderPassStats,

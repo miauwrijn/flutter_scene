@@ -744,6 +744,7 @@ class RenderGraph {
     // An observer that also records draws gets the encoders' draw context
     // and every uniform emplacement for the frame.
     final recorder = observer is DrawRecorder ? observer as DrawRecorder : null;
+    final gpuTimer = stats == null ? null : RenderStats.gpuTimer;
     final context = RenderGraphContext(
       transientsBuffer: recorder == null
           ? transientsBuffer
@@ -752,7 +753,9 @@ class RenderGraph {
       blackboard: observer == null
           ? _blackboard
           : _RecordingBlackboard(_blackboard, observer),
-      batchCommandBuffers: observer == null,
+      // A GPU timer marks positions in the submission stream between passes,
+      // so each pass must have submitted its own work by then.
+      batchCommandBuffers: observer == null && gpuTimer == null,
     );
     final timeline = RenderStats.timelineEvents;
     final stopwatch = Stopwatch();
@@ -773,6 +776,7 @@ class RenderGraph {
           activeDrawRecorder = recorder;
         }
         if (timeline) developer.Timeline.startSync(pass.name);
+        final gpuFrom = gpuTimer?.mark();
         stopwatch
           ..reset()
           ..start();
@@ -789,6 +793,13 @@ class RenderGraph {
         if (passStats != null) {
           passStats.cpuMicros = elapsed;
           passStats.counters.setDelta(_passStart, activeRenderCounters);
+          if (gpuTimer != null && gpuFrom != null) {
+            gpuTimer.measure(
+              gpuFrom,
+              gpuTimer.mark(),
+              (us) => passStats.gpuMicros = us,
+            );
+          }
         }
         observer?.onPassEnd(pass, elapsed);
         if (profileRendering) {

@@ -40,6 +40,51 @@ fragment {
 ''';
 
 void main() {
+  group('sampler budget', () {
+    // An unlit material: no engine samplers, so the counts are its own.
+    String withSamplers({required int vertex, required int fragment}) =>
+        '''
+material {
+  name: "Budget",
+  shading_model: unlit,
+  parameters: [
+${[for (var i = 0; i < vertex; i++) '    { type: sampler2d, name: v$i, stage: vertex },'].join('\n')}
+${[for (var i = 0; i < fragment; i++) '    { type: sampler2d, name: f$i },'].join('\n')}
+  ],
+}
+vertex { void Vertex(inout VertexInputs vertex) {} }
+fragment { void Surface(inout MaterialInputs material) {} }
+''';
+
+    Matcher rejects(String message) => throwsA(
+      isA<FmatException>().having(
+        (e) => e.message,
+        'message',
+        contains(message),
+      ),
+    );
+
+    test('vertex samplers do not eat into a full fragment stage', () {
+      expect(
+        parseFmat(
+          withSamplers(vertex: 3, fragment: 15),
+        ).vertexSamplerParameters,
+        hasLength(3),
+      );
+    });
+
+    test('each stage keeps its own limit', () {
+      expect(
+        () => parseFmat(withSamplers(vertex: 0, fragment: 16)),
+        rejects('15-sampler fragment budget'),
+      );
+      expect(
+        () => parseFmat(withSamplers(vertex: 17, fragment: 0)),
+        rejects('16-sampler vertex budget'),
+      );
+    });
+  });
+
   test('vertex variants compile and keep the sampler on every backend', () async {
     final impellerc = await findImpellerC();
     final temp = Directory.systemTemp.createTempSync('vertex_samplers');

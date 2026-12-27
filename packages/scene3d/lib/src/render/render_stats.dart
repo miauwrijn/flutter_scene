@@ -4,14 +4,28 @@
 ///
 /// Always on. Counting is an integer increment at the draw funnel and each
 /// frame allocates a handful of small records, so the cost is negligible next
-/// to the rendering it describes. GPU times stay null until the engine
-/// exposes timestamp queries.
+/// to the rendering it describes. GPU times stay null unless the app installs
+/// a [GpuPassTimer].
 ///
 /// TODO(gpu-timing): fill [RenderPassStats.gpuMicros] from pass-level
 /// timestamp queries once flutter/flutter#190404 lands.
 library;
 
 import 'package:scene_core/src/base/foundation.dart';
+
+/// Times the GPU work an app submits, for platforms whose command buffers
+/// carry their own GPU start and end times. Install one as
+/// [RenderStats.gpuTimer].
+/// {@category Debugging and profiling}
+abstract class GpuPassTimer {
+  /// A position in this thread's stream of submitted command buffers.
+  int mark();
+
+  /// Calls [done] with the GPU time of the command buffers submitted
+  /// between marks [from] and [to] once the GPU has run them, or never when
+  /// they cannot be timed.
+  void measure(int from, int to, void Function(int micros) done);
+}
 
 /// Integer counters accumulated over a frame, a view, or a pass.
 /// {@category Debugging and profiling}
@@ -129,7 +143,9 @@ class RenderPassStats {
   /// CPU time spent encoding the pass.
   int cpuMicros = 0;
 
-  /// GPU time, or null while the engine has no timestamp queries.
+  /// GPU time of the command buffers the pass submitted, filled a few
+  /// frames later when a [GpuPassTimer] is installed; null until then,
+  /// or without one.
   int? gpuMicros;
 
   final RenderCounters counters = RenderCounters();
@@ -192,6 +208,11 @@ class RenderFrameStats {
   /// CPU time from the start of `renderViews` to its end.
   int cpuMicros = 0;
 
+  /// GPU time of the command buffers the frame submitted, filled a few
+  /// frames later (once the GPU has run them) when a [GpuPassTimer] is
+  /// installed; null until then, or without one.
+  int? gpuMicros;
+
   /// Pipelines held in the cache at the end of the frame.
   int pipelineCacheSize = 0;
 
@@ -239,6 +260,11 @@ class RenderStats {
   /// Frames completed so far.
   int get frameCount => _frameCount;
 
+  /// The app's GPU timer, shared by every scene. While one is installed each
+  /// pass submits its own command buffers, so its work can be told apart.
+  static GpuPassTimer? gpuTimer;
+  int? _gpuMark;
+
   RenderFrameStats? _active;
   final RenderCounters _frameStart = RenderCounters();
   final Stopwatch _frameWatch = Stopwatch();
@@ -253,6 +279,7 @@ class RenderStats {
       timestampMicros: DateTime.now().microsecondsSinceEpoch,
     );
     _active = frame;
+    _gpuMark = gpuTimer?.mark();
     _frameStart.copyFrom(activeRenderCounters);
     _frameWatch
       ..reset()
@@ -268,6 +295,11 @@ class RenderStats {
     frame.cpuMicros = _frameWatch.elapsedMicroseconds;
     frame.pipelineCacheSize = pipelineCacheSize;
     frame.counters.setDelta(_frameStart, activeRenderCounters);
+    final timer = gpuTimer, from = _gpuMark;
+    if (timer != null && from != null) {
+      timer.measure(from, timer.mark(), (us) => frame.gpuMicros = us);
+    }
+    _gpuMark = null;
     _active = null;
     _latest = frame;
     _frameCount++;

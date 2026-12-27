@@ -47,6 +47,8 @@
 * `RenderPassContext.cameraInfo` (`PostCameraInfo`) carries the near plane the frame rasterizes with. A view fits its near plane to the visible content, but the block held the camera's own, so a custom pass that reconstructed points on the near plane put them where no geometry was clipped.
 * `PointLight.photometry` and `SpotLight.photometry` shape a light by an angular intensity profile, such as an IES file's averaged over azimuth, measured from `PointLight.photometryAxis` (in the node's space) or the spot's direction. On a spot the profile is the beam and replaces the cone falloff. Profiles ride in the punctual light texture, so they cost no extra sampler; lights that share a profile list share one packed copy.
 * `DirectionalLight.cookie` projects a texture along the light that scales its direct light, like a light cookie: drifting cloud shadows, dappled light under a canopy. `cookieSize`, `cookieOffset` (for scrolling), `cookieRepeat` and `cookieStrength` place it, and `cookieUv` gives the texture coordinate a world point samples, for rendering a matching cookie. It needs a shadow-casting light and rides the shadow atlas as one extra tile, so it costs no texture unit, and a light without a cookie draws as before. God rays follow it.
+* A `.fmat` material may declare up to 16 `stage: vertex` samplers beside its 15 fragment samplers.
+* `RenderStats.gpuTimer` takes a `GpuPassTimer`, which fills the GPU time of each pass and frame on platforms that can time their command buffers.
 
 ## 0.25.1
 

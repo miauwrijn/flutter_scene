@@ -582,6 +582,10 @@ enum _OpenPass { none, render, blit }
 final class ImpellerCommandBuffer extends CommandBuffer {
   ImpellerCommandBuffer(this._context) : _raw = _context.createCommandBuffer();
 
+  /// Called with each command buffer right before it is submitted, so a
+  /// platform GPU timer can tag it.
+  static void Function(fg.CommandBuffer commands)? onSubmit;
+
   final fg.GpuContext _context;
   fg.CommandBuffer _raw;
   _OpenPass _open = _OpenPass.none;
@@ -598,6 +602,7 @@ final class ImpellerCommandBuffer extends CommandBuffer {
 
   void _split() {
     beforeCommandBufferSplit?.call();
+    onSubmit?.call(_raw);
     _raw.submit();
     _raw = _context.createCommandBuffer();
     _open = _OpenPass.none;
@@ -644,6 +649,7 @@ final class ImpellerCommandBuffer extends CommandBuffer {
   @override
   void submit({CompletionCallback? completionCallback}) {
     _open = _OpenPass.none;
+    onSubmit?.call(_raw);
     if (completionCallback == null) {
       _raw.submit();
       return;

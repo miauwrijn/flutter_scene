@@ -1340,7 +1340,10 @@ binds 15 in the fragment stage, and skinned meshes bind one more in the
 vertex stage, so a lit material has no free sampler slots on minimum-spec
 backends; sampler-heavy work belongs in `unlit` materials or packed into
 fewer textures. A sampler over budget renders correctly on desktop GL and
-Metal and fails on Windows and mobile GLES.
+Metal and fails on Windows and mobile GLES. A `.fmat` build stops only at 15
+fragment samplers (the engine's included) and 16 vertex samplers, so past 16 in
+total the material is limited to backends that take more, and on GLES to
+Flutter 3.49 or newer.
 
 **Reference every resource you declare.** If a declared sampler or uniform
 becomes unused, dead-code elimination strips it while the runtime reflection
