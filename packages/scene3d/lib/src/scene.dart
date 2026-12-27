@@ -6304,7 +6304,6 @@ base class Scene implements SceneGraph {
           settings: temporalAntiAliasing,
           state: taaState,
           currentToPreviousViewProjection: currentToPrev,
-          cameraPosition: camera.position,
           projection: projection,
           currentJitterNdc: currentJitterNdc,
           previousJitterNdc: prevJitterNdc,

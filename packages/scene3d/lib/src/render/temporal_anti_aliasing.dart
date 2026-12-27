@@ -6,10 +6,10 @@ import 'package:vector_math/vector_math.dart';
 class TemporalAntiAliasingSettings {
   TemporalAntiAliasingSettings({
     this.jitterSequenceLength = 11,
-    this.jitterScale = 0.46,
-    this.minimumCurrentWeight = 0.15,
+    this.jitterScale = 1.0,
+    this.minimumCurrentWeight = 0.08,
     this.varianceGamma = 1.2,
-    this.sharpness = 0.15,
+    this.sharpness = 0.25,
     this.objectMotion = false,
     this.skinnedMotion = false,
   });
@@ -19,12 +19,13 @@ class TemporalAntiAliasingSettings {
   /// 8 to 16.
   int jitterSequenceLength;
 
-  /// Scales the jitter offset, `1.0` covering the full pixel.
+  /// Scales the jitter offset, `1.0` covering the full pixel. Lower values
+  /// miss detail near the pixel edges, such as thin leaves.
   double jitterScale;
 
   /// Minimum weight the current frame keeps, so the history can never fully
-  /// take over. Raising it cuts ghosting and adds shimmer. Shipping engines
-  /// sit between 0.04 and 0.1.
+  /// take over. Raising it cuts ghosting and adds shimmer. Pixels in motion use
+  /// a higher weight. Shipping engines sit between 0.04 and 0.1.
   double minimumCurrentWeight;
 
   /// Width of the neighborhood variance band the history is clipped into, in
@@ -33,7 +34,7 @@ class TemporalAntiAliasingSettings {
   double varianceGamma;
 
   /// Sharpening applied after the resolve, countering the resolve's
-  /// inherent softening. `0` disables it.
+  /// inherent softening. The history stays unsharpened. `0` disables it.
   double sharpness;
 
   /// Whether moving objects render a velocity buffer. With this false only

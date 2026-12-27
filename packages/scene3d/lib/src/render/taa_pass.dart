@@ -127,7 +127,6 @@ class TaaPass extends RenderGraphPass {
     required this.settings,
     required this.state,
     required this.currentToPreviousViewProjection,
-    required this.cameraPosition,
     required this.projection,
     required this.currentJitterNdc,
     required this.previousJitterNdc,
@@ -137,7 +136,6 @@ class TaaPass extends RenderGraphPass {
   final TemporalAntiAliasingSettings settings;
   final TaaHistoryState state;
   final Matrix4 currentToPreviousViewProjection;
-  final Vector3 cameraPosition;
   final ProjectionParams projection;
   final Vector2 currentJitterNdc;
   final Vector2 previousJitterNdc;
@@ -172,52 +170,60 @@ class TaaPass extends RenderGraphPass {
     final readHistory = state.hasHistory ? state.currentHistory : currentColor;
     final prevDepth = state.previousLinearDepth ?? depthNormal;
 
-    final targetTexture = writeHistory;
+    // The rest of the frame reads this one, the next frame the unsharpened
+    // history.
+    final sharpenedColor = context.texturePool.acquireScoped(
+      TransientTextureDescriptor.color(
+        width: width,
+        height: height,
+        format: gpu.PixelFormat.r16g16b16a16Float,
+      ),
+    );
 
     final commandBuffer = context.beginCommandBuffer();
     final renderPass = commandBuffer.createRenderPass(
-      gpu.RenderTarget.singleColor(
-        gpu.ColorAttachment(
-          texture: targetTexture,
-          loadAction: gpu.LoadAction.clear,
-          clearValue: Vector4.zero(),
-        ),
+      gpu.RenderTarget(
+        colorAttachments: [
+          for (final texture in [sharpenedColor, writeHistory])
+            gpu.ColorAttachment(
+              texture: texture,
+              loadAction: gpu.LoadAction.clear,
+              clearValue: Vector4.zero(),
+            ),
+        ],
       ),
     );
 
     renderPass.setColorBlendEnable(false);
+    renderPass.setColorBlendEnable(false, colorAttachmentIndex: 1);
     renderPass.setCullMode(gpu.CullMode.none);
     renderPass.setPrimitiveType(gpu.PrimitiveType.triangle);
     renderPass.bindPipeline(resolvePipeline(_vertexShader, _fragmentShader));
     bindVertexBufferCompat(renderPass, _taaFullscreenView, 6);
 
-    final infoData = Float32List(40);
+    final infoData = Float32List(36);
     infoData.setRange(0, 16, currentToPreviousViewProjection.storage);
-    infoData[16] = cameraPosition.x;
-    infoData[17] = cameraPosition.y;
-    infoData[18] = cameraPosition.z;
-    infoData[19] = 1.0;
-    infoData[20] = projection.scaleX;
-    infoData[21] = projection.scaleY;
-    infoData[22] = projection.far;
-    infoData[23] = projection.near;
-    infoData[24] = currentJitterNdc.x;
-    infoData[25] = currentJitterNdc.y;
-    infoData[26] = previousJitterNdc.x;
-    infoData[27] = previousJitterNdc.y;
-    infoData[28] = state.hasHistory ? settings.minimumCurrentWeight : 1.0;
-    infoData[29] = settings.varianceGamma;
-    infoData[30] = settings.sharpness;
-    infoData[31] = (settings.objectMotion && velocityTexture != null)
+    infoData[16] = projection.scaleX;
+    infoData[17] = projection.scaleY;
+    infoData[18] = projection.far;
+    infoData[19] = projection.near;
+    infoData[20] = currentJitterNdc.x;
+    infoData[21] = currentJitterNdc.y;
+    infoData[22] = previousJitterNdc.x;
+    infoData[23] = previousJitterNdc.y;
+    infoData[24] = state.hasHistory ? settings.minimumCurrentWeight : 1.0;
+    infoData[25] = settings.varianceGamma;
+    infoData[26] = settings.sharpness;
+    infoData[27] = (settings.objectMotion && velocityTexture != null)
         ? 1.0
         : 0.0;
-    infoData[32] = width.toDouble();
-    infoData[33] = height.toDouble();
-    infoData[34] = 1.0 / width;
-    infoData[35] = 1.0 / height;
-    infoData[36] = projection.offsetX;
-    infoData[37] = projection.offsetY;
-    infoData[38] = projection.orthographicFlag;
+    infoData[28] = width.toDouble();
+    infoData[29] = height.toDouble();
+    infoData[30] = 1.0 / width;
+    infoData[31] = 1.0 / height;
+    infoData[32] = projection.offsetX;
+    infoData[33] = projection.offsetY;
+    infoData[34] = projection.orthographicFlag;
 
     renderPass.bindUniform(
       _fragmentShader.cachedUniformSlot('TaaInfo'),
@@ -283,6 +289,6 @@ class TaaPass extends RenderGraphPass {
     context.finishCommandBuffer(commandBuffer);
     context.texturePool.releaseScoped(currentColor);
     state.finishResolve();
-    context.blackboard.set(kSceneColorBlackboardKey, targetTexture);
+    context.blackboard.set(kSceneColorBlackboardKey, sharpenedColor);
   }
 }
