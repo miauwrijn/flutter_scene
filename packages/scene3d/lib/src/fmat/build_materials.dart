@@ -147,6 +147,7 @@ const _frameworkShaderFiles = <String>[
   'flutter_scene_unskinned_body.glsl',
   'flutter_scene_unskinned_depth_body.glsl',
   'fog.glsl',
+  'gi_ray_query.glsl',
   'glyph_coverage.glsl',
   'impostor_depth.glsl',
   'interleaved_gradient_noise.glsl',
