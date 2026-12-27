@@ -153,7 +153,10 @@ enum GeneratedAssetFamily {
   wgsl('wgsl'),
 
   /// The index of the shader variants a link hook built for one app.
-  shaderVariants('shadervariants');
+  shaderVariants('shadervariants'),
+
+  /// One file of a mesh split into pages, recorded as `<name>#<file>`.
+  virtualGeometry('virtualgeometry');
 
   const GeneratedAssetFamily(this.prefix);
 

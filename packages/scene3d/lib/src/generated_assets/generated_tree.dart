@@ -260,6 +260,10 @@ final class GeneratedAssetTree {
   bool hasFamily(GeneratedAssetFamily family) =>
       _manifest.ofFamily(family).isNotEmpty;
 
+  /// The ids recorded for [family].
+  Iterable<String> idsOf(GeneratedAssetFamily family) =>
+      _manifest.ofFamily(family).map((entry) => entry.id);
+
   /// Fails the build unless the app lists [generatedAssetsEntry] under
   /// `flutter: assets:`. Without it the outputs never reach the app bundle.
   void requireAssetEntry() {

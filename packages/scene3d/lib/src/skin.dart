@@ -242,6 +242,21 @@ base class Skin {
       _jointMatrixFloats ??
       (throw StateError('getJointsTexture has not computed the matrices.'));
 
+  /// The joint matrices as [getJointsTexture] computes them, but of this moment
+  /// and with none kept.
+  @internal
+  Float32List computeJointMatrices() {
+    final out = Float32List(joints.length * 16);
+    for (var i = 0; i < joints.length; i++) {
+      final joint = joints[i];
+      final matrix = joint == null
+          ? Matrix4.identity()
+          : joint.globalTransform * inverseBindMatrices[i] as Matrix4;
+      out.setAll(i * 16, matrix.storage);
+    }
+    return out;
+  }
+
   /// The edge length, in texels, of the joints texture produced by
   /// [getJointsTexture].
   int getTextureWidth() => _jointsTextureEdge(joints.length);

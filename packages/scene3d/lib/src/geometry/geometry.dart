@@ -1146,6 +1146,22 @@ abstract class Geometry {
   /// geometry shared between several nodes blends each node's own weights.
   void setMorphWeights(Float32List? weights) {}
 
+  /// Whether this geometry's vertex shader applies its morph targets.
+  @internal
+  bool get usesGpuMorphing => false;
+
+  /// Binds the morph targets for [shader], a vertex stage that draws the
+  /// motion between two poses, blended by [weights] and, in the frame before,
+  /// by [previousWeights]. Only when [usesGpuMorphing].
+  @internal
+  void bindMorphMotion(
+    gpu.RenderPass pass,
+    TransientWriter transientsBuffer,
+    gpu.Shader shader,
+    Float32List weights,
+    Float32List previousWeights,
+  ) {}
+
   /// Grows [localBounds] to cover a node drawing with [weights]. Called
   /// before culling; the default does nothing.
   @internal

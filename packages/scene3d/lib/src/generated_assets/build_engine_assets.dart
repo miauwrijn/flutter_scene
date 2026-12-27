@@ -89,12 +89,6 @@ bool isParallaxSilhouetteEntry(String name) => name.startsWith('Parallax');
 /// The manifest of the text and 2D bundle, which loads on first use.
 const String _canvasBundleManifest = 'shaders/canvas.shaderbundle.json';
 
-/// The manifest of the engine's compute shaders, relative to flutter_scene's
-/// root. Kept out of the base bundle so a device without compute never loads
-/// them, and built for every target anyway, since every compiler accepts a
-/// compute entry (OpenGL ES gets an unused GLSL ES 3.10 variant).
-const String _computeBundleManifest = 'shaders/compute.shaderbundle.json';
-
 /// GLSL ES 3.00 for the OpenGL ES dialect. The radiance sampling uses
 /// textureLod, which is core in 300 es; the 1.00 form needs
 /// GL_EXT_shader_texture_lod, which software GL stacks (Mesa llvmpipe, Android
@@ -208,6 +202,11 @@ Future<void> _build({
       buildInput: buildInput,
       buildOutput: buildOutput,
     ),
+    buildEngineComputeShaderBundle(
+      buildInput: buildInput,
+      buildOutput: buildOutput,
+      id: 'virtual_geometry',
+    ),
     buildBundledPhysicalMaterials(
       buildInput: buildInput,
       buildOutput: buildOutput,
@@ -224,18 +223,20 @@ Future<void> _build({
   ]);
 }
 
-/// Builds the engine's compute shader bundle, as [buildOwnEngineAssets] does.
-/// It has no lit or debug-view entries, so no hook option reaches it.
+/// Builds one of the engine's compute shader bundles, `compute` or
+/// `virtual_geometry`, as [buildOwnEngineAssets] does. They have no lit or
+/// debug-view entries, so no hook option reaches them.
 @visibleForTesting
 Future<void> buildEngineComputeShaderBundle({
   required BuildInput buildInput,
   required BuildOutputBuilder buildOutput,
+  String id = 'compute',
 }) async => _buildEngineShaderBundle(
   buildInput: buildInput,
   buildOutput: buildOutput,
   sourceRoot: (await engineShaderIncludeDirectory(buildInput)).resolve('../'),
-  id: 'compute',
-  manifestPath: _computeBundleManifest,
+  id: id,
+  manifestPath: 'shaders/$id.shaderbundle.json',
   debugViews: false,
   lightingOff: const {},
   materialOff: const {},

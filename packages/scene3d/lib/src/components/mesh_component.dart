@@ -218,7 +218,8 @@ class MeshComponent extends Component {
           item.receivesShadows == node.receivesShadows &&
           item.primitiveCastsShadow == primitive.castsShadow &&
           item.highlightColor == node.highlightColor &&
-          _boundsVersions[index] == item.geometry.localBoundsVersion;
+          _boundsVersions[index] == item.geometry.localBoundsVersion &&
+          !item.hasNewReach;
     }
     if (staticStateUnchanged) {
       // Still since the last refresh, so last frame's motion is spent;
@@ -314,7 +315,7 @@ class MeshComponent extends Component {
         item.preSkinnedSource = null;
       }
       final morphWeights = node.internalMorphWeights;
-      item.morphWeights = morphWeights;
+      item.refreshMorphWeights(morphWeights);
       // Grow the bounds before this frame culls against them.
       if (morphWeights != null) item.geometry.coverMorphWeights(morphWeights);
       if (transformChanged) item.geometry.coverWorldTransform(itemTransform);
@@ -323,7 +324,10 @@ class MeshComponent extends Component {
       _boundsVersions[index] = boundsVersion;
       final wasBounded = item.worldBounds != null;
       final boundsChanged =
-          transformChanged || geometryBoundsChanged || skinChanged
+          transformChanged ||
+              geometryBoundsChanged ||
+              skinChanged ||
+              item.hasNewReach
           ? item.refreshWorldBounds()
           : false;
       final isBounded = item.worldBounds != null;

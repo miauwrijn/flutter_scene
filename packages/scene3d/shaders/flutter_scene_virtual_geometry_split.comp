@@ -1,0 +1,73 @@
+// Lists the pieces that the triangles of displaced clusters are split into, a
+// workgroup to a cluster and a lane to each triangle.
+#include <virtual_geometry_triangles.glsl>
+#include <virtual_geometry_occlusion.glsl>
+#include <virtual_geometry_displacement.glsl>
+
+layout(binding = 6) readonly buffer ListCounts { uint n[]; } counts;
+layout(binding = 12) writeonly buffer Pieces { uint n[]; } pieces;
+
+uniform GeometrySplit {
+  // x the pixels of a segment, y the room for pieces, z 1 in the second
+  // occlusion pass.
+  vec4 info;
+}
+split;
+
+// Whether a view may see a piece. Reach is how far its points move.
+bool IsVisible(ivec3 a, ivec3 b, ivec3 c, float side, float reach) {
+  vec3 w[3], center = vec3(0.0);
+  for (int k = 0; k < 3; k++) {
+    vec3 at = vec3(k == 0 ? a : (k == 1 ? b : c)) / side;
+    w[k] = Apply(split_r0, split_r1, split_r2,
+                 split_p[0] * at.x + split_p[1] * at.y + split_p[2] * at.z);
+    center += w[k] / 3.0;
+  }
+  float radius = max(length(w[0] - center),
+                     max(length(w[1] - center), length(w[2] - center)));
+  vec4 sphere = vec4(center, radius + reach);
+  if (Outside(sphere)) return false;
+  // The first pass has only the last frame's depth, which decided already.
+  if (split.info.z > 0.5 && Occluded(sphere)) return false;
+  return true;
+}
+
+void SplitTriangle(int slot, int t, int drawable, int first, int mesh,
+                   int header) {
+  // A little finer than the pieces are drawn, or rounding could leave an edge
+  // with more segments than the grid.
+  LoadSplit(drawable, first + t, mesh, header, split.info.x * 0.999);
+  int most = max(split_segments[0], max(split_segments[1], split_segments[2]));
+  int side = (most + kPieceSegments - 1) / kPieceSegments;
+  int segments = side == 1 ? most : kPieceSegments;
+  float reach = drawables.t[drawable * kDrawableTexels + 4].w;
+  for (int i = 0; i < side * side; i++) {
+    ivec3 a, b, c;
+    PieceCorners(i, side, a, b, c);
+    if (!IsVisible(a, b, c, float(side), reach)) continue;
+    uint at = atomicAdd(counters.n[kCountPieces], 1u);
+    if (float(at) >= split.info.y) continue;
+    pieces.n[int(at) * 2] = (uint(slot) << 7) | uint(t);
+    pieces.n[int(at) * 2 + 1] =
+        uint(i) | (uint(side) << 8) | (uint(segments) << 16);
+  }
+}
+
+void main() {
+  int lane = int(gl_LocalInvocationID.x);
+  int groups = int(gl_NumWorkGroups.x);
+  int count = min(int(counts.n[kCountSoftware]), int(view.counts.z));
+  int from = split.info.z > 0.5 ? int(counts.n[kCountSoftwareFirst]) : 0;
+  for (int slot = from + int(gl_WorkGroupID.x); slot < count; slot += groups) {
+    vec4 entry = lists.t[slot];
+    if (entry.z < 0.5) continue;
+    int drawable = int(entry.x + 0.5);
+    vec4 info = ClusterTexel(int(entry.y + 0.5) * kClusterTexels + 3);
+    int mesh = int(drawables.t[drawable * kDrawableTexels + 3].z + 0.5);
+    int header = HeightMapOf(mesh);
+    int first = UnpackIndex(info.z), triangles_in = int(info.w + 0.5);
+    for (int t = lane; t < triangles_in; t += 64) {
+      SplitTriangle(slot, t, drawable, first, mesh, header);
+    }
+  }
+}

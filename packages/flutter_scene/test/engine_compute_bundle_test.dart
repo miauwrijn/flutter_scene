@@ -85,65 +85,78 @@ void main() {
   });
   tearDown(() => temp.deleteSync(recursive: true));
 
-  test('the compute bundle builds for WebGPU on any SDK', () async {
-    final tint = await _tint();
-    if (tint == null) {
-      markTestSkipped('No prebuilt flutter_scene_tint for this host.');
-      return;
-    }
-    final input = _webGpuInput(temp.uri, tint);
-    final target = shaderBundleTargetKey(input);
-    final root = temp.uri.resolve(generatedAssetsEntry);
+  for (final id in ['compute', 'virtual_geometry']) {
+    test('the $id bundle builds for WebGPU on any SDK', () async {
+      final tint = await _tint();
+      if (tint == null) {
+        markTestSkipped('No prebuilt flutter_scene_tint for this host.');
+        return;
+      }
+      final input = _webGpuInput(temp.uri, tint);
+      final target = shaderBundleTargetKey(input);
+      final root = temp.uri.resolve(generatedAssetsEntry);
 
-    GeneratedAssetManifest manifest() => GeneratedAssetManifest.decode(
-      File.fromUri(root.resolve(generatedManifestFileName)).readAsStringSync(),
-    )!;
+      GeneratedAssetManifest manifest() => GeneratedAssetManifest.decode(
+        File.fromUri(
+          root.resolve(generatedManifestFileName),
+        ).readAsStringSync(),
+      )!;
 
-    await buildEngineComputeShaderBundle(
-      buildInput: input,
-      buildOutput: BuildOutputBuilder(),
-    );
+      await buildEngineComputeShaderBundle(
+        buildInput: input,
+        buildOutput: BuildOutputBuilder(),
+        id: id,
+      );
 
-    final entry = manifest().find(
-      GeneratedAssetFamily.shaderBundle,
-      'compute',
-      target: target,
-    );
-    expect(entry, isNotNull, reason: 'the bundle ships either way');
-    final bundle = File.fromUri(root.resolve(entry!.file));
-    final sidecar = File(wgslSidecarPathFor(bundle.path));
-    final reflectsStorage =
-        fb.ShaderBundle(bundle.readAsBytesSync()).formatVersion >= 3;
-    final sidecarEntry = manifest().find(
-      GeneratedAssetFamily.wgsl,
-      'compute',
-      target: target,
-    );
-    if (reflectsStorage) {
-      expect(sidecarEntry, isNotNull);
-      final shaders =
-          (jsonDecode(sidecar.readAsStringSync()) as Map)['shaders'] as Map;
-      final sources =
-          jsonDecode(
-                File.fromUri(
-                  _engineRoot.resolve('shaders/compute.shaderbundle.json'),
-                ).readAsStringSync(),
-              )
-              as Map;
-      expect(shaders.keys, unorderedEquals(sources.keys));
-    } else {
-      expect(sidecarEntry, isNull);
-      expect(sidecar.existsSync(), isFalse);
-    }
+      final entry = manifest().find(
+        GeneratedAssetFamily.shaderBundle,
+        id,
+        target: target,
+      );
+      expect(entry, isNotNull, reason: 'the bundle ships either way');
+      final bundle = File.fromUri(root.resolve(entry!.file));
+      final sidecar = File(wgslSidecarPathFor(bundle.path));
+      final reflectsStorage =
+          fb.ShaderBundle(bundle.readAsBytesSync()).formatVersion >= 3;
+      final sidecarEntry = manifest().find(
+        GeneratedAssetFamily.wgsl,
+        id,
+        target: target,
+      );
+      if (reflectsStorage) {
+        expect(sidecarEntry, isNotNull);
+        final shaders =
+            (jsonDecode(sidecar.readAsStringSync()) as Map)['shaders'] as Map;
+        final sources =
+            jsonDecode(
+                  File.fromUri(
+                    _engineRoot.resolve('shaders/$id.shaderbundle.json'),
+                  ).readAsStringSync(),
+                )
+                as Map;
+        expect(shaders.keys, unorderedEquals(sources.keys));
+        for (final MapEntry(:key, :value) in shaders.entries) {
+          expect(
+            'var<storage'.allMatches((value as Map)['wgsl'] as String).length,
+            lessThanOrEqualTo(8),
+            reason: '$key binds more storage buffers than WebGPU promises',
+          );
+        }
+      } else {
+        expect(sidecarEntry, isNull);
+        expect(sidecar.existsSync(), isFalse);
+      }
 
-    // A rebuild with nothing changed is fresh, sidecar or not.
-    final written = bundle.lastModifiedSync();
-    await buildEngineComputeShaderBundle(
-      buildInput: input,
-      buildOutput: BuildOutputBuilder(),
-    );
-    expect(bundle.lastModifiedSync(), written);
-  });
+      // A rebuild with nothing changed is fresh, sidecar or not.
+      final written = bundle.lastModifiedSync();
+      await buildEngineComputeShaderBundle(
+        buildInput: input,
+        buildOutput: BuildOutputBuilder(),
+        id: id,
+      );
+      expect(bundle.lastModifiedSync(), written);
+    });
+  }
 
   group('WebGPU reads compute off the generated index', () {
     // flutter_scene's tree with the engine bundles [bundles] and the

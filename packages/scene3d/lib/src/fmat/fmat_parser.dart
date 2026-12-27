@@ -599,6 +599,7 @@ FmatDocument _build(
     'alpha_to_coverage',
     'alpha_hash',
     'writes_depth_override',
+    'writable_varyings',
     'depth_normal_surface',
     'vertex_displaces_position',
     'text',
@@ -737,6 +738,15 @@ FmatDocument _build(
     );
   }
   final writesDepthOverride = writesDepthOverrideValue as bool? ?? false;
+
+  final writableVaryingsValue = tree['writable_varyings'];
+  if (writableVaryingsValue != null && writableVaryingsValue is! bool) {
+    throw FmatException(
+      '`writable_varyings` must be a boolean.',
+      fileName: fileName,
+    );
+  }
+  final writableVaryings = writableVaryingsValue as bool? ?? false;
 
   final depthNormalSurfaceValue = tree['depth_normal_surface'];
   if (depthNormalSurfaceValue != null && depthNormalSurfaceValue is! bool) {
@@ -1185,6 +1195,7 @@ FmatDocument _build(
     alphaToCoverage: alphaToCoverage,
     alphaHash: alphaHash,
     writesDepthOverride: writesDepthOverride,
+    writableVaryings: writableVaryings,
     depthNormalSurface: depthNormalSurface,
     vertexDisplacesPosition: vertexDisplacesPosition,
     text: text,

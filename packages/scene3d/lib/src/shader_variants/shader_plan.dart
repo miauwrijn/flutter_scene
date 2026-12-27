@@ -743,6 +743,7 @@ const Set<String> _engineSources = {
   shadowCatcherSourcePath,
   physicalOpaqueSourcePath,
   physicalTransmissionSourcePath,
+  physicalVirtualGeometrySourcePath,
 };
 
 // The source a `loadFmatMaterial` call names, as a definition would write

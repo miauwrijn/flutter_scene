@@ -98,6 +98,10 @@ final class FmatBytesLibrary {
     material.setTextShadersFromMetadata(metadata, (e) => _library[e]);
     if (sourcePath != null) setFmatSourcePath(material, sourcePath);
     _instances.add((entryName: entryName, instance: WeakReference(material)));
+    setInstanceFactory(
+      material,
+      () => createMaterial(entryName, sourcePath: sourcePath),
+    );
     return material;
   }
 

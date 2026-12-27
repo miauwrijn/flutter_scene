@@ -16,6 +16,9 @@ export 'src/fmat/target_shader_bundle.dart'
 export 'src/texture/build_textures.dart'
     if (dart.library.js_interop) 'src/texture/build_textures_unsupported.dart'
     show TextureAssetMode, TextureEncoding, buildTextures;
+export 'src/virtual_geometry/build_virtual_geometry.dart'
+    if (dart.library.js_interop) 'src/virtual_geometry/build_virtual_geometry_unsupported.dart'
+    show FoliageOptions, VirtualGeometryInput, buildVirtualGeometry;
 // The per-texture downsample rule accepted by [buildTextures]. Also exported
 // by `package:flutter_scene/scene.dart`; re-exported here because hook code
 // runs on the plain Dart VM and cannot import the Flutter library.

@@ -34,6 +34,7 @@ import 'package:scene3d/src/texture/texture2d.dart';
 import 'package:scene3d/src/render/frame_transients.dart';
 import 'package:scene3d/src/render/uniform_slots.dart';
 import 'package:scene3d/src/material/material_blending.dart';
+import 'package:scene3d/src/material/surface_sway.dart';
 
 int _sceneInputsRevision = 0;
 
@@ -943,6 +944,15 @@ abstract class Material {
   @internal
   VertexAttributeSchema? vertexAttributesFor(gpu.Shader? materialVertex) =>
       materialVertex == null ? VertexAttributeSchema.none : vertexAttributes;
+
+  /// The sway [vertexShaderForGeometry] applies, or null for none.
+  @internal
+  SurfaceSway? get vertexStageSway => null;
+
+  /// How far this material may move a surface out of its geometry's bounds, in
+  /// world units.
+  @internal
+  double get surfaceReach => 0.0;
 
   /// Binds this material's vertex-stage uniforms to [vertexShader], called by
   /// the encoder only when it used a material-supplied vertex shader (see

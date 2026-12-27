@@ -1,0 +1,24 @@
+// Minimized corpus entry for `writable_varyings: true`, which moves the
+// fragment before the lighting and the depth passes read it.
+material {
+  name: "CorpusWritableVaryings",
+  shading_model: lit,
+  writes_depth_override: true,
+  writable_varyings: true,
+  parameters: [
+    { name: "offset", type: vec3, default: [0.0, 0.1, 0.0] },
+  ],
+}
+
+fragment {
+  #include <impostor_depth.glsl>
+
+  void Surface(inout MaterialInputs material) {
+    v_position += material_params.offset;
+    v_viewvector -= material_params.offset;
+    v_normal = vec3(0.0, 1.0, 0.0);
+    material.normal = GetWorldNormal();
+    material.depth_override =
+        WorldPosToClipDepth(GetWorldPosition(), GetPassViewProjection());
+  }
+}

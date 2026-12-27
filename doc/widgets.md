@@ -176,8 +176,9 @@ shape carries the surface UV. Invisible subtrees are skipped by default
 (`includeInvisible:` opts in), and candidates are filtered by `layerMask`
 (against `Node.layers`), the per-node `raycastable` flag, and an optional
 `where` predicate. `raycastAll` returns every hit sorted nearest-first.
-Skinned meshes are tested at rest pose, and this is distinct from the
-physics queries (`PhysicsWorld.raycast`), which test collision shapes.
+Skinned meshes are tested at rest pose, except a `SkinnedVirtualGeometry`,
+which is tested in its pose. This is distinct from the physics queries
+(`PhysicsWorld.raycast`), which test collision shapes.
 
 ## Current limitations
 

@@ -238,6 +238,7 @@ void main() {
       for (final name in [
         'physical_opaque',
         'physical_transmission',
+        'physical_virtual_geometry',
         'shadow_catcher',
       ]) {
         final variants = emitFragmentShaderVariants(
@@ -266,7 +267,12 @@ void main() {
           // The world-space irradiance field extends the environment's
           // coefficient texture downward rather than declaring a sampler of
           // its own, so every lit variant still reads exactly one of them.
-          if (name != 'shadow_catcher' && !variant.key.contains('Lightmap')) {
+          if (name != 'shadow_catcher' &&
+              !variant.key.contains('Lightmap') &&
+              // A depth pass runs no lighting.
+              !variant.key.contains('DepthSurface') &&
+              !variant.key.contains('DepthNormalSurface') &&
+              !variant.key.contains('ShadowSurface')) {
             expect(
               _hasNamedResource(reflection, 'irradiance_field'),
               isTrue,

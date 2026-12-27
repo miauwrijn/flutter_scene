@@ -1,0 +1,207 @@
+// Selects the clusters of each drawable: those fine enough whose parent is not.
+// Each one in view joins the list of the rasterizer that suits its size.
+//
+// What the last frame hides is held back, a whole node where possible. The
+// second pass walks the held nodes again, against the depth of this frame. It is
+// compiled with VIRTUAL_GEOMETRY_SECOND_PASS.
+layout(local_size_x = 64) in;
+#include <virtual_geometry_common.glsl>
+#include <virtual_geometry_tables.glsl>
+#define VIRTUAL_GEOMETRY_NODE_OCCLUSION
+layout(binding = 4) readonly buffer Screen { uint d[]; } screen;
+#include <virtual_geometry_occlusion.glsl>
+
+layout(binding = 2) readonly buffer Drawables { vec4 t[]; } drawables;
+layout(binding = 3) writeonly buffer ClusterLists { vec4 t[]; } lists;
+layout(binding = 5) buffer Counters { uint n[]; } counters;
+layout(binding = 6) readonly buffer ListCounts { uint n[]; } counts;
+// For each page of a streamed mesh 1 when it is in use, and more the more it is
+// missed.
+layout(binding = 9) buffer PageRequests { uint n[]; } page_requests;
+// The drawable and the node of each held node.
+#ifdef VIRTUAL_GEOMETRY_SECOND_PASS
+layout(binding = 8) readonly buffer OccludedNodes { uint n[]; } occludedNodes;
+#else
+layout(binding = 8) writeonly buffer OccludedNodes { uint n[]; } occludedNodes;
+#endif
+
+uniform GeometryClusterPass {
+  // x the room for held nodes, y the most items in a tree that one lane walks.
+  vec4 info;
+}
+cluster_pass;
+
+#include <virtual_geometry_hierarchy.glsl>
+
+// Whether a height map moves the drawable, which then goes to the kernels that
+// split its triangles.
+bool is_displaced = false;
+
+void StartDrawable(int drawable) {
+  int o = drawable * kDrawableTexels;
+  reach = drawables.t[o + 4].w;
+  is_displaced = false;
+  if (reach > 0.0) {
+    int mesh = int(drawables.t[o + 3].z + 0.5);
+    int material = int(MeshTexel(mesh * kMeshTexels + 1).x + 0.5);
+    is_displaced = MaterialTexel(material * kMaterialTexels).z > 0.5;
+  }
+}
+
+// Added to the counters once, after a lane is done.
+uint culled_count = 0u, occluded_count = 0u, triangle_count = 0u;
+
+bool NodeOccluded(int node, int drawable, vec4 bounds) {
+  if (!Occluded(bounds)) return false;
+#ifndef VIRTUAL_GEOMETRY_SECOND_PASS
+  uint slot = atomicAdd(counters.n[kCountOccludedNodes], 1u);
+  if (float(slot) >= cluster_pass.info.x) return false;
+  occludedNodes.n[int(slot) * 2] = uint(drawable);
+  occludedNodes.n[int(slot) * 2 + 1] = uint(node);
+#endif
+  return true;
+}
+
+// Whether every triangle in a cluster faces away from the eye. The cone holds
+// the axis of the normals and the sine of its half angle, over 1 for none.
+bool Backfacing(vec4 cone, vec4 bounds, vec4 r0, vec4 r1, vec4 r2) {
+  if (cone.w > 1.0) return false;
+  // Normals go by the inverse transpose of the transform.
+  vec3 axis = vec3(dot(cross(r1.xyz, r2.xyz), cone.xyz),
+                   dot(cross(r2.xyz, r0.xyz), cone.xyz),
+                   dot(cross(r0.xyz, r1.xyz), cone.xyz));
+  float len = length(axis);
+  if (len <= 1e-12) return false;
+  axis /= determinant(mat3(r0.xyz, r1.xyz, r2.xyz)) < 0.0 ? -len : len;
+  return FacesAway(bounds, axis, cone.w);
+}
+
+// Notes the pages of a cluster that is drawn. A negative error marks one that
+// stands in for finer clusters that are not in memory.
+void RequestPages(int cluster, float error, vec4 r0, vec4 r1, vec4 r2,
+                  float scale) {
+  uvec2 pages = PagesOf(cluster);
+  if (pages.x != 0u) atomicMax(page_requests.n[int(pages.x)], 1u);
+  if (error >= 0.0 || pages.y == 0u) return;
+  float excess =
+      Projected(-error * scale,
+                SphereThrough(r0, r1, r2, scale,
+                              ClusterTexel(cluster * kClusterTexels + 1))) /
+      view.rule.x;
+  if (excess > 1.0) {
+    atomicMax(page_requests.n[int(pages.y)],
+              uint(min(excess, 1e6) * 16.0));
+  }
+}
+
+void VisitItem(int cluster, int drawable, vec4 r0, vec4 r1, vec4 r2,
+               float scale) {
+  int o = cluster * kClusterTexels;
+  vec4 info = ClusterTexel(o + 3);
+  if (info.y < kInfiniteError &&
+      Projected(info.y * scale,
+                SphereThrough(r0, r1, r2, scale, ClusterTexel(o + 2))) <=
+          view.rule.x) {
+    return;
+  }
+  if (Projected(info.x * scale,
+                SphereThrough(r0, r1, r2, scale, ClusterTexel(o + 1))) >
+      view.rule.x) {
+    return;
+  }
+  vec4 still = SphereThrough(r0, r1, r2, scale, ClusterTexel(o));
+  vec4 bounds = Grown(still, reach);
+  vec4 cone = ClusterTexel(o + 4);
+  // Movement turns the triangles, which the cone does not know of.
+  if (Outside(bounds) ||
+      (reach <= 0.0 && Backfacing(cone, bounds, r0, r1, r2))) {
+    culled_count++;
+    return;
+  }
+  vec4 entry = vec4(float(drawable), float(cluster),
+                    is_displaced ? 1.0 : 0.0, 0.0);
+  if (Occluded(bounds)) {
+#ifdef VIRTUAL_GEOMETRY_SECOND_PASS
+    occluded_count++;
+    return;
+#else
+    uint slot = atomicAdd(counters.n[kCountOccludedClusters], 1u);
+    if (float(slot) < view.counts.z) {
+      lists.t[OccludedList() + int(slot)] = entry;
+      return;
+    }
+#endif
+  }
+  if (table_info.frame.z != 0u) {
+    RequestPages(cluster, info.x, r0, r1, r2, scale);
+  }
+  bool bricks = cone.w > kBrickMarker;
+  if (!bricks) triangle_count += uint(info.w + 0.5);
+  bool is_software =
+      is_displaced ||
+      (bricks ? PastNear(bounds) : IsSoftware(still, reach, info.w));
+  if (is_software) {
+    uint slot = atomicAdd(counters.n[kCountSoftware], 1u);
+    if (float(slot) < view.counts.z) {
+      lists.t[int(slot)] = entry;
+    } else {
+      atomicAdd(counters.n[kCountSoftwareDropped], 1u);
+    }
+  }
+  if (!is_software) {
+    uint slot = atomicAdd(counters.n[kCountHardware], 1u);
+    if (float(slot) < view.counts.w) {
+      lists.t[HardwareList() + int(slot)] = entry;
+    } else {
+      atomicAdd(counters.n[kCountHardwareDropped], 1u);
+    }
+  }
+}
+
+// The drawable and the node to walk from, for an entry of the pass's list.
+ivec2 TreeAt(int i) {
+#ifdef VIRTUAL_GEOMETRY_SECOND_PASS
+  return ivec2(int(occludedNodes.n[i * 2]), int(occludedNodes.n[i * 2 + 1]));
+#else
+  int mesh = int(drawables.t[i * kDrawableTexels + 3].z + 0.5);
+  return ivec2(i, int(MeshTexel(mesh * kMeshTexels + 1).w + 0.5));
+#endif
+}
+
+void main() {
+  int lane = int(gl_LocalInvocationID.x);
+  int groups = int(gl_NumWorkGroups.x);
+  int small = int(cluster_pass.info.y + 0.5);
+#ifdef VIRTUAL_GEOMETRY_SECOND_PASS
+  int count = min(int(counts.n[kCountOccludedNodes]),
+                  int(cluster_pass.info.x + 0.5));
+#else
+  int count = min(int(counts.n[kCountDrawables]), int(view.counts.y));
+#endif
+  // A lane to each small tree, then a workgroup to each large one.
+  for (int i = int(gl_GlobalInvocationID.x); i < count; i += groups * 64) {
+    ivec2 tree = TreeAt(i);
+    if (TreeItems(tree.y) > small) continue;
+    int o = tree.x * kDrawableTexels;
+    StartDrawable(tree.x);
+    vec4 r0 = drawables.t[o], r1 = drawables.t[o + 1], r2 = drawables.t[o + 2];
+    DescendLane(tree.y, tree.x, r0, r1, r2, ScaleOf(r0, r1, r2));
+  }
+  for (int i = int(gl_WorkGroupID.x); i < count; i += groups) {
+    ivec2 tree = TreeAt(i);
+    if (TreeItems(tree.y) <= small) continue;
+    int o = tree.x * kDrawableTexels;
+    StartDrawable(tree.x);
+    vec4 r0 = drawables.t[o], r1 = drawables.t[o + 1], r2 = drawables.t[o + 2];
+    Descend(tree.y, tree.x, r0, r1, r2, ScaleOf(r0, r1, r2), lane);
+  }
+  if (culled_count > 0u) {
+    atomicAdd(counters.n[kCountClustersCulled], culled_count);
+  }
+  if (occluded_count > 0u) {
+    atomicAdd(counters.n[kCountOccluded], occluded_count);
+  }
+  if (triangle_count > 0u) {
+    atomicAdd(counters.n[kCountTriangles], triangle_count);
+  }
+}

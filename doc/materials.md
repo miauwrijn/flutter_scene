@@ -1549,6 +1549,65 @@ See `examples/flutter_app/lib/example_raw_shader.dart` with
 
 ---
 
+# Shading virtual geometry
+
+A `VirtualGeometry` is rasterized in compute, and its material then shades the
+pixels it covers. `PhysicallyBasedMaterial` does that by itself. For another
+look, give it a `.fmat`:
+
+```dart
+material.virtualGeometryMaterial =
+    await loadFmatMaterial('assets/marble_geometry.fmat');
+```
+
+The file declares the parameters below, which the engine fills, next to its own:
+
+```
+blending: opaque,
+culling: none,
+writes_depth_override: true,
+writable_varyings: true,
+parameters: [
+  { type: float, name: geometry_material },
+  { type: vec2, name: geometry_tile_size },
+  { type: vec3, name: geometry_screen_corner },
+  { type: vec3, name: geometry_screen_right },
+  { type: vec3, name: geometry_screen_down },
+  { type: sampler2d, name: geometry_surface_a },
+  { type: sampler2d, name: geometry_surface_b },
+  { type: sampler2d, name: geometry_tiles, stage: vertex },
+],
+```
+
+```glsl
+vertex {
+  #include <virtual_geometry_tile_cull.glsl>
+
+  void Vertex(inout VertexInputs vertex) { PlaceGeometryTile(vertex); }
+}
+
+fragment {
+  #include <impostor_depth.glsl>
+  #include <virtual_geometry_surface.glsl>
+
+  void Surface(inout MaterialInputs material) {
+    GeometrySurface surface = ReadGeometrySurface();
+    ShadeGeometrySurface(surface);
+    material.depth_override =
+        WorldPosToClipDepth(surface.position, GetPassViewProjection());
+    material.normal = surface.normal;
+    material.base_color = vec4(surface.color, 1.0);
+    PrepareMaterial(material);
+  }
+}
+```
+
+`surface` holds the position, the normal, the vertex color, both texture
+channels, and the tangent. Neighboring pixels can lie on different surfaces, so
+use its `position_dx`, `uv_dx`, and so on in place of `dFdx`.
+`SampleGeometryTexture` and `PerturbGeometryNormal` do. The ordinary material
+still draws the simplified mesh, and sets the cutout, the sway, and the shadow.
+
 # Engine inputs on a raw `ShaderMaterial`
 
 A `ShaderMaterial` can declare the same per-frame engine textures a `.fmat`

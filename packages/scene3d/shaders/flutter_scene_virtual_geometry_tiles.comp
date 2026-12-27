@@ -1,0 +1,25 @@
+// Copies the bits of each screen tile into a texel of four 16 bit numbers,
+// which a float holds exactly, and clears them for the next frame.
+layout(local_size_x = 64) in;
+layout(std430) buffer;
+#include <virtual_geometry_counters.glsl>
+
+layout(binding = 5) buffer Counters { uint n[]; } counters;
+layout(binding = 1) writeonly buffer TileTexels { vec4 t[]; } texels;
+
+uniform GeometryTiles {
+  // x how many tiles.
+  vec4 info;
+}
+tile_info;
+
+void main() {
+  int t = int(gl_GlobalInvocationID.x);
+  if (t >= int(tile_info.info.x + 0.5)) return;
+  int o = kFirstTileBits + t * 2;
+  uint lo = counters.n[o], hi = counters.n[o + 1];
+  texels.t[t] = vec4(float(lo & 0xFFFFu), float(lo >> 16u),
+                     float(hi & 0xFFFFu), float(hi >> 16u));
+  counters.n[o] = 0u;
+  counters.n[o + 1] = 0u;
+}

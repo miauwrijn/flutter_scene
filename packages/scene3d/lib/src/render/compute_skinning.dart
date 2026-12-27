@@ -9,6 +9,7 @@ import 'package:scene3d/src/render/frame_transients.dart';
 import 'package:scene3d/src/render/render_scene.dart';
 import 'package:scene3d/src/render/uniform_slots.dart';
 import 'package:scene3d/src/skin.dart';
+import 'package:scene3d/src/virtual_geometry/cluster_geometry.dart';
 
 /// Whether skinned meshes may be skinned by a compute pass. Off draws every
 /// skinned mesh through the vertex shader, which renders the same.
@@ -118,7 +119,8 @@ class ComputeSkinning {
     if (item.skin == null ||
         item.jointsTexture == null ||
         item.morphWeights != null ||
-        geometry.runtimeType != SkinnedGeometry) {
+        (geometry.runtimeType != SkinnedGeometry &&
+            geometry is! ClusterGeometry)) {
       return null;
     }
     geometry as SkinnedGeometry;

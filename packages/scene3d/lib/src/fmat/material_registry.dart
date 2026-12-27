@@ -257,6 +257,29 @@ final class FmatMaterialRegistry {
       shaderLibrary,
       index.shaderBundleAssetKey,
     );
+    return _create(
+      sourcePath,
+      resolution,
+      shader: shader,
+      metadata: metadata,
+      vertexShaders: vertexShaders,
+      shaderLibrary: shaderLibrary,
+      factory: factory,
+      into: into,
+    );
+  }
+
+  FmatMaterial _create(
+    String sourcePath,
+    FmatMaterialResolution resolution, {
+    required gpu.Shader shader,
+    required Map<String, Object?> metadata,
+    required Map<String, gpu.Shader>? vertexShaders,
+    required gpu.ShaderLibrary shaderLibrary,
+    FmatMaterialFactory? factory,
+    FmatMaterial? into,
+  }) {
+    final index = resolution.index;
     final FmatMaterial material;
     if (into != null) {
       material = into
@@ -294,6 +317,18 @@ final class FmatMaterialRegistry {
       (entry) => shaderLibrary[entry],
     );
     _fmatSourcePaths[material] = sourcePath;
+    setInstanceFactory(
+      material,
+      () => _create(
+        sourcePath,
+        resolution,
+        shader: shader,
+        metadata: metadata,
+        vertexShaders: vertexShaders,
+        shaderLibrary: shaderLibrary,
+        factory: factory,
+      ),
+    );
     material.setVariantSource(
       index.package,
       resolution.entry.source ?? sourcePath,
@@ -481,6 +516,23 @@ String? fmatSourcePathOf(Object materialOrSky) =>
 @internal
 void setFmatSourcePath(Object materialOrSky, String sourcePath) {
   _fmatSourcePaths[materialOrSky] = sourcePath;
+}
+
+final Expando<FmatMaterial Function()> _instanceFactories = Expando(
+  'fmat instance factory',
+);
+
+/// Another material of the same `.fmat` as [material], with that file's own
+/// parameter values, or null when [material] was not loaded from one or has not
+/// loaded yet.
+@internal
+FmatMaterial? newInstanceOf(FmatMaterial material) =>
+    _instanceFactories[material]?.call();
+
+/// Sets what [newInstanceOf] makes for [material].
+@internal
+void setInstanceFactory(FmatMaterial material, FmatMaterial Function() create) {
+  _instanceFactories[material] = create;
 }
 
 /// {@category Materials}

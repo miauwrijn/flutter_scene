@@ -1,0 +1,70 @@
+// Culls the parts of each assembly, a workgroup to a job. A part is drawn
+// where the far mesh is too coarse to stand for it.
+layout(local_size_x = 64) in;
+#include <virtual_geometry_common.glsl>
+#include <virtual_geometry_tables.glsl>
+
+layout(binding = 10) readonly buffer Instances { vec4 t[]; } instances;
+layout(binding = 9) readonly buffer AssemblyJobs { vec4 t[]; } jobs;
+layout(binding = 2) writeonly buffer Drawables { vec4 t[]; } drawables;
+layout(binding = 5) buffer Counters { uint n[]; } counters;
+layout(binding = 6) readonly buffer ListCounts { uint n[]; } counts;
+layout(binding = 8) buffer PageRequests { uint n[]; } page_requests;
+
+#include <virtual_geometry_hierarchy.glsl>
+
+shared int job_instance;
+shared int job_part;
+
+void VisitItem(int placement, int context, vec4 m0, vec4 m1, vec4 m2,
+               float instance_scale) {
+  int o = placement * kPlacementTexels;
+  vec4 w0, w1, w2;
+  Compose(m0, m1, m2, PlacementTexel(o), PlacementTexel(o + 1),
+          PlacementTexel(o + 2), w0, w1, w2);
+  vec4 s = Grown(SphereThrough(w0, w1, w2, ScaleOf(w0, w1, w2),
+                               MeshTexel(job_part * kMeshTexels + 2)),
+                 reach);
+  if (Outside(s)) {
+    atomicAdd(counters.n[kCountPlacementsCulled], 1u);
+    return;
+  }
+  vec4 group = SphereThrough(m0, m1, m2, instance_scale, PlacementTexel(o + 4));
+  vec4 merge = PlacementTexel(o + 5);
+  if (Projected(merge.x * instance_scale, group) <= view.rule.x) return;
+  if (merge.y > 0.5) atomicMax(page_requests.n[int(merge.y + 0.5)], 1u);
+  uint slot = atomicAdd(counters.n[kCountDrawables], 1u);
+  if (float(slot) >= view.counts.y) {
+    atomicAdd(counters.n[kCountDrawablesDropped], 1u);
+    return;
+  }
+  int d = int(slot) * kDrawableTexels;
+  drawables.t[d] = w0;
+  drawables.t[d + 1] = w1;
+  drawables.t[d + 2] = w2;
+  drawables.t[d + 3] =
+      vec4(float(job_instance), float(placement), float(job_part), 0.0);
+  drawables.t[d + 4] = vec4(m0.w, m1.w, m2.w, reach);
+}
+
+void main() {
+  int lane = int(gl_LocalInvocationID.x);
+  int groups = int(gl_NumWorkGroups.x);
+  int count = min(int(counts.n[kCountAssemblyJobs]), int(view.counts.y));
+  for (int k = int(gl_WorkGroupID.x); k < count; k += groups) {
+    vec4 job = jobs.t[k];
+    int instance = int(job.x + 0.5);
+    int o = instance * kInstanceTexels;
+    int a = int(job.y + 0.5) * kAssemblyTexels;
+    vec4 m0 = instances.t[o], m1 = instances.t[o + 1], m2 = instances.t[o + 2];
+    reach = instances.t[o + 3].z;
+    barrier();
+    if (lane == 0) {
+      job_instance = instance;
+      job_part = int(AssemblyTexel(a).x + 0.5);
+    }
+    barrier();
+    Descend(int(AssemblyTexel(a + 1).y + 0.5), k, m0, m1, m2,
+            ScaleOf(m0, m1, m2), lane);
+  }
+}

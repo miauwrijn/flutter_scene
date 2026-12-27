@@ -183,6 +183,16 @@ const _frameworkShaderFiles = <String>[
   'view_vector.glsl',
   'volume3d.glsl',
   'wireframe.glsl',
+  'surface_sway.glsl',
+  'velocity_deformation.glsl',
+  'virtual_geometry_attributes.glsl',
+  'virtual_geometry_cluster_state.glsl',
+  'virtual_geometry_common.glsl',
+  'virtual_geometry_counters.glsl',
+  'virtual_geometry_index.glsl',
+  'virtual_geometry_tables.glsl',
+  'virtual_geometry_tile_bit.glsl',
+  'virtual_geometry_triangles.glsl',
 ];
 
 /// Exposed for testing so every framework `#include` is tracked for rebuilds.
@@ -277,7 +287,9 @@ Future<void> buildBundledPhysicalMaterials({
   materials: const [
     'assets/materials/physical_opaque.fmat',
     'assets/materials/physical_transmission.fmat',
+    'assets/materials/physical_virtual_geometry.fmat',
     'assets/materials/shadow_catcher.fmat',
+    'assets/materials/surface_sway.fmat',
   ],
   bundleName: 'physical',
   discoveryRoot: 'assets/',

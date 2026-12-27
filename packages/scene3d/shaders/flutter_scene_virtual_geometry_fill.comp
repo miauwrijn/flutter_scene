@@ -1,0 +1,16 @@
+// Fills a range of a buffer with one word.
+layout(local_size_x = 64) in;
+layout(std430) buffer;
+
+layout(binding = 0) writeonly buffer Target { uint words[]; } target;
+
+uniform GeometryFill {
+  // x the first word, y how many, z the value.
+  uvec4 range;
+}
+fill;
+
+void main() {
+  uint i = gl_GlobalInvocationID.x + gl_WorkGroupID.y * 65535u * 64u;
+  if (i < fill.range.y) target.words[fill.range.x + i] = fill.range.z;
+}

@@ -225,6 +225,11 @@ class ShadowEncoder {
         _cullScratchAabb
           ..copyFrom(bounds)
           ..transform(item.worldTransform);
+        final reach = item.material.surfaceReach;
+        if (reach > 0.0) {
+          _cullScratchAabb.min.sub(Vector3.all(reach));
+          _cullScratchAabb.max.add(Vector3.all(reach));
+        }
         if (!frustum.intersectsWithAabb3(_cullScratchAabb)) return;
         for (final plane in receiverPlanes) {
           if (_aabbOutsidePlane(_cullScratchAabb, plane)) return;

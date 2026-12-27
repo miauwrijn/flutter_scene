@@ -19,6 +19,20 @@
 * Shadows draw on devices whose texture size limit is below 8192, such as a Raspberry Pi 5, where a large shadow atlas failed to allocate.
 * `scaledResolutionDimension`, `createTransientTarget`, and `getHistoryTarget` accept an optional `minSize` (default `1`) so tiny glow chains can keep at least 2 px levels.
 * `RenderView.reversedDepth` and `RenderView.fitNearPlane` override the scene depth settings for one view, so a custom offscreen view can use the standard depth range and its camera's own near plane while the main view stays fitted and reversed.
+* `VirtualGeometry` splits a mesh into clusters at many levels of detail, and each view draws only the ones its pixels can show, so detail costs about as much as the screen has pixels. `VirtualGeometry.bake` makes one from triangles, `toBytes` and `fromBytes` store it, and it draws like any geometry with a `PhysicallyBasedMaterial`, instanced or not. `Scene.virtualGeometry` holds its settings, debug views and statistics. It keeps vertex colors, tangents and both texture channels, and reports its motion. It needs compute shaders, which WebGPU has on the web, and other devices draw a simplified mesh. MSAA does not work with it, so views that show it use temporal anti-aliasing instead.
+* `VirtualGeometry.bakeFoliage` bakes leaves, needles or grass, which merge and then turn into voxels from afar so that a crown stays as dense. `placements` stores one twig that stands many times, and `FoliageOptions` tunes the levels.
+* `VirtualGeometry.open` streams a mesh too large for memory, loading finer pages as views need them. `buildVirtualGeometry` splits a mesh from a `.glb` into pages in the build hook, `loadVirtualGeometry` opens it, and `VirtualGeometry.encodePages` makes the same files from a baked mesh. `VirtualGeometrySettings.streamingMemory` limits how much is kept.
+* Temporal anti-aliasing is sharper and calmer, most of all on leaves and other thin shapes. It samples the whole pixel, weighs each sample by where it lies, and no longer sharpens its own history. `jitterScale`, `minimumCurrentWeight` and `sharpness` of `TemporalAntiAliasingSettings` have new defaults.
+* `VirtualGeometry.open` streams foliage too, each group of leaves by itself. `VirtualGeometryInput.foliage` bakes it in the build hook.
+* `VirtualGeometry.bake` takes a `SurfaceDisplacement`, a height map that shapes the surface with real triangles. `VirtualGeometry.displacement` applies one while drawing instead, for maps that repeat over a large surface.
+* New `SkinnedVirtualGeometry` splits a skinned character into clusters that follow its joints and morph targets. `SkinnedVirtualGeometry.bakeGeometry` makes one from an imported mesh, and `encodePages` and `open` stream one.
+* `Scene.raycast` hits a `SkinnedVirtualGeometry` in its pose, and the pages of a streamed `VirtualGeometry` that are in memory.
+* `Scene.raycast` hits virtual geometry at full detail, and finds the triangle through its clusters rather than testing every one. `VirtualGeometry.tracedError` sets how detailed a mesh traced lighting sees.
+* `PhysicallyBasedMaterial.sway` takes a `SurfaceSway`, which moves meshes and virtual geometry as wind does, their shadows included.
+* `PhysicallyBasedMaterial.virtualGeometryMaterial` shades virtual geometry with a `.fmat` of your own.
+* Motion vectors include the sway of a `SurfaceSway`, also on an `InstancedMesh`, and the movement of morph targets.
+* Fix the motion vectors of moving meshes with morph targets, of characters whose mesh node is not at the origin, and of double-sided meshes seen from behind.
+* `.fmat` adds `writable_varyings: true`, which lets `Surface()` change the position, normal and view vector its lighting uses.
 
 ## 0.25.0
 

@@ -1,0 +1,143 @@
+// Shades the pixels that virtual geometry covers, as PhysicalOpaque does. It
+// takes one feature texture where that takes three.
+material {
+  name: "PhysicalVirtualGeometry",
+  shading_model: physical,
+  blending: opaque,
+  culling: none,
+  writes_depth_override: true,
+  writable_varyings: true,
+  parameters: [
+    { type: vec4, name: base_color_factor, default: [1, 1, 1, 1] },
+    { type: float, name: metallic_factor, default: 1 },
+    { type: float, name: roughness_factor, default: 1 },
+    { type: float, name: normal_scale, default: 1 },
+    { type: float, name: occlusion_strength, default: 1 },
+    { type: int, name: alpha_mode, default: 0 },
+    { type: float, name: alpha_cutoff, default: 0.5 },
+    { type: vec3, name: emissive_factor, default: [0, 0, 0] },
+    { type: float, name: emissive_strength, default: 1 },
+    { type: float, name: specular_factor, default: 1 },
+    { type: vec3, name: specular_color_factor, default: [1, 1, 1] },
+    { type: float, name: ior, default: 1.5 },
+    { type: float, name: clearcoat, default: 0 },
+    { type: float, name: clearcoat_roughness, default: 0 },
+    { type: vec2, name: clearcoat_normal_scale, default: [1, 1] },
+    { type: vec3, name: sheen_color, default: [0, 0, 0] },
+    { type: float, name: sheen_roughness, default: 0 },
+    { type: float, name: transmission, default: 0 },
+    { type: float, name: diffuse_transmission, default: 0 },
+    { type: vec3, name: diffuse_transmission_color, default: [1, 1, 1] },
+    { type: float, name: thickness, default: 0 },
+    { type: vec3, name: attenuation_color, default: [1, 1, 1] },
+    { type: float, name: attenuation_distance, default: 1000000000.0 },
+    { type: float, name: dispersion, default: 0 },
+    { type: float, name: iridescence, default: 0 },
+    { type: float, name: iridescence_ior, default: 1.3 },
+    { type: float, name: iridescence_thickness_minimum, default: 100 },
+    { type: float, name: iridescence_thickness_maximum, default: 400 },
+    { type: float, name: anisotropy, default: 0 },
+    { type: float, name: anisotropy_rotation, default: 0 },
+    { type: int, name: feature_a, default: 0 },
+    { type: vec4, name: base_color_uv_transform, default: [0, 0, 1, 1] },
+    { type: float, name: base_color_uv_rotation, default: 0 },
+    { type: int, name: base_color_uv_set, default: 0 },
+    { type: vec4, name: metallic_roughness_uv_transform, default: [0, 0, 1, 1] },
+    { type: float, name: metallic_roughness_uv_rotation, default: 0 },
+    { type: int, name: metallic_roughness_uv_set, default: 0 },
+    { type: vec4, name: normal_uv_transform, default: [0, 0, 1, 1] },
+    { type: float, name: normal_uv_rotation, default: 0 },
+    { type: int, name: normal_uv_set, default: 0 },
+    { type: vec4, name: feature_a_uv_transform, default: [0, 0, 1, 1] },
+    { type: float, name: feature_a_uv_rotation, default: 0 },
+    { type: int, name: feature_a_uv_set, default: 0 },
+    { type: sampler2d, name: base_color_texture, hint: default_white },
+    { type: sampler2d, name: metallic_roughness_texture, hint: default_white },
+    { type: sampler2d, name: normal_texture, hint: default_normal },
+    { type: sampler2d, name: feature_texture_a, hint: default_white },
+    { type: float, name: geometry_material, default: 0 },
+    { type: vec2, name: geometry_tile_size, default: [1, 1] },
+    { type: vec3, name: geometry_screen_corner, default: [0, 0, 0] },
+    { type: vec3, name: geometry_screen_right, default: [1, 0, 0] },
+    { type: vec3, name: geometry_screen_down, default: [0, 1, 0] },
+    { type: sampler2d, name: geometry_surface_a },
+    { type: sampler2d, name: geometry_surface_b },
+    { type: sampler2d, name: geometry_tiles, stage: vertex },
+  ],
+}
+
+vertex {
+  #include <virtual_geometry_tile_cull.glsl>
+
+  void Vertex(inout VertexInputs vertex) { PlaceGeometryTile(vertex); }
+}
+
+fragment {
+  #include <impostor_depth.glsl>
+  #include <virtual_geometry_surface.glsl>
+
+  void Surface(inout MaterialInputs material) {
+    GeometrySurface surface = ReadGeometrySurface();
+    ShadeGeometrySurface(surface);
+    material.depth_override =
+        WorldPosToClipDepth(surface.position, GetPassViewProjection());
+    if (surface.debug) {
+      material.base_color = vec4(0.0, 0.0, 0.0, 1.0);
+      material.emissive = surface.color;
+      material.specular_weight = 0.0;
+      PrepareMaterial(material);
+      return;
+    }
+
+    vec4 base = SampleGeometryTexture(base_color_texture,
+        SelectGeometryUv(surface, material_params.base_color_uv_set),
+                                      material_params.base_color_uv_transform,
+                                      material_params.base_color_uv_rotation);
+    material.base_color = vec4(SRGBToLinear(base.rgb) * surface.color *
+                                   material_params.base_color_factor.rgb,
+                               1.0);
+    vec4 metallic_roughness = SampleGeometryTexture(
+        metallic_roughness_texture,
+        SelectGeometryUv(surface, material_params.metallic_roughness_uv_set),
+        material_params.metallic_roughness_uv_transform,
+        material_params.metallic_roughness_uv_rotation);
+    material.metallic = clamp(
+        metallic_roughness.b * material_params.metallic_factor, 0.0, 1.0);
+    material.roughness =
+        clamp(metallic_roughness.g * material_params.roughness_factor,
+              kMinRoughness, 1.0);
+    material.normal = PerturbGeometryNormal(
+        normal_texture,
+        SelectGeometryUv(surface, material_params.normal_uv_set), material_params.normal_uv_transform,
+        material_params.normal_uv_rotation, material_params.normal_scale);
+    material.emissive = material_params.emissive_factor *
+                        material_params.emissive_strength;
+    material.specular_weight = material_params.specular_factor;
+    material.specular_color = material_params.specular_color_factor;
+    material.ior = material_params.ior;
+    material.clearcoat = material_params.clearcoat;
+    material.clearcoat_roughness = material_params.clearcoat_roughness;
+    material.clearcoat_normal = surface.normal;
+    material.sheen_color = material_params.sheen_color;
+    material.sheen_roughness = material_params.sheen_roughness;
+    material.diffuse_transmission = material_params.diffuse_transmission;
+    material.diffuse_transmission_color =
+        material_params.diffuse_transmission_color;
+    material.iridescence = material_params.iridescence;
+    material.iridescence_ior = material_params.iridescence_ior;
+    material.iridescence_thickness =
+        material_params.iridescence_thickness_maximum;
+
+    vec4 feature = SampleGeometryTexture(
+        feature_texture_a,
+        SelectGeometryUv(surface, material_params.feature_a_uv_set), material_params.feature_a_uv_transform,
+        material_params.feature_a_uv_rotation);
+    if (material_params.feature_a == 1) {
+      material.emissive *= SRGBToLinear(feature.rgb);
+    } else if (material_params.feature_a == 2) {
+      material.occlusion =
+          1.0 - (1.0 - feature.r) * material_params.occlusion_strength;
+    }
+    PrepareMaterial(material);
+  }
+}

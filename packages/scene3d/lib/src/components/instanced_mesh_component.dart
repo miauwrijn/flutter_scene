@@ -83,7 +83,8 @@ class InstancedMeshComponent extends Component {
         item.shadowStatic == node.shadowStatic &&
         item.shadowCastingMode == node.shadowCastingMode &&
         item.receivesShadows == node.receivesShadows &&
-        item.lightChannelMask == lightChannelMask) {
+        item.lightChannelMask == lightChannelMask &&
+        !item.hasNewReach) {
       return;
     }
     final frustumCulledChanged = item.frustumCulled != frustumCulled;
@@ -143,7 +144,7 @@ class InstancedMeshComponent extends Component {
     }
 
     final wasBounded = item.worldBounds != null;
-    final boundsChanged = boundsChangedByInput
+    final boundsChanged = boundsChangedByInput || item.hasNewReach
         ? item.refreshWorldBounds()
         : false;
     final isBounded = item.worldBounds != null;

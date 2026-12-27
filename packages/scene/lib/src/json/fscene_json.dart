@@ -1175,15 +1175,15 @@ Map<String, dynamic> _encodeEnvironmentEffects(EnvironmentEffectsSpec e) {
   };
   final taa = <String, dynamic>{
     if (e.temporalAntiAliasingEnabled) 'enabled': true,
-    if (e.temporalAntiAliasingMinimumCurrentWeight != 0.15)
+    if (e.temporalAntiAliasingMinimumCurrentWeight != 0.08)
       'minimumCurrentWeight': e.temporalAntiAliasingMinimumCurrentWeight,
     if (e.temporalAntiAliasingVarianceGamma != 1.2)
       'varianceGamma': e.temporalAntiAliasingVarianceGamma,
-    if (e.temporalAntiAliasingSharpness != 0.15)
+    if (e.temporalAntiAliasingSharpness != 0.25)
       'sharpness': e.temporalAntiAliasingSharpness,
     if (e.temporalAntiAliasingJitterSequenceLength != 11)
       'jitterSequenceLength': e.temporalAntiAliasingJitterSequenceLength,
-    if (e.temporalAntiAliasingJitterScale != 0.46)
+    if (e.temporalAntiAliasingJitterScale != 1.0)
       'jitterScale': e.temporalAntiAliasingJitterScale,
     if (e.temporalAntiAliasingObjectMotion) 'objectMotion': true,
     if (e.temporalAntiAliasingSkinnedMotion) 'skinnedMotion': true,
@@ -2141,13 +2141,13 @@ EnvironmentEffectsSpec _decodeEnvironmentEffects(Object? value) {
     globalIlluminationBakeOnly: gi['bakeOnly'] as bool? ?? false,
     temporalAntiAliasingEnabled: taa['enabled'] as bool? ?? false,
     temporalAntiAliasingMinimumCurrentWeight: _d(
-      taa['minimumCurrentWeight'] ?? 0.15,
+      taa['minimumCurrentWeight'] ?? 0.08,
     ),
     temporalAntiAliasingVarianceGamma: _d(taa['varianceGamma'] ?? 1.2),
-    temporalAntiAliasingSharpness: _d(taa['sharpness'] ?? 0.15),
+    temporalAntiAliasingSharpness: _d(taa['sharpness'] ?? 0.25),
     temporalAntiAliasingJitterSequenceLength:
         (taa['jitterSequenceLength'] as num?)?.toInt() ?? 11,
-    temporalAntiAliasingJitterScale: _d(taa['jitterScale'] ?? 0.46),
+    temporalAntiAliasingJitterScale: _d(taa['jitterScale'] ?? 1.0),
     temporalAntiAliasingObjectMotion: taa['objectMotion'] as bool? ?? false,
     temporalAntiAliasingSkinnedMotion: taa['skinnedMotion'] as bool? ?? false,
     smaaThreshold: _d(smaa['threshold'] ?? 0.1),

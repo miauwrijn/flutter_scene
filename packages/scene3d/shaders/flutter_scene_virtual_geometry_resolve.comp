@@ -1,0 +1,330 @@
+// Works out the visible surface of every pixel from the triangle that covers
+// it, by casting the pixel's ray at that triangle again. The materials shade
+// from the result (virtual_geometry_surface.glsl):
+//
+// A: the world position, and in w 2^20 (2^21 when a debug view replaces the
+//    material) plus the octahedral normal, 10 bits a component. 0 is empty.
+// B: the vertex color packed in 24 bits, the material's index plus 0.5 where
+//    its back shows, the texture coordinates.
+//
+// Where a mesh has either, A goes on for as many pixels again with the second
+// texture channel and the tangent, packed as 1 plus 2^22 where the bitangent's
+// sign is negative plus an octahedral direction, 11 bits a component. 0 is
+// none.
+#include <virtual_geometry_raster.glsl>
+#include <virtual_geometry_ids.glsl>
+#include <virtual_geometry_displacement.glsl>
+#include <virtual_geometry_tile_bit.glsl>
+
+// As they are, and then as they were in the last frame.
+layout(binding = 10) readonly buffer Instances { vec4 t[]; } instances;
+// A, B, and then the motion, which
+// flutter_scene_virtual_geometry_motion.frag reads.
+layout(binding = 13) writeonly buffer Surface { vec4 t[]; } surface;
+
+uniform GeometryResolve {
+  // From clip space to a point relative to the eye.
+  mat4 eye_inverse;
+  mat4 previous_view_projection;
+  // x the debug view, an index of VirtualGeometryDebugView, y 1 to write the
+  // motion, z the time of the last frame, w 1 to write the second half of A.
+  vec4 info;
+  // x the pixels of a segment of a displaced triangle.
+  vec4 displacement;
+}
+resolve;
+
+void DrawBigTriangle(int drawable, int triangle) {}
+bool MayDraw(int at, float nearest, float farthest) { return false; }
+void DrawPixel(int at, float dist, uint id) {}
+
+vec3 UnpackRgb(float rgb) {
+  return vec3(floor(rgb / 65536.0), mod(floor(rgb / 256.0), 256.0),
+              mod(rgb, 256.0)) / 255.0;
+}
+
+float PackRgb(vec3 c) {
+  vec3 q = floor(clamp(c, 0.0, 1.0) * 255.0 + 0.5);
+  return q.r * 65536.0 + q.g * 256.0 + q.b;
+}
+
+vec2 OctEncode(vec3 n) {
+  n /= (abs(n.x) + abs(n.y) + abs(n.z));
+  return n.z >= 0.0 ? n.xy
+                    : (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0,
+                                               n.y >= 0.0 ? 1.0 : -1.0);
+}
+
+// A number from 0 to 1 for a debug color. Integer math, since the sine of a
+// large index has no digits left.
+float IdHash(uint x) {
+  x = (x ^ (x >> 16)) * 0x7FEB352Du;
+  x = (x ^ (x >> 15)) * 0x846CA68Bu;
+  x ^= x >> 16;
+  return float(x >> 8) / 16777216.0;
+}
+
+vec3 DebugColor(float h) {
+  return 0.25 + 0.75 * vec3(fract(h * 7.31), fract(h * 3.17 + 0.3),
+                           fract(h * 5.53 + 0.6));
+}
+
+// How far a point moved on the screen because it was somewhere else in the last
+// frame.
+vec4 MotionOf(vec3 point, vec3 was) {
+  float depth = (view.view_projection * vec4(point, 1.0)).w;
+  mat4 from = resolve.previous_view_projection;
+  vec4 still = from * vec4(point, 1.0);
+  vec4 moved = from * vec4(was, 1.0);
+  vec2 delta = still.xy / max(still.w, 1e-6) - moved.xy / max(moved.w, 1e-6);
+  return vec4(delta.x * 0.5, -delta.y * 0.5, 1.0, depth);
+}
+
+// The same for a point on a rigid instance. before and now are how far its
+// material had moved it.
+vec4 RigidMotion(int instance, vec3 point, vec3 before, vec3 now) {
+  int o = instance * kInstanceTexels;
+  vec4 r0 = instances.t[o], r1 = instances.t[o + 1], r2 = instances.t[o + 2];
+  int before_at = int(table_info.frame.y) + o;
+  vec4 p0 = instances.t[before_at], p1 = instances.t[before_at + 1],
+       p2 = instances.t[before_at + 2];
+  if (r0 == p0 && r1 == p1 && r2 == p2 && before == now) {
+    return vec4(0.0, 0.0, 0.0, (view.view_projection * vec4(point, 1.0)).w);
+  }
+  mat3 m = mat3(r0.x, r1.x, r2.x, r0.y, r1.y, r2.y, r0.z, r1.z, r2.z);
+  vec3 local = inverse(m) * (point - now - vec3(r0.w, r1.w, r2.w));
+  return MotionOf(point, Apply(p0, p1, p2, local) + before);
+}
+
+// The matrix that normals go by, or a stretched instance would tilt them.
+mat3 NormalMatrixOf(vec4 r0, vec4 r1, vec4 r2) {
+  mat3 m = mat3(r0.x, r1.x, r2.x, r0.y, r1.y, r2.y, r0.z, r1.z, r2.z);
+  mat3 n = mat3(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1]));
+  return dot(m[0], n[0]) < 0.0 ? -n : n;
+}
+
+void main() {
+  int i = int(gl_GlobalInvocationID.x);
+  int w = int(view.target.x + 0.5), h = int(view.target.y + 0.5);
+  if (i >= w * h) return;
+  int at_b = resolve.info.w > 0.5 ? 2 * w * h : w * h;
+  int at_motion = at_b + w * h;
+  uint id = screen.d[IdWord(i)];
+  if (id == kIdNone) {
+    surface.t[i] = vec4(0.0);
+    surface.t[at_b + i] = vec4(0.0);
+    if (resolve.info.y > 0.5) surface.t[at_motion + i] = vec4(0.0);
+    return;
+  }
+  int k, t;
+  float cluster = 0.0;
+  bool is_software = true, is_brick = false;
+  vec3 brick_hit = vec3(0.0);
+  if ((id & 0xE0000000u) == kIdBrick) {
+    // Trace the brick again, for its voxel.
+    vec4 e = lists.t[int((id & 0x1FFFFFFFu) >> 7)];
+    k = int(e.x + 0.5);
+    cluster = e.y;
+    int o = int(e.y + 0.5) * kClusterTexels;
+    int first = UnpackIndex(ClusterTexel(o + 3).z);
+    Brick brick = BrickAt(k, UnpackIndex(ClusterTexel(o + 4).x) +
+                                 kBrickTriangles * int(id & 127u),
+                          first);
+    float dist;
+    int voxel;
+    vec3 at;
+    if (!BrickTrace(brick, vec2(float(i % w) + 0.5, float(i / w) + 0.5), dist,
+                    voxel, at)) {
+      voxel = brick.first_voxel;
+      at = vec3(2.0);
+    }
+    is_brick = true;
+    brick_hit = (brick.world_from_grid * vec4(at, 1.0)).xyz;
+    t = first + 2 * voxel;
+  } else if ((id & kIdHardware) == 0u) {
+    vec4 e = lists.t[int(id >> 7)];
+    k = int(e.x + 0.5);
+    cluster = e.y;
+    t = UnpackIndex(ClusterTexel(int(e.y + 0.5) * kClusterTexels + 3).z) +
+        int(id & 127u);
+  } else if ((id & kIdBig) == kIdHardware) {
+    vec4 e = lists.t[HardwareList() + int((id & 0x3FFFFFFFu) >> 7)];
+    k = int(e.x + 0.5);
+    cluster = e.y;
+    is_software = false;
+    t = UnpackIndex(ClusterTexel(int(e.y + 0.5) * kClusterTexels + 3).z) +
+        int(id & 127u);
+  } else {
+    int big = kFirstBig + 2 * int(id & 0x3FFFFFFFu);
+    k = int(counters.n[big]);
+    t = int(counters.n[big + 1]);
+    is_software = false;
+  }
+  vec3 c[3], n[3], col[3];
+  vec2 uvs[3];
+  float tangents[3];
+  for (int j = 0; j < 3; j++) {
+    vec4 p0, p1;
+    c[j] = CornerAt(k, t, j, uvs[j], p0, p1);
+    n[j] = UnpackNormal(p0.w);
+    col[j] = UnpackRgb(p1.z);
+    tangents[j] = p1.w;
+  }
+  // Cast the pixel's ray at the triangle.
+  int px = i - (i / w) * w, py = i / w;
+  vec2 ndc = vec2((float(px) + 0.5) / float(w) * 2.0 - 1.0,
+                  1.0 - (float(py) + 0.5) / float(h) * 2.0);
+  vec4 q = resolve.eye_inverse * vec4(ndc, 0.5, 1.0);
+  vec3 eye = view.eye.xyz;
+  vec3 dir = normalize(q.xyz / q.w);
+  vec3 e1 = c[1] - c[0], e2 = c[2] - c[0];
+  vec3 pv = cross(dir, e2);
+  float det = dot(e1, pv);
+  vec3 b = vec3(1.0 / 3.0);
+  vec3 hit = (c[0] + c[1] + c[2]) / 3.0;
+  if (abs(det) > 1e-12) {
+    float inv = 1.0 / det;
+    vec3 tv = eye - c[0];
+    float b1 = dot(tv, pv) * inv;
+    vec3 qv = cross(tv, e1);
+    float b2 = dot(dir, qv) * inv;
+    float along = dot(e2, qv) * inv;
+    if (along > 0.0) {
+      b = vec3(1.0 - b1 - b2, b1, b2);
+      hit = eye + dir * along;
+    }
+  }
+  if (is_brick) hit = brick_hit;
+  int o = k * kDrawableTexels;
+  vec4 r0 = drawables.t[o], r1 = drawables.t[o + 1], r2 = drawables.t[o + 2];
+  vec4 info = drawables.t[o + 3];
+  int mesh = int(info.z + 0.5);
+  int height_map = HeightMapOf(mesh);
+  if (height_map >= 0) {
+    // The depth says where the moved surface is.
+    float dist = uintBitsToFloat(screen.d[DepthWord(i)]);
+    hit = eye + dir * (dist / (view.view_projection * vec4(dir, 0.0)).w);
+    LoadSplit(k, t, mesh, height_map, resolve.displacement.x);
+    vec3 still = hit - SwayAt(k, hit, view.target.w);
+    b = SplitOrigin(inverse(mat3(r0.x, r1.x, r2.x, r0.y, r1.y, r2.y, r0.z,
+                                 r1.z, r2.z)) *
+                    (still - vec3(r0.w, r1.w, r2.w)));
+  }
+  int placement = int(floor(info.y + 0.5));
+  float shade = placement >= 0
+      ? PlacementTexel(placement * kPlacementTexels + 3).x : 1.0;
+  int material = int(MeshTexel(mesh * kMeshTexels + 1).x + 0.5);
+  mat3 m = mat3(r0.x, r1.x, r2.x, r0.y, r1.y, r2.y, r0.z, r1.z, r2.z);
+  bool mirrored = determinant(m) < 0.0;
+  int first_joint = FirstJoint(k);
+  PackedTriangle tri = TriangleAt(t);
+  vec3 normal = vec3(0.0);
+  if (first_joint >= 0) {
+    for (int j = 0; j < 3; j++) {
+      vec4 p0, p1, p2;
+      PoseAt(mesh, tri.v[j], first_joint, 0, p0, p1, p2);
+      vec3 moved, turned;
+      MorphAt(mesh, tri.v[j], first_joint, 0, moved, turned);
+      normal += b[j] * normalize(NormalMatrixOf(p0, p1, p2) * (n[j] + turned));
+    }
+  } else if (height_map >= 0) {
+    normal = NormalMatrixOf(r0, r1, r2) * DisplacedNormal(b);
+  } else {
+    normal = NormalMatrixOf(r0, r1, r2) *
+             (n[0] * b.x + n[1] * b.y + n[2] * b.z);
+  }
+  normal = dot(normal, normal) > 1e-24 ? normalize(normal) : -dir;
+  // A voxel keeps the mean normal of what it stands for. The back of a surface
+  // shades with the reversed one.
+  bool back = tri.code == 0 &&
+              (dot(cross(e1, e2), dir) > 0.0) != mirrored;
+  // The triangle may face away where the surface that rises from it does not.
+  if (height_map >= 0) {
+    back = MaterialTexel(material * kMaterialTexels).y > 0.5 &&
+           dot(normal, dir) > 0.0;
+  }
+  if (back) normal = -normal;
+  vec3 tint = instances.t[int(info.x + 0.5) * kInstanceTexels + 4].rgb;
+  vec3 color = (col[0] * b.x + col[1] * b.y + col[2] * b.z) * shade * tint;
+
+  int mode = int(resolve.info.x + 0.5);
+  if (mode == 1) {
+    color = DebugColor(IdHash(uint(cluster + 0.5) + 1u));
+  } else if (mode == 2) {
+    color = DebugColor(IdHash(uint(t) * 257u + 1u));
+  } else if (mode == 3) {
+    color = is_software ? vec3(0.1, 0.8, 0.2) : vec3(0.9, 0.15, 0.1);
+  } else if (mode == 4) {
+    color = DebugColor(IdHash(uint(k) + 1u));
+  } else if (mode == 5) {
+    float error = abs(ClusterTexel(int(cluster + 0.5) * kClusterTexels + 3).x);
+    float level = error <= 1e-6
+        ? 0.0 : clamp((log2(error) + 12.0) / 12.0, 0.0, 1.0);
+    color = clamp(vec3(1.5 - abs(4.0 * level - 3.0),
+                       1.5 - abs(4.0 * level - 2.0),
+                       1.5 - abs(4.0 * level - 1.0)), 0.0, 1.0);
+  }
+
+  vec2 oct = floor(clamp(OctEncode(normal) * 0.5 + 0.5, 0.0, 1.0) * 1023.0 +
+                   0.5);
+  surface.t[i] = vec4(hit, (mode > 0 ? 2.0 : 1.0) * 1048576.0 + oct.x * 1024.0 +
+                          oct.y);
+  surface.t[at_b + i] = vec4(PackRgb(color), float(material) + (back ? 0.5 : 0.0),
+                 uvs[0] * b.x + uvs[1] * b.y + uvs[2] * b.z);
+  if (resolve.info.w > 0.5) {
+    vec2 uv1 = vec2(0.0);
+    vec3 tangent = vec3(0.0);
+    float turn = 1.0;
+    for (int j = 0; j < 3; j++) {
+      uv1 += b[j] * SecondUvAt(mesh, tri.v[j]);
+      vec4 at = TangentAt(n[j], tangents[j]);
+      vec4 p0 = r0, p1 = r1, p2 = r2;
+      if (first_joint >= 0) {
+        PoseAt(mesh, tri.v[j], first_joint, 0, p0, p1, p2);
+      }
+      tangent += b[j] * vec3(dot(p0.xyz, at.xyz), dot(p1.xyz, at.xyz),
+                             dot(p2.xyz, at.xyz));
+      turn *= abs(at.w);
+      if (j == 0) turn *= at.w;
+    }
+    float packed = 0.0;
+    if (turn != 0.0 && dot(tangent, tangent) > 1e-20) {
+      vec2 e = floor(clamp(OctEncode(normalize(tangent)) * 0.5 + 0.5, 0.0,
+                           1.0) * 2047.0 + 0.5);
+      packed = 1.0 + e.x * 2048.0 + e.y +
+               ((turn < 0.0) != mirrored ? 4194304.0 : 0.0);
+    }
+    surface.t[w * h + i] = vec4(uv1, packed, 0.0);
+  }
+  if (resolve.info.y > 0.5) {
+    // Where the pixel's surface was baked, as the corners say. A voxel has only
+    // its center.
+    vec3 rest = vec3(0.0), was = vec3(0.0);
+    for (int j = 0; j < 3; j++) {
+      vec3 at = VertexPosition(mesh, tri.v[j]);
+      vec4 p0 = r0, p1 = r1, p2 = r2;
+      if (first_joint >= 0) {
+        vec3 moved, turned;
+        MorphAt(mesh, tri.v[j], first_joint, 1, moved, turned);
+        PoseAt(mesh, tri.v[j], first_joint, 1, p0, p1, p2);
+        was += b[j] * Apply(p0, p1, p2, at + moved);
+        MorphAt(mesh, tri.v[j], first_joint, 0, moved, turned);
+        at += moved;
+        PoseAt(mesh, tri.v[j], first_joint, 0, p0, p1, p2);
+      }
+      rest += b[j] * Apply(p0, p1, p2, at);
+    }
+    vec3 now = SwayAt(k, rest, view.target.w);
+    if (first_joint >= 0) {
+      was += SwayAt(k, was, resolve.info.z);
+      surface.t[at_motion + i] = MotionOf(hit, hit + was - rest - now);
+    } else {
+      surface.t[at_motion + i] = RigidMotion(
+          int(info.x + 0.5), hit, SwayAt(k, rest, resolve.info.z), now);
+    }
+  }
+  int bit = GeometryTileBit(material);
+  int tile = (py / 32) * ((w + 31) / 32) + px / 32;
+  atomicOr(counters.n[kFirstTileBits + tile * 2 + (bit >> 5)],
+           1u << uint(bit & 31));
+}

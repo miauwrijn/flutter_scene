@@ -417,6 +417,7 @@ class FmatDocument {
     this.alphaToCoverage = false,
     this.alphaHash = false,
     this.writesDepthOverride = false,
+    this.writableVaryings = false,
     this.depthNormalSurface = false,
     this.vertexDisplacesPosition = true,
     this.blendEquation,
@@ -472,6 +473,14 @@ class FmatDocument {
   /// (`writes_depth_override:`, default false), emitted as `gl_FragDepth` in
   /// color and depth/shadow passes. Opt-in so standard materials retain Early-Z.
   final bool writesDepthOverride;
+
+  /// Whether `Surface()` may move the fragment (`writable_varyings:`, default
+  /// false): `v_position`, `v_normal`, and `v_viewvector` can then be assigned,
+  /// and lighting, shadows, and fog use what `Surface()` left in them. For a
+  /// proxy that shades a surface other than its own polygons.
+  /// `GetWorldNormal()` returns `v_normal` as assigned, whichever way the proxy
+  /// faces.
+  final bool writableVaryings;
 
   /// Whether an opaque lit/physical material emits a `DepthNormalSurface`
   /// prepass shader (`depth_normal_surface:`, default false) so procedural

@@ -9,20 +9,58 @@ import 'package:scene3d/src/material/shader_interface.dart'
 /// on first request and only where the device supports compute, so a device
 /// without it never reads the bundle.
 abstract final class EngineComputeShaders {
-  static gpu.ShaderLibrary? _library;
-  static Future<void>? _loading;
-  static bool _failed = false;
+  static final EngineComputeBundle _shared = EngineComputeBundle._('compute');
+
+  /// The shaders of virtual geometry, in a bundle of their own that only an app
+  /// with a `VirtualGeometry` loads.
+  static final EngineComputeBundle virtualGeometry = EngineComputeBundle._(
+    'virtual_geometry',
+  );
+
+  /// See [EngineComputeBundle.request].
+  static gpu.ShaderLibrary? request() => _shared.request();
+
+  /// See [EngineComputeBundle.failed].
+  static bool get failed => _shared.failed;
+
+  /// See [EngineComputeBundle.pendingLoad].
+  static Future<void>? get pendingLoad => _shared.pendingLoad;
+
+  /// See [EngineComputeBundle.whenLoaded].
+  static Future<void> whenLoaded() => _shared.whenLoaded();
+
+  /// Forgets the libraries and any failure, so a test can drive the load from
+  /// a known state.
+  @visibleForTesting
+  static void debugReset() {
+    _shared._reset();
+    virtualGeometry._reset();
+  }
+}
+
+/// A bundle of compute shaders, loaded on first request.
+final class EngineComputeBundle {
+  EngineComputeBundle._(this._id);
+
+  final String _id;
+
+  gpu.ShaderLibrary? _library;
+  Future<void>? _loading;
+  bool _failed = false;
 
   /// The library once it has loaded, starting the load on the first call.
   /// Null on a device without compute, while loading, and after a failure,
   /// which is reported once. A caller falls back to its non-compute path
   /// whenever this is null.
-  static gpu.ShaderLibrary? request() {
+  gpu.ShaderLibrary? request() {
     if (_failed || !gpu.supportsCompute) return null;
     final library = _library;
     if (library != null) return library;
     _loading ??= _load().then<void>(
-      (loaded) => _library = loaded,
+      (loaded) {
+        _library = loaded;
+        _failed = loaded == null;
+      },
       onError: (Object error, StackTrace stack) {
         _failed = true;
         reportEngineError(
@@ -37,33 +75,33 @@ abstract final class EngineComputeShaders {
     return null;
   }
 
-  /// Whether the load failed, which leaves compute features unavailable for
-  /// the rest of the run.
-  static bool get failed => _failed;
+  /// Whether the load failed, which leaves the features that use it
+  /// unavailable for the rest of the run.
+  bool get failed => _failed;
 
   /// The load in flight, or null once it has landed or failed or before it
   /// starts.
-  static Future<void>? get pendingLoad =>
+  Future<void>? get pendingLoad =>
       _library == null && !_failed ? _loading : null;
 
   /// Waits for the load [request] starts. Completes at once on a device
   /// without compute.
-  static Future<void> whenLoaded() async {
+  Future<void> whenLoaded() async {
     // WebGPU knows whether it runs compute only once its device is up.
     await gpu.initializeGpuBackend();
     request();
     await _loading;
   }
 
-  static Future<gpu.ShaderLibrary> _load() async {
+  Future<gpu.ShaderLibrary?> _load() async {
     final key = (await loadGeneratedAssetIndex()).resolveFirstKey(
       GeneratedAssetFamily.shaderBundle,
-      'compute',
+      _id,
       package: engineAssetPackage,
     );
     if (key == null) {
       throw StateError(
-        'The engine compute shader bundle is missing. flutter_scene\'s build '
+        'The engine $_id shader bundle is missing. flutter_scene\'s build '
         'hook compiles it with the base bundle, so rebuild the app.',
       );
     }
@@ -79,10 +117,7 @@ abstract final class EngineComputeShaders {
     return library;
   }
 
-  /// Forgets the library and any failure, so a test can drive the load from a
-  /// known state.
-  @visibleForTesting
-  static void debugReset() {
+  void _reset() {
     _library = null;
     _loading = null;
     _failed = false;
