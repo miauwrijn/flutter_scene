@@ -1,0 +1,79 @@
+// Averages each patch with its neighbors along the surface, then blends the
+// result over time. The screen and the rays read this result. One invocation
+// per patch.
+
+layout(local_size_x = 64) in;
+
+layout(std430) buffer;
+
+#define PATCH_LOOKUP
+#define PATCH_RING
+#define PATCH_GEOMETRY
+#define PATCH_GEOMETRY_WRITE
+#define PATCH_LIGHT
+#define PATCH_LIGHT_WRITE
+#define PATCH_ESTIMATES
+#include <surface_cache.glsl>
+
+void main() {
+  uint index = gl_GlobalInvocationID.x;
+  if (index >= PatchCount()) return;
+  int slot = PatchSlot(index);
+  uint virtual_id = PatchWord(slot, kPatchVirtual);
+  uint rays = PatchWord(slot, kPatchRays);
+  if (virtual_id == 0u || rays == 0u) return;
+  int cascade = VirtualCascade(virtual_id - 1u);
+  float size = PatchSize(cascade);
+  vec4 anchor = patch_geometry.data[slot * 2 + 1];
+  vec3 normal = UnpackNormal(patch_geometry.data[slot * 2].w);
+  vec3 tangent;
+  vec3 bitangent;
+  TangentBasis(normal, tangent, bitangent);
+
+  // The neighbors are fixed per patch. A new selection every frame would make
+  // static light flicker.
+  uint seed = HashWord(virtual_id * 1664525u + 11u);
+  float weight_sum = min(float(rays), 256.0);
+  vec4 sum[3];
+  for (int i = 0; i < 3; i++) {
+    sum[i] = patch_estimates.data[slot * 5 + i] * weight_sum;
+  }
+  int samples = int(cache_info.filtering.y);
+  float reach = cache_info.filtering.z;
+  // A new patch averages more neighbors over a larger radius.
+  if (rays < 512u) {
+    samples *= rays <= 64u ? 4 : 2;
+    reach = max(reach, min(2.0 * reach, 1.5));
+  }
+  bool seen = PatchInView(slot);
+  float turn = RandomUnit(seed);
+  uint bin = (virtual_id - 1u) & 15u;
+  ivec3 cell = UnpackCell(PatchWord(slot, kPatchCell), cascade);
+  for (int i = 0; i < samples; i++) {
+    vec2 offset = DiskPoint(i, samples, turn) * reach * size;
+    ivec3 at = PatchCell(
+        anchor.xyz + tangent * offset.x + bitangent * offset.y, normal,
+        cascade);
+    if (at == cell || !IsNeighborOpen(slot, at - cell)) continue;
+    int other = FindPatchAt(at, cascade, bin);
+    if (other < 0) continue;
+    float weight = min(float(PatchWord(other, kPatchRays)), 256.0);
+    for (int k = 0; k < 3; k++) {
+      sum[k] += patch_estimates.data[other * 5 + k] * weight;
+    }
+    weight_sum += weight;
+  }
+
+  // The first result is shown as it is, and later ones are blended in.
+  bool shown = anchor.w != 0.0;
+  float blend = shown && cache_info.filtering.w > 0.5
+                    ? clamp(1.0 / (1.0 + float(rays) * 0.03125), 0.08, 0.4)
+                    : 1.0;
+  for (int i = 0; i < 3; i++) {
+    patch_light.data[slot * 3 + i] =
+        mix(shown ? patch_light.data[slot * 3 + i] : vec4(0.0),
+            sum[i] / weight_sum, blend);
+  }
+  float settled = clamp(float(rays) / 384.0, 0.02, 1.0);
+  patch_geometry.data[slot * 2 + 1].w = seen ? settled : -settled;
+}

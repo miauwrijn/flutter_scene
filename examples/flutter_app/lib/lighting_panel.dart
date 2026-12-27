@@ -12,6 +12,7 @@ import 'package:vector_math/vector_math.dart' as vm;
 
 import 'environment_menu.dart';
 import 'example_panel.dart';
+import 'example_settings.dart';
 
 /// The lighting controls panel. Owns its state and applies every change to
 /// [scene]; environments resolve through [selector] (shared with any other
@@ -29,10 +30,16 @@ class LightingPanel extends StatefulWidget {
     this.initialExposure = 1.0,
     this.initialIblIntensity = 1.0,
     this.initialRotationDegrees,
+    this.settings,
   });
 
   final Scene scene;
   final EnvironmentSelector selector;
+
+  /// The settings the example applies to the scene on every frame, if it does.
+  /// The exposure and intensity sliders then show and change these, since a
+  /// value set on the scene would last one frame.
+  final ExampleSettings Function()? settings;
 
   /// Whether the skybox starts enabled.
   final bool showSkybox;
@@ -69,8 +76,11 @@ class LightingPanel extends StatefulWidget {
 class _LightingPanelState extends State<LightingPanel> {
   late bool _showSkybox = widget.showSkybox;
   final EnvironmentSkySource _skySource = EnvironmentSkySource();
-  late double _exposure = widget.initialExposure;
-  late double _environmentIntensity = widget.initialIblIntensity;
+  late double _exposure =
+      widget.settings?.call().exposure ?? widget.initialExposure;
+  late double _environmentIntensity =
+      widget.settings?.call().environmentIntensity ??
+      widget.initialIblIntensity;
   late double _envRotationX = widget.initialRotationDegrees?.x ?? 0.0;
   late double _envRotationY = widget.initialRotationDegrees?.y ?? 0.0;
   late double _envRotationZ = widget.initialRotationDegrees?.z ?? 0.0;
@@ -181,21 +191,25 @@ class _LightingPanelState extends State<LightingPanel> {
           ],
           LabeledSlider(
             label: 'Exposure',
-            value: _exposure,
+            value: widget.settings?.call().exposure ?? _exposure,
             min: 0.1,
             max: 8.0,
             onChanged: (value) => setState(() {
               _exposure = value;
+              widget.settings?.call().exposure = value;
               widget.scene.exposure = value;
             }),
           ),
           LabeledSlider(
             label: 'IBL intensity',
-            value: _environmentIntensity,
+            value:
+                widget.settings?.call().environmentIntensity ??
+                _environmentIntensity,
             min: 0.0,
             max: 4.0,
             onChanged: (value) => setState(() {
               _environmentIntensity = value;
+              widget.settings?.call().environmentIntensity = value;
               widget.scene.environmentIntensity = value;
             }),
           ),

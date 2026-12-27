@@ -50,5 +50,61 @@
   "VirtualShadowMarksFragment": {
     "type": "fragment",
     "file": "shaders/flutter_scene_virtual_shadow_marks.frag"
+  },
+  "SurfaceCacheBegin": {
+    "type": "compute",
+    "file": "shaders/flutter_scene_surface_cache_begin.comp"
+  },
+  "SurfaceCacheEvict": {
+    "type": "compute",
+    "file": "shaders/flutter_scene_surface_cache_evict.comp"
+  },
+  "SurfaceCacheAllocate": {
+    "type": "compute",
+    "file": "shaders/flutter_scene_surface_cache_allocate.comp"
+  },
+  "SurfaceCacheDefrag": {
+    "type": "compute",
+    "file": "shaders/flutter_scene_surface_cache_defrag.comp"
+  },
+  "SurfaceCacheLights": {
+    "type": "compute",
+    "file": "shaders/flutter_scene_surface_cache_lights.comp"
+  },
+  "SurfaceCacheSelect": {
+    "type": "compute",
+    "file": "shaders/flutter_scene_surface_cache_select.comp"
+  },
+  "SurfaceCacheTrace": {
+    "type": "compute",
+    "file": "shaders/flutter_scene_surface_cache_trace.comp"
+  },
+  "SurfaceCacheTraceCube": {
+    "type": "compute",
+    "file": "shaders/flutter_scene_surface_cache_trace_cube.comp"
+  },
+  "SurfaceCacheEstimate": {
+    "type": "compute",
+    "file": "shaders/flutter_scene_surface_cache_estimate.comp"
+  },
+  "SurfaceCacheFilter": {
+    "type": "compute",
+    "file": "shaders/flutter_scene_surface_cache_filter.comp"
+  },
+  "SurfaceCacheLookup": {
+    "type": "compute",
+    "file": "shaders/flutter_scene_surface_cache_lookup.comp"
+  },
+  "SurfaceCacheDenoise": {
+    "type": "compute",
+    "file": "shaders/flutter_scene_surface_cache_denoise.comp"
+  },
+  "SurfaceCacheResolve": {
+    "type": "compute",
+    "file": "shaders/flutter_scene_surface_cache_resolve.comp"
+  },
+  "SurfaceCacheDebugFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_surface_cache_debug.frag"
   }
 }

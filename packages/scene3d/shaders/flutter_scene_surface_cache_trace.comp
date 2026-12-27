@@ -1,0 +1,360 @@
+// Traces the rays of the patches, one invocation per ray, and shades what they
+// hit.
+//
+// Light is sampled in three parts. Sky, sun bounce, and cached light come from
+// rays spread uniformly over the hemisphere. A cosine distribution would not
+// help, since the harmonics hold the light before the cosine. Emissive
+// triangles are also sampled directly, combined with the hemisphere rays by
+// multiple importance sampling. The bounce of point and spot lights comes from
+// connecting to a point where one of the light rays landed.
+
+layout(local_size_x = 64) in;
+
+layout(std430) buffer;
+
+#define FLUTTER_SCENE_NO_DERIVATIVES
+
+#include <diffuse_sh.glsl>
+#include <texture.glsl>
+
+// Five buffers here and three for the scene make the eight that WebGPU
+// guarantees.
+#define PATCH_LOOKUP
+#define PATCH_LOOKUP_WRITE
+#define PATCH_RING
+#define PATCH_RING_WRITE
+#define PATCH_GEOMETRY
+#define PATCH_GEOMETRY_WRITE
+#define PATCH_LIGHT
+#define PATCH_ESTIMATES
+#define PATCH_ESTIMATES_WRITE
+#include <surface_cache.glsl>
+#include <surface_cache_request.glsl>
+
+uniform RadianceSampler prefiltered_radiance;
+// The environment's diffuse coefficients, row 0.
+uniform highp sampler2D diffuse_coefficients;
+
+#include <surface_cache_scene.glsl>
+
+const float kUniformHemisphere = 0.15915494;
+
+// Light rays a patch ray considers before it connects to one.
+const int kLightCandidates = 8;
+
+// The cached irradiance over pi at a surface, with how converged the patch is
+// in w. Beyond the cascades, the irradiance of the environment.
+vec4 CachedIrradiance(vec3 position, vec3 normal) {
+  int slot = FindLitPatch(position, normal);
+  if (slot >= 0) {
+    vec4 anchor = patch_geometry.data[slot * 2 + 1];
+    float size = PatchSize(VirtualCascade(PatchWord(slot, kPatchVirtual) - 1u));
+    // The patch lies behind a wall, so its light does not apply.
+    if (IsWalledOff(anchor.xyz, position, normal, size)) return vec4(0.0);
+    return vec4(PatchIrradiance(slot, normal), abs(anchor.w));
+  }
+  if (CascadeOf(position, normal) >= 0) return vec4(0.0);
+  return vec4(max(EvaluateDiffuseSH(diffuse_coefficients,
+                                    EnvironmentTransform() * normal, 0),
+                  vec3(0.0)) *
+                  EnvironmentIntensity(),
+              1.0);
+}
+
+// The world-space edges of a hit triangle.
+void WorldEdges(int triangle, int instance, out vec3 e1, out vec3 e2,
+                out mat3 to_world) {
+  vec3 r0 = InstanceRow(instance * 4).xyz;
+  vec3 r1 = InstanceRow(instance * 4 + 1).xyz;
+  vec3 r2 = InstanceRow(instance * 4 + 2).xyz;
+  vec3 c0 = cross(r1, r2);
+  float scale = 1.0 / dot(r0, c0);
+  to_world = mat3(c0 * scale, cross(r2, r0) * scale, cross(r0, r1) * scale);
+  e1 = to_world * BlasTriangleRow(triangle * 4 + 1).xyz;
+  e2 = to_world * BlasTriangleRow(triangle * 4 + 2).xyz;
+}
+
+// The solid angle density of sampling the point [distance] away on an emissive
+// triangle, where [cosine] is between its normal and the ray.
+float EmissivePdf(vec3 e1, vec3 e2, float distance, float cosine) {
+  float area = 0.5 * length(cross(e1, e2));
+  return distance * distance /
+         max(cosine * area * trace_info.emissive.z, 1e-9);
+}
+
+// Picks an emissive triangle uniformly, then a uniform point on it.
+Hit PickEmissive(inout uint seed, out vec3 position, out vec3 e1,
+                 out vec3 e2) {
+  float pick = floor(RandomUnit(seed) * trace_info.emissive.z);
+  int first = int(trace_info.emissive.x);
+  int low = 0;
+  int high = int(trace_info.emissive.y) - 1;
+  for (int i = 0; i < 24 && low < high; i++) {
+    int middle = (low + high + 1) / 2;
+    if (scene_records.data[first + middle].y <= pick) {
+      low = middle;
+    } else {
+      high = middle - 1;
+    }
+  }
+  vec4 record = scene_records.data[first + low];
+  Hit hit;
+  hit.instance = int(record.x);
+  hit.triangle =
+      int(InstanceRow(hit.instance * 4 + 3).y) + int(pick - record.y);
+  float root = sqrt(RandomUnit(seed));
+  hit.barycentric = vec2(root * (1.0 - RandomUnit(seed)), 0.0);
+  hit.barycentric.y = root - hit.barycentric.x;
+  hit.t = 0.0;
+  mat3 to_world;
+  WorldEdges(hit.triangle, hit.instance, e1, e2, to_world);
+  vec3 offset = vec3(InstanceRow(hit.instance * 4).w,
+                     InstanceRow(hit.instance * 4 + 1).w,
+                     InstanceRow(hit.instance * 4 + 2).w);
+  position = to_world * (BlasTriangleRow(hit.triangle * 4).xyz - offset) +
+             e1 * hit.barycentric.x + e2 * hit.barycentric.y;
+  return hit;
+}
+
+// Tests whether a wall separates the patch from one of its neighbors, a
+// different one per ray and frame, and records the result in both patches.
+void UpdateOpenNeighbor(int slot, uint virtual_id, uint turn, vec3 normal,
+                        float size) {
+  int bit = int(turn % 27u);
+  if (bit == 13) return;
+  int cascade = VirtualCascade(virtual_id - 1u);
+  ivec3 step = ivec3(bit % 3, (bit / 3) % 3, bit / 9) - 1;
+  ivec3 cell = UnpackCell(PatchWord(slot, kPatchCell), cascade);
+  int other = FindPatchAt(cell + step, cascade, (virtual_id - 1u) & 15u);
+  if (other < 0) return;
+  int mine = slot * kPatchWords + kPatchOpenNeighbors;
+  int its = other * kPatchWords + kPatchOpenNeighbors;
+  uint my_bit = 1u << uint(bit);
+  uint its_bit = 1u << uint(26 - bit);
+  if (IsWalledOff(patch_geometry.data[slot * 2 + 1].xyz,
+                patch_geometry.data[other * 2 + 1].xyz, normal, size)) {
+    atomicAnd(patch_ring.data[mine], ~my_bit);
+    atomicAnd(patch_ring.data[its], ~its_bit);
+  } else {
+    atomicOr(patch_ring.data[mine], my_bit);
+    atomicOr(patch_ring.data[its], its_bit);
+  }
+}
+
+// The result of a ray: its direction, the light found, and light that counts
+// only if the shadow ray is not blocked. A negative [settled] discards it.
+struct Sample {
+  vec3 direction;
+  float settled;
+  vec3 radiance;
+  vec3 shadowed;
+  vec3 shadow_origin;
+  vec3 to_light;
+  float distance;
+};
+
+// Samples the hemisphere.
+void SampleHemisphere(vec3 direction, float size, uint rank, uint ray,
+                      float rays, float aimed, inout uint seed,
+                      inout Sample found) {
+  vec3 origin = found.shadow_origin;
+  found.direction = direction;
+  Hit hit = Trace(origin, direction, kNoHit, false);
+  if (hit.triangle < 0) {
+    found.radiance = SkyRadiance(direction);
+    return;
+  }
+  HitSurface surface = ReadHitSurface(hit);
+  vec3 normal = surface.normal;
+  if (dot(normal, direction) > 0.0) {
+    if (!surface.double_sided) {
+      // Hit the back of a one-sided face, so the ray started inside geometry. A
+      // nearby hit is discarded, and a distant one counts as dark.
+      found.settled = hit.t < size ? -1.0 : 1.0;
+      return;
+    }
+    normal = -normal;
+  }
+  vec3 albedo;
+  vec3 emission;
+  ReadHitMaterial(hit, surface, albedo, emission);
+  vec3 position = origin + direction * hit.t;
+  if (aimed > 0.0 && max(emission.r, max(emission.g, emission.b)) > 0.0) {
+    vec3 e1;
+    vec3 e2;
+    mat3 to_world;
+    WorldEdges(hit.triangle, hit.instance, e1, e2, to_world);
+    float spread_pdf = rays * kUniformHemisphere;
+    float aimed_pdf =
+        aimed * EmissivePdf(e1, e2, hit.t, -dot(normal, direction));
+    emission *= spread_pdf / (spread_pdf + aimed_pdf);
+  }
+  found.radiance = emission;
+  if (cache_info.sampling.w > 0.5) {
+    vec4 cached = CachedIrradiance(position, normal);
+    // Limited, since the bounces between two white walls would not converge.
+    found.radiance += min(albedo, vec3(0.95)) * cached.rgb;
+    found.settled = cached.a;
+  }
+  if (float(rank) < cache_info.sampling.z &&
+      ((ray + CacheFrame()) & 3u) == 0u) {
+    RequestPatch(position, normal, rank + 1u);
+  }
+  // The sun or, at random, another directional light.
+  found.shadow_origin = position + normal * (1e-3 * (1.0 + hit.t * 1e-2));
+  int extra = DirectionalLightCount();
+  int pick = min(int(RandomUnit(seed) * float(extra + 1)), extra);
+  vec3 irradiance;
+  if (pick == 0) {
+    found.to_light = trace_info.sun_direction.xyz;
+    irradiance = trace_info.sun_radiance.rgb *
+                 (trace_info.sun_direction.w *
+                  max(dot(normal, found.to_light), 0.0));
+  } else {
+    irradiance =
+        PunctualLightIrradiance(pick - 1, found.shadow_origin, normal,
+                                found.to_light, found.distance);
+  }
+  found.shadowed = irradiance * albedo * (0.31830989 * float(extra + 1));
+}
+
+// Connects to a point where a light ray landed, picked from a few candidates in
+// proportion to their unshadowed light (resampled importance sampling).
+void SampleLightRays(vec3 normal, float size, float connected,
+                     inout uint seed, inout Sample found) {
+  int light_rays = LightRayCount();
+  float total = 0.0;
+  float kept = 0.0;
+  vec3 leaving = vec3(0.0);
+  int stride = max(light_rays / kLightCandidates, 1);
+  int start = min(int(RandomUnit(seed) * float(light_rays)), light_rays - 1);
+  // Limits the inverse square falloff for points next to the patch.
+  float reach = 0.25 * size;
+  for (int k = 0; k < kLightCandidates; k++) {
+    int row = LightRayRow((start + k * stride) % light_rays);
+    vec4 landed = patch_estimates.data[row];
+    vec3 light = patch_estimates.data[row + 1].rgb;
+    vec3 offset = landed.xyz - found.shadow_origin;
+    float squared = max(dot(offset, offset), 1e-8);
+    vec3 way = offset * inversesqrt(squared);
+    float facing = dot(way, normal);
+    float cosine = -dot(way, UnpackNormal(landed.w));
+    if (facing <= 0.0 || cosine <= 0.0) continue;
+    light *= cosine / max(squared, reach * reach);
+    float weight = ProbeLuminance(light) * (0.5 + facing);
+    total += weight;
+    if (weight > 0.0 && RandomUnit(seed) * total <= weight) {
+      kept = weight;
+      leaving = light;
+      found.to_light = way;
+      found.distance = sqrt(squared) * 0.999;
+    }
+  }
+  if (kept <= 0.0) return;
+  float lights = float(PunctualLightCount() - DirectionalLightCount());
+  found.direction = found.to_light;
+  found.shadowed = leaving * (total / kept * kUniformHemisphere * lights /
+                              (float(kLightCandidates) * connected));
+}
+
+// Samples a point on an emissive triangle.
+void SampleEmissive(vec3 normal, float rays, float aimed, inout uint seed,
+                    inout Sample found) {
+  vec3 target;
+  vec3 e1;
+  vec3 e2;
+  Hit hit = PickEmissive(seed, target, e1, e2);
+  vec3 offset = target - found.shadow_origin;
+  float distance = sqrt(max(dot(offset, offset), 1e-8));
+  vec3 way = offset / distance;
+  if (dot(way, normal) <= 0.0) return;
+  HitSurface surface = ReadHitSurface(hit);
+  float cosine = -dot(surface.normal, way);
+  if (surface.double_sided) cosine = abs(cosine);
+  if (cosine <= 1e-4) return;
+  vec3 albedo;
+  vec3 emission;
+  ReadHitMaterial(hit, surface, albedo, emission);
+  float spread_pdf = rays * kUniformHemisphere;
+  float aimed_pdf = aimed * EmissivePdf(e1, e2, distance, cosine);
+  found.direction = way;
+  found.to_light = way;
+  found.distance = distance * 0.999;
+  found.shadowed = emission * (kUniformHemisphere / (spread_pdf + aimed_pdf));
+}
+
+void main() {
+  uint index = gl_GlobalInvocationID.x;
+  if (index >= min(patch_ring.rays, uint(cache_info.screen.w))) return;
+  uint job = patch_ring.data[PatchCapacity() * kPatchWords + int(index)];
+  int slot = int(job & 0x3FFFFu);
+  uint ray = job >> 18u;
+  uint counts = PatchWord(slot, kPatchRayCounts);
+  uint rays = counts & 255u;
+  uint connected = (counts >> 8u) & 255u;
+  uint aimed = counts >> 16u;
+  uint virtual_id = PatchWord(slot, kPatchVirtual);
+  // A patch that got no rays leaves old entries behind. They may refer to a
+  // patch that has no rays this frame or no longer exists.
+  if (virtual_id == 0u || ray >= rays + connected + aimed ||
+      PatchWord(slot, kPatchFirstRay) + ray != index) {
+    return;
+  }
+  uint frame = CacheFrame();
+
+  vec4 origin = patch_geometry.data[slot * 2];
+  vec3 normal = UnpackNormal(origin.w);
+  float size = PatchSize(VirtualCascade(virtual_id - 1u));
+  uint seed = HashWord(virtual_id * 2246822519u + frame * 3266489917u);
+  UpdateOpenNeighbor(slot, virtual_id,
+                     ray + frame * uint(cache_info.sampling.x), normal, size);
+  Sample found;
+  found.direction = normal;
+  found.settled = 1.0;
+  found.radiance = vec3(0.0);
+  found.shadowed = vec3(0.0);
+  found.shadow_origin = origin.xyz + normal * (0.01 * min(size, 0.5));
+  found.to_light = normal;
+  found.distance = kNoHit;
+  if (ray < rays) {
+    // Points of the R2 low-discrepancy sequence (M. Roberts 2018), with a
+    // random offset per patch. It covers the hemisphere evenly within a frame
+    // and across frames, which converges much faster than independent points.
+    // The steps are fractions of 2^32, so integer overflow does the wrapping.
+    uint turn = frame * rays + ray;
+    uint begin = HashWord(virtual_id * 1597334677u);
+    float up =
+        float((turn * 3242174889u + begin) >> 8u) / 16777216.0;
+    float angle = 6.28318531 *
+                  float((turn * 2447445414u + HashWord(begin)) >> 8u) /
+                  16777216.0;
+    seed ^= HashWord(ray + 17u);
+    vec3 tangent;
+    vec3 bitangent;
+    TangentBasis(normal, tangent, bitangent);
+    float across = sqrt(max(1.0 - up * up, 0.0));
+    vec3 direction = normalize(tangent * (across * cos(angle)) +
+                               bitangent * (across * sin(angle)) +
+                               normal * max(up, 1e-3));
+    uint rank_word = PatchWord(slot, kPatchRank);
+    uint rank = frame - PatchWord(slot, kPatchSeen) <= 8u
+                    ? 0u
+                    : max(rank_word & 255u, 1u);
+    SampleHemisphere(direction, size, rank, ray, float(rays), float(aimed),
+                     seed, found);
+  } else {
+    seed ^= HashWord(ray + 17u);
+    if (ray < rays + connected) {
+      SampleLightRays(normal, size, float(connected), seed, found);
+    } else {
+      SampleEmissive(normal, float(rays), float(aimed), seed, found);
+    }
+  }
+  if (max(found.shadowed.r, max(found.shadowed.g, found.shadowed.b)) > 0.0 &&
+      !Occluded(found.shadow_origin, found.to_light, found.distance)) {
+    found.radiance += found.shadowed;
+  }
+  int row = PatchRayRow(int(index));
+  patch_estimates.data[row] = vec4(found.direction, found.settled);
+  patch_estimates.data[row + 1] = vec4(found.radiance, 0.0);
+}

@@ -1,0 +1,35 @@
+// Begins the frame for the patch ring: advances its tail past evicted patches
+// and decides how many patches the defragmentation moves.
+
+layout(local_size_x = 1) in;
+
+layout(std430) buffer;
+
+#define PATCH_RING
+#define PATCH_RING_WRITE
+#include <surface_cache.glsl>
+
+// Counters are reduced by this once they pass it. A multiple of every capacity,
+// so slots stay the same.
+const uint kWrap = 0x40000000u;
+
+void main() {
+  // CacheInfo must be read here. WebGPU drops an unused uniform from the
+  // pipeline layout, and the engine always binds it.
+  uint span = min(patch_ring.used - patch_ring.tail, uint(PatchCapacity()));
+  uint freed = min(patch_ring.oldest, span);
+  uint live = patch_ring.live;
+  uint tail = patch_ring.tail + freed;
+  uint wrap = tail >= kWrap ? kWrap : 0u;
+  patch_ring.tail = tail - wrap;
+  patch_ring.used = patch_ring.used - wrap;
+  patch_ring.head = patch_ring.used;
+  span -= freed;
+  patch_ring.moving = span > live ? min(kPatchMoves, span) : 0u;
+  patch_ring.live_before = live;
+  patch_ring.live = 0u;
+  patch_ring.wanted_before = patch_ring.wanted;
+  patch_ring.wanted = 0u;
+  patch_ring.rays = 0u;
+  patch_ring.oldest = 0xFFFFFFFFu;
+}

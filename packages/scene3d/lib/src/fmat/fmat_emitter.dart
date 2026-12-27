@@ -951,13 +951,7 @@ void _writeDepthSurfaceMain(
       sb.writeln('  vec4 base_color_uv_rotation;');
       sb.writeln('}');
       sb.writeln('info;');
-      sb.writeln('vec2 DepthSurfaceOctEncode(vec3 n) {');
-      sb.writeln('  n /= (abs(n.x) + abs(n.y) + abs(n.z));');
-      sb.writeln('  return n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) *');
-      sb.writeln(
-        '      vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);',
-      );
-      sb.writeln('}');
+      sb.writeln('#include <depth_normal_pack.glsl>');
       sb.writeln(
         'float DepthSurfacePackSsr(float r, float m, vec3 base_color) {',
       );
@@ -995,7 +989,18 @@ void _writeDepthSurfaceMain(
     sb.writeln('$kFragmentKeepAliveInstance;');
   }
   sb.writeln();
+  // A surface that writes its own depth is not where its triangles are, so it
+  // has no normal but the one Surface() gives.
+  final flatNormal =
+      kind == DepthSurfaceKind.linearDepthNormal &&
+      !material.writesDepthOverride;
   sb.writeln('void main() {');
+  if (flatNormal) {
+    // Before Surface(), whose branches would leave the derivatives undefined.
+    sb.writeln('  highp vec3 flat_normal = FlatWorldNormal(');
+    sb.writeln('      info.camera_forward.xyz,');
+    sb.writeln('      info.roughness_uv_rotation.w > 0.5);');
+  }
   sb.writeln('  MaterialInputs material = InitMaterialInputs();');
   sb.writeln('  Surface(material);');
   if (material.writesDepthOverride) {
@@ -1061,11 +1066,10 @@ void _writeDepthSurfaceMain(
         sb.writeln('  }');
       }
       sb.writeln('  vec3 n = normalize(material.normal);');
-      sb.writeln('  vec3 view_normal = normalize(vec3(');
-      sb.writeln('      dot(n, info.camera_right.xyz),');
-      sb.writeln('      dot(n, info.camera_up.xyz),');
-      sb.writeln('      dot(n, info.camera_forward.xyz)));');
-      sb.writeln('  vec2 oct = DepthSurfaceOctEncode(view_normal);');
+      sb.writeln('  highp vec2 oct = PackDepthNormals(');
+      sb.writeln('      n, ${flatNormal ? 'flat_normal' : 'vec3(0.0)'},');
+      sb.writeln('      info.camera_right.xyz, info.camera_up.xyz,');
+      sb.writeln('      info.camera_forward.xyz);');
       sb.writeln('  bool skip_ssr = info.camera_forward.w > 1.5;');
       sb.writeln(
         '  frag_color = vec4(view_depth, oct.x, oct.y, '

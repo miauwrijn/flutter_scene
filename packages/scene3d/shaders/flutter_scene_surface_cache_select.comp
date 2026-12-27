@@ -1,0 +1,142 @@
+// Distributes the frame's rays, one invocation per patch. New patches get a
+// multiple, and converged ones the camera does not see trace only every fourth
+// frame.
+//
+// A wall can cut through a patch, with unrelated light on its two sides. A
+// patch therefore belongs to the side of its anchor point, and switches only
+// when the camera sees the other side and not the anchor.
+//
+// Every ray becomes an invocation of its own in the trace, because a loop over
+// rays per patch would leave most of a thread group waiting.
+
+layout(local_size_x = 64) in;
+
+layout(std430) buffer;
+
+#define GI_VISIBILITY_ONLY
+
+#define PATCH_LOOKUP
+#define PATCH_RING
+#define PATCH_RING_WRITE
+#define PATCH_GEOMETRY
+#define PATCH_GEOMETRY_WRITE
+#include <surface_cache.glsl>
+#include <surface_cache_scene.glsl>
+
+uniform SelectInfo {
+  // x: 1 when there are light rays to connect to. y: 1 when there are
+  // emissive triangles to aim at.
+  vec4 aim;
+}
+select_info;
+
+// Keeps the ray origin on the anchor's side of a wall, or moves the anchor to
+// the origin's side. Returns whether the patch switched.
+bool SwitchSides(int slot, uint virtual_id, float size, bool in_view) {
+  vec4 origin = patch_geometry.data[slot * 2];
+  vec3 anchor = patch_geometry.data[slot * 2 + 1].xyz;
+  vec3 normal = UnpackNormal(origin.w);
+  if (!IsWalledOff(anchor, origin.xyz, normal, size)) return false;
+  vec3 raised = anchor + normal * (0.25 * size);
+  vec3 to_camera = cache_info.camera_position.xyz - raised;
+  float distance = length(to_camera);
+  if (cache_info.projection_offset.z > 0.5) {
+    to_camera = -cache_info.camera_forward.xyz;
+    distance = max(dot(cache_info.camera_position.xyz - raised, to_camera),
+                   0.0);
+  } else {
+    to_camera /= max(distance, 1e-6);
+  }
+  if (!in_view || !Occluded(raised, to_camera, distance)) {
+    patch_geometry.data[slot * 2].xyz = anchor;
+    return false;
+  }
+  patch_geometry.data[slot * 2 + 1] = vec4(origin.xyz, 0.0);
+  // The recorded neighbors belong to the old side.
+  int cascade = VirtualCascade(virtual_id - 1u);
+  ivec3 cell = UnpackCell(PatchWord(slot, kPatchCell), cascade);
+  for (int bit = 0; bit < 27; bit++) {
+    ivec3 step = ivec3(bit % 3, (bit / 3) % 3, bit / 9) - 1;
+    int other = FindPatchAt(cell + step, cascade, (virtual_id - 1u) & 15u);
+    if (other < 0 || other == slot) continue;
+    atomicAnd(patch_ring.data[other * kPatchWords + kPatchOpenNeighbors],
+              ~(1u << uint(26 - bit)));
+  }
+  atomicExchange(patch_ring.data[slot * kPatchWords + kPatchOpenNeighbors],
+                 kPatchNoPrior);
+  return true;
+}
+
+// Rays for each kind of light that is sampled directly, for [rays] rays over
+// the hemisphere.
+uint AimedCount(uint rays) { return clamp(rays / 4u, 1u, 4u); }
+
+uint AimedRays(uint rays) {
+  float kinds = select_info.aim.x + select_info.aim.y;
+  return AimedCount(rays) * uint(kinds);
+}
+
+void main() {
+  uint count = PatchCount();
+  if (gl_GlobalInvocationID.x >= count) return;
+  uint frame = CacheFrame();
+  // Starts at a random patch, so that a short ray budget does not always leave
+  // out the same ones.
+  uint index = (gl_GlobalInvocationID.x + HashWord(frame) % count) % count;
+  int slot = PatchSlot(index);
+  int word = slot * kPatchWords;
+  uint virtual_id = PatchWord(slot, kPatchVirtual);
+  if (virtual_id == 0u) return;
+  patch_ring.data[word + kPatchRayCounts] = 0u;
+  uint gathered = PatchWord(slot, kPatchRays);
+  uint relight = uint(cache_info.lifetime.y);
+  if (relight > 0u && gathered > relight) {
+    gathered = relight;
+    patch_ring.data[word + kPatchRays] = gathered;
+  }
+  uint misses = PatchWord(slot, kPatchRank) >> 8u;
+  bool in_view = frame - PatchWord(slot, kPatchSeen) <= 8u;
+  if (SwitchSides(slot, virtual_id, PatchSize(VirtualCascade(virtual_id - 1u)),
+                   PatchWord(slot, kPatchSeen) == frame)) {
+    gathered = 0u;
+    misses = 0u;
+    patch_ring.data[word + kPatchRays] = 0u;
+    patch_ring.data[word + kPatchRank] = 0u;
+  }
+
+  uint each = uint(cache_info.sampling.x);
+  uint rays = each;
+  uint turn = virtual_id + frame;
+  if (gathered == 0u && misses > 1u) {
+    // Its rays start inside geometry. Retry occasionally.
+    if ((turn & (misses > 8u ? 63u : 15u)) != 0u) return;
+  } else if (gathered < (in_view ? 192u : 48u)) {
+    rays = min(each * uint(cache_info.sampling.y), 64u);
+  } else if (gathered < (in_view ? 2048u : 768u)) {
+    rays = min(each * (in_view ? 4u : 2u), 64u);
+  } else if (!in_view && (turn & 3u) != 0u) {
+    // Patches out of view only affect the image through bounces.
+    return;
+  }
+  // After a camera cut or a light change every patch wants extra rays. When the
+  // budget is short, all of them get fewer.
+  atomicAdd(patch_ring.wanted, rays + AimedRays(rays));
+  float share =
+      cache_info.screen.w / max(float(patch_ring.wanted_before), 1.0);
+  if (share < 1.0) {
+    rays = clamp(uint(float(rays) * share), min(each, rays), rays);
+  }
+  uint connected = select_info.aim.x > 0.5 ? AimedCount(rays) : 0u;
+  uint aimed = select_info.aim.y > 0.5 ? AimedCount(rays) : 0u;
+  uint total = rays + connected + aimed;
+  uint first = atomicAdd(patch_ring.rays, total);
+  // A patch gets all of its rays or none.
+  if (first + total > uint(cache_info.screen.w)) return;
+  patch_ring.data[word + kPatchFirstRay] = first;
+  patch_ring.data[word + kPatchRayCounts] =
+      rays | (connected << 8u) | (aimed << 16u);
+  int out_word = PatchCapacity() * kPatchWords + int(first);
+  for (uint i = 0u; i < total; i++) {
+    patch_ring.data[out_word + int(i)] = uint(slot) | (i << 18u);
+  }
+}

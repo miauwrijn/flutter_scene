@@ -8,6 +8,7 @@
 #include <material_varyings.glsl>
 #include <material_inputs.glsl>
 #include <depth_mask.glsl>
+#include <depth_normal_pack.glsl>
 
 uniform DepthNormalInfo {
   // xyz: normalized world-space camera forward (eye into the scene).
@@ -19,7 +20,8 @@ uniform DepthNormalInfo {
   vec4 camera_up;
   // Offset in xy and scale in zw.
   vec4 roughness_uv_transform;
-  // Cosine in x, sine in y, and the UV channel in z.
+  // Cosine in x, sine in y, the UV channel in z, and 1 in w for an
+  // orthographic camera.
   vec4 roughness_uv_rotation;
   // Offset in xy and scale in zw for base_color_texture (unused here; kept so
   // DepthNormalInfo matches LinearDepthNormalFragment's layout).
@@ -30,17 +32,6 @@ uniform DepthNormalInfo {
 info;
 
 uniform sampler2D metallic_roughness_texture;
-
-// Octahedral-encode a unit vector into two components in [-1, 1]; matches
-// the encoding in flutter_scene_linear_depth_normal.frag.
-vec2 OctEncode(vec3 n) {
-  n /= (abs(n.x) + abs(n.y) + abs(n.z));
-  vec2 e = n.z >= 0.0
-      ? n.xy
-      : (1.0 - abs(n.yx)) *
-            vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
-  return e;
-}
 
 vec3 SRGBToLinear(vec3 color) {
   return mix(color / 12.92,
@@ -80,14 +71,14 @@ float PackSsrMaterial(float roughness, float metallic, vec3 base_color) {
 }
 
 void main() {
+  // Before the mask, which discards.
+  highp vec3 flat_normal = FlatWorldNormal(info.camera_forward.xyz,
+                                           info.roughness_uv_rotation.w > 0.5);
   vec4 mask_sample = SampleDepthAlphaMask();
 
   float view_depth = -dot(v_viewvector, info.camera_forward.xyz);
 
   vec3 n = GetWorldNormal();
-  vec3 view_normal = normalize(vec3(dot(n, info.camera_right.xyz),
-                                    dot(n, info.camera_up.xyz),
-                                    dot(n, info.camera_forward.xyz)));
 
   vec2 roughness_uv = MaterialTextureUv(info.roughness_uv_transform,
                                         info.roughness_uv_rotation);
@@ -106,6 +97,8 @@ void main() {
   }
   float packed = PackSsrMaterial(roughness, metallic, base_color);
 
-  vec2 oct = OctEncode(view_normal);
+  highp vec2 oct =
+      PackDepthNormals(n, flat_normal, info.camera_right.xyz,
+                       info.camera_up.xyz, info.camera_forward.xyz);
   frag_color = vec4(view_depth, oct.x, oct.y, packed);
 }

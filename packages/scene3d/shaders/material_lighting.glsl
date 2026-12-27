@@ -64,6 +64,7 @@
 // The world-space irradiance field's atlas addressing and its receiver.
 #include <irradiance_field.glsl>
 #include <irradiance_receiver.glsl>
+#include <surface_cache_receiver.glsl>
 #endif
 
 #include <material_shadow_sampling.glsl>
@@ -677,6 +678,11 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
   highp float occlusion_view_depth = GetFragmentViewDepth();
   highp vec2 occlusion_depth_slope =
       vec2(dFdx(occlusion_view_depth), dFdy(occlusion_view_depth));
+#endif
+#if !defined(FLUTTER_SCENE_NO_IRRADIANCE_FIELD) && \
+    !defined(FLUTTER_SCENE_LIGHTMAP) && !defined(FLUTTER_SCENE_CUSTOM_AMBIENT)
+  highp float gi_view_depth = GetFragmentViewDepth();
+  highp vec2 gi_depth_slope = vec2(dFdx(gi_view_depth), dFdy(gi_view_depth));
 #endif
 #if defined(FLUTTER_SCENE_NO_SCREEN_SPACE_OCCLUSION) && \
     !defined(FLUTTER_SCENE_SKIP_SSAO)
@@ -1518,14 +1524,25 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
   // stored radiance already carries the environment intensity, so it is not
   // scaled again here.
 #ifndef FLUTTER_SCENE_NO_IRRADIANCE_FIELD
-  float gi_coverage = IrradianceFieldCoverage(v_position);
+  bool gi_from_cache = IndirectLightIsSurfaceCache();
+  SurfaceCacheLight cache_light;
+  if (gi_from_cache) {
+    cache_light = SampleSurfaceCache(gi_view_depth, gi_depth_slope);
+  }
+  float gi_coverage = gi_from_cache ? cache_light.coverage
+                                    : IrradianceFieldCoverage(v_position);
   if (gi_coverage > 0.0) {
     // A uniform branch rather than a select, so only one receiver runs.
     highp vec3 gi;
 #ifdef FLUTTER_SCENE_PHYSICAL_DIFFUSE_TRANSMISSION
     highp vec3 gi_back;
 #endif
-    if (IrradianceFieldUsesSh()) {
+    if (gi_from_cache) {
+      gi = EvaluateSurfaceCache(cache_light, normal);
+#ifdef FLUTTER_SCENE_PHYSICAL_DIFFUSE_TRANSMISSION
+      gi_back = EvaluateSurfaceCache(cache_light, -normal);
+#endif
+    } else if (IrradianceFieldUsesSh()) {
       gi = SampleIrradianceFieldSh(v_position, normal, camera_normal);
 #ifdef FLUTTER_SCENE_PHYSICAL_DIFFUSE_TRANSMISSION
       gi_back = SampleIrradianceFieldSh(v_position, -normal, camera_normal);

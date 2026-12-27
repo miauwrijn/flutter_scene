@@ -9,14 +9,12 @@ import 'package:scene3d/src/material/material.dart';
 import 'package:scene3d/src/render/engine_compute_shaders.dart';
 import 'package:scene3d/src/render/frame_transients.dart';
 import 'package:scene3d/src/render/gi_scene.dart';
+import 'package:scene3d/src/render/gi_scene_compute.dart';
 import 'package:scene3d/src/render/irradiance_field.dart';
 import 'package:scene3d/src/render/irradiance_pass.dart';
 import 'package:scene3d/src/render/render_graph.dart';
-import 'package:scene3d/src/render/render_pass_compat.dart';
 import 'package:scene3d/src/render/render_scene.dart';
 import 'package:scene3d/src/render/uniform_slots.dart';
-import 'package:scene3d/src/scene_encoder.dart' show resolvePipeline;
-import 'package:scene3d/src/shaders.dart';
 import 'package:vector_math/vector_math.dart';
 
 /// How many times each frame's trace is dispatched, so a test can read its
@@ -36,19 +34,11 @@ void Function(Duration elapsed)? debugOnTraceCompleted;
 /// Rays each probe traces per frame.
 const int kTracedRaysPerProbe = 64;
 
-const int _workgroupSize = 64;
-
-// Each frame rewrites its uploads, so one set per frame in flight.
-const int _ringSize = 3;
-
-// The roughness band a miss reads the sky at. A probe ray stands for about
-// a 64th of the sphere, so a blurred band keeps the sky from aliasing.
-const double _skyRoughness = 0.35;
-
 /// The traced feed's scene, shaders, and buffers, owned by the scene beside
 /// its [IrradianceFieldState].
 class IrradianceTraceState {
   _Shaders? _shaders;
+  GiSceneCompute? _sceneCompute;
   bool _failed = false;
 
   final GiScene _scene = GiScene();
@@ -62,12 +52,11 @@ class IrradianceTraceState {
   bool _bounceReady = false;
   bool _resetStates = true;
 
-  final _Ring _tlas = _Ring();
-  final _Ring _instances = _Ring();
-  final _Ring _materials = _Ring();
-  final _Ring _lights = _Ring();
-  final _Ring _tileInfo = _Ring();
-  final _Ring _directions = _Ring();
+  final ComputeUploadRing _tlas = ComputeUploadRing();
+  final ComputeUploadRing _instances = ComputeUploadRing();
+  final ComputeUploadRing _materials = ComputeUploadRing();
+  final ComputeUploadRing _lights = ComputeUploadRing();
+  final ComputeUploadRing _directions = ComputeUploadRing();
   int _frame = 0;
   math.Random _random = math.Random(1);
 
@@ -98,6 +87,7 @@ class IrradianceTraceState {
     final library = EngineComputeShaders.request();
     if (library == null) return null;
     try {
+      _sceneCompute = GiSceneCompute(library);
       return _shaders = _Shaders(library);
     } catch (error, stack) {
       _fail(error, stack, 'while preparing the traced irradiance shaders');
@@ -140,102 +130,28 @@ class IrradianceTraceState {
 
 final class _Shaders {
   _Shaders(gpu.ShaderLibrary library)
-    : trace = _entry(library, 'GiTrace'),
-      traceCube = _entry(library, 'GiTraceCube'),
-      gather = _entry(library, 'GiGather'),
-      probeState = _entry(library, 'GiProbeState'),
-      skinTriangles = _entry(library, 'GiSkinTriangles'),
-      refit = _entry(library, 'GiRefit'),
-      materialTile = _entry(library, 'GiMaterialTileFragment') {
+    : trace = computeShaderEntry(library, 'GiTrace'),
+      traceCube = computeShaderEntry(library, 'GiTraceCube'),
+      gather = computeShaderEntry(library, 'GiGather'),
+      probeState = computeShaderEntry(library, 'GiProbeState') {
     tracePipeline = gpu.createComputePipeline(trace);
     traceCubePipeline = gpu.createComputePipeline(traceCube);
     gatherPipeline = gpu.createComputePipeline(gather);
     probeStatePipeline = gpu.createComputePipeline(probeState);
-    skinTrianglesPipeline = gpu.createComputePipeline(skinTriangles);
-    refitPipeline = gpu.createComputePipeline(refit);
   }
-
-  static gpu.Shader _entry(gpu.ShaderLibrary library, String name) =>
-      library[name] ??
-      (throw StateError('The compute bundle has no $name entry.'));
 
   final gpu.Shader trace;
   final gpu.Shader traceCube;
   final gpu.Shader gather;
   final gpu.Shader probeState;
-  final gpu.Shader skinTriangles;
-  final gpu.Shader refit;
-  final gpu.Shader materialTile;
   late final gpu.GpuComputePipeline tracePipeline;
   late final gpu.GpuComputePipeline traceCubePipeline;
   late final gpu.GpuComputePipeline gatherPipeline;
   late final gpu.GpuComputePipeline probeStatePipeline;
-  late final gpu.GpuComputePipeline skinTrianglesPipeline;
-  late final gpu.GpuComputePipeline refitPipeline;
 
   gpu.GpuStorageBufferSlot slot(gpu.Shader shader, String name) =>
       gpu.getStorageBufferSlot(shader, name);
 }
-
-// A host-visible upload per frame in flight, grown as needed.
-final class _Ring {
-  final List<gpu.DeviceBuffer?> _buffers = List.filled(_ringSize, null);
-
-  gpu.BufferView upload(int frame, TypedData data) {
-    final slot = frame % _ringSize;
-    var buffer = _buffers[slot];
-    if (buffer == null || buffer.sizeInBytes < data.lengthInBytes) {
-      buffer = _buffers[slot] = gpu.gpuContext.createDeviceBuffer(
-        gpu.StorageMode.hostVisible,
-        math.max(256, data.lengthInBytes * 2),
-      );
-    }
-    buffer.overwrite(ByteData.sublistView(data));
-    return gpu.BufferView(
-      buffer,
-      offsetInBytes: 0,
-      lengthInBytes: data.lengthInBytes,
-    );
-  }
-}
-
-final gpu.SamplerOptions _linearClamp = gpu.SamplerOptions(
-  minFilter: gpu.MinMagFilter.linear,
-  magFilter: gpu.MinMagFilter.linear,
-  widthAddressMode: gpu.SamplerAddressMode.clampToEdge,
-  heightAddressMode: gpu.SamplerAddressMode.clampToEdge,
-);
-final gpu.SamplerOptions _mipLinearClamp = gpu.SamplerOptions(
-  minFilter: gpu.MinMagFilter.linear,
-  magFilter: gpu.MinMagFilter.linear,
-  mipFilter: gpu.MipFilter.linear,
-  widthAddressMode: gpu.SamplerAddressMode.clampToEdge,
-  heightAddressMode: gpu.SamplerAddressMode.clampToEdge,
-);
-final gpu.SamplerOptions _equirect = gpu.SamplerOptions(
-  minFilter: gpu.MinMagFilter.linear,
-  magFilter: gpu.MinMagFilter.linear,
-  mipFilter: gpu.MipFilter.linear,
-  widthAddressMode: gpu.SamplerAddressMode.repeat,
-  heightAddressMode: gpu.SamplerAddressMode.clampToEdge,
-);
-final gpu.SamplerOptions _materialSource = gpu.SamplerOptions(
-  minFilter: gpu.MinMagFilter.linear,
-  magFilter: gpu.MinMagFilter.linear,
-  mipFilter: gpu.MipFilter.linear,
-  widthAddressMode: gpu.SamplerAddressMode.repeat,
-  heightAddressMode: gpu.SamplerAddressMode.repeat,
-);
-
-final gpu.DeviceBuffer _fullscreenBuffer = gpu.gpuContext
-    .createDeviceBufferWithCopy(
-      ByteData.sublistView(
-        Float32List.fromList(<double>[
-          -1.0, -1.0, 1.0, -1.0, -1.0, 1.0, //
-          -1.0, 1.0, 1.0, -1.0, 1.0, 1.0, //
-        ]),
-      ),
-    );
 
 /// Feeds the irradiance field by tracing: each scheduled probe shoots
 /// [kTracedRaysPerProbe] rays against the scene in a compute pass, a probe
@@ -313,7 +229,7 @@ class IrradianceTracePass extends RenderGraphPass {
       renderScene,
       emissiveBoost: settings.emissiveGiBoost,
     );
-    _renderMaterialAtlas(shaders, frame);
+    trace._sceneCompute!.renderMaterialAtlas(trace._scene.atlas, frame);
 
     final (rowStart, rowEnd) = field.peekScheduleRows(field.probeUpdateBudget);
     final probeCount = layout.probeCount;
@@ -378,7 +294,7 @@ class IrradianceTracePass extends RenderGraphPass {
       ..[60] = 1.0 / atlasTexture.width
       ..[61] = 1.0 / atlasTexture.height
       ..[62] = GiMaterialAtlas.tileEdge.toDouble()
-      ..[63] = _skyRoughness;
+      ..[63] = kGiSkyRoughness;
 
     // The receiver's inputs, as the lit shader gets them, at unit intensity.
     final fieldInfo = Float32List(20)
@@ -403,83 +319,24 @@ class IrradianceTracePass extends RenderGraphPass {
       ..[18] = placement.maxProbeDistance
       ..[19] = IrradianceFieldBinding.boundaryFadeCells;
 
-    gpu.BufferView whole(gpu.DeviceBuffer buffer) => gpu.BufferView(
-      buffer,
-      offsetInBytes: 0,
-      lengthInBytes: buffer.sizeInBytes,
-    );
-    final rays = whole(trace._rays!);
-    final probeStates = whole(trace._probeStates!);
-    final stateTexels = whole(trace._stateTexels!);
-    final irradianceTexels = whole(trace._irradianceTexels!);
-    final depthTexels = whole(trace._depthTexels!);
-    final blasNodes = whole(trace._scene.blasNodes!);
-    final blasTriangles = whole(trace._scene.blasTriangles!);
+    final rays = wholeBuffer(trace._rays!);
+    final probeStates = wholeBuffer(trace._probeStates!);
+    final stateTexels = wholeBuffer(trace._stateTexels!);
+    final irradianceTexels = wholeBuffer(trace._irradianceTexels!);
+    final depthTexels = wholeBuffer(trace._depthTexels!);
+    final blasNodes = wholeBuffer(trace._scene.blasNodes!);
+    final blasTriangles = wholeBuffer(trace._scene.blasTriangles!);
     final transients = context.transientsBuffer;
 
     final commandBuffer = gpu.gpuContext.createCommandBuffer();
     final pass = gpu.createComputePass(commandBuffer);
 
-    // Skinned meshes: rebuild each one's triangles from this frame's skinned
-    // vertices, then refit its tree a level at a time, deepest first.
-    // TODO(gi-trace-dynamic): batch every skinned mesh's level into one
-    // dispatch instead of one per mesh per level.
-    for (final (vertices, region) in scene.skinned) {
-      final skin = shaders.skinTriangles;
-      pass
-        ..clearBindings()
-        ..bindPipeline(shaders.skinTrianglesPipeline)
-        ..bindStorageBuffer(shaders.slot(skin, 'Vertices'), vertices)
-        ..bindStorageBuffer(
-          shaders.slot(skin, 'Corners'),
-          whole(trace._scene.corners!),
-        )
-        ..bindStorageBuffer(shaders.slot(skin, 'Triangles'), blasTriangles)
-        ..bindUniform(
-          skin.cachedUniformSlot('SkinTriangleInfo'),
-          transients.emplace(
-            ByteData.sublistView(
-              Float32List.fromList([
-                region.triangleBase.toDouble(),
-                region.triangleCount.toDouble(),
-                region.cornerBase.toDouble(),
-                0,
-              ]),
-            ),
-          ),
-        )
-        ..dispatch(_groups(region.triangleCount));
-      final refit = shaders.refit;
-      pass
-        ..clearBindings()
-        ..bindPipeline(shaders.refitPipeline)
-        ..bindStorageBuffer(shaders.slot(refit, 'Nodes'), blasNodes)
-        ..bindStorageBuffer(shaders.slot(refit, 'Triangles'), blasTriangles)
-        ..bindStorageBuffer(
-          shaders.slot(refit, 'Order'),
-          whole(trace._scene.refitOrder!),
-        );
-      final starts = region.levelStarts;
-      for (var level = 0; level + 1 < starts.length; level++) {
-        final count = starts[level + 1] - starts[level];
-        if (count == 0) continue;
-        pass
-          ..bindUniform(
-            refit.cachedUniformSlot('RefitInfo'),
-            transients.emplace(
-              ByteData.sublistView(
-                Float32List.fromList([
-                  region.nodeBase.toDouble(),
-                  region.triangleBase.toDouble(),
-                  (region.orderBase + starts[level]).toDouble(),
-                  count.toDouble(),
-                ]),
-              ),
-            ),
-          )
-          ..dispatch(_groups(count));
-      }
-    }
+    trace._sceneCompute!.encodeSkinned(
+      pass,
+      trace._scene,
+      scene.skinned,
+      transients,
+    );
 
     // The trace.
     final cube = environment.usesCubeRadianceLayout;
@@ -521,17 +378,17 @@ class IrradianceTracePass extends RenderGraphPass {
       ..bindTexture(
         traceShader.cachedUniformSlot('irradiance_field'),
         atlas,
-        sampler: _linearClamp,
+        sampler: giLinearClampSampler,
       )
       ..bindTexture(
         traceShader.cachedUniformSlot('material_atlas'),
         atlasTexture,
-        sampler: _linearClamp,
+        sampler: giLinearClampSampler,
       )
       ..bindTexture(
         traceShader.cachedUniformSlot('prefiltered_radiance'),
         environment.prefilteredRadiance,
-        sampler: cube ? _mipLinearClamp : _equirect,
+        sampler: giRadianceSampler(cube: cube),
       );
     if (!cube) {
       pass.bindUniform(
@@ -544,7 +401,7 @@ class IrradianceTracePass extends RenderGraphPass {
       );
     }
     for (var i = 0; i < debugTraceRepeats; i++) {
-      pass.dispatch(_groups(scheduledProbes * kTracedRaysPerProbe));
+      pass.dispatch(computeGroups(scheduledProbes * kTracedRaysPerProbe));
     }
 
     // Relocate and classify the probes from their rays.
@@ -575,7 +432,7 @@ class IrradianceTracePass extends RenderGraphPass {
         state.cachedUniformSlot('StateInfo'),
         transients.emplace(ByteData.sublistView(stateInfo)),
       )
-      ..dispatch(_groups(scheduledProbes));
+      ..dispatch(computeGroups(scheduledProbes));
 
     void gather(
       gpu.BufferView texels,
@@ -616,7 +473,7 @@ class IrradianceTracePass extends RenderGraphPass {
           transients.emplace(ByteData.sublistView(gatherInfo)),
         );
       for (var i = 0; i < debugGatherRepeats; i++) {
-        pass.dispatch(_groups(count));
+        pass.dispatch(computeGroups(count));
       }
     }
 
@@ -663,84 +520,6 @@ class IrradianceTracePass extends RenderGraphPass {
     trace._resetStates = false;
   }
 
-  // Renders the material atlas when the set of textures changed.
-  void _renderMaterialAtlas(_Shaders shaders, int frame) {
-    final atlas = trace._scene.atlas;
-    final changed = atlas.takeChanged();
-    if (changed == null) return;
-    if (changed.isEmpty) {
-      atlas.texture = null;
-      return;
-    }
-    final height = atlas.heightFor(changed.length);
-    var target = atlas.texture;
-    if (target == null || target.height != height) {
-      target = atlas.texture = gpu.gpuContext.createTexture(
-        gpu.StorageMode.devicePrivate,
-        atlas.width,
-        height,
-        format: gpu.PixelFormat.r16g16b16a16Float,
-        enableRenderTargetUsage: true,
-        enableShaderReadUsage: true,
-      );
-    }
-    final commandBuffer = gpu.gpuContext.createCommandBuffer();
-    final renderPass = commandBuffer.createRenderPass(
-      gpu.RenderTarget.singleColor(
-        gpu.ColorAttachment(
-          texture: target,
-          loadAction: gpu.LoadAction.clear,
-          clearValue: Vector4(1, 1, 1, 1),
-        ),
-      ),
-    );
-    renderPass
-      ..setColorBlendEnable(false)
-      ..setCullMode(gpu.CullMode.none)
-      ..setPrimitiveType(gpu.PrimitiveType.triangle);
-    final vertex = baseShaderLibrary['FullscreenVertex']!;
-    final view = gpu.BufferView(
-      _fullscreenBuffer,
-      offsetInBytes: 0,
-      lengthInBytes: 6 * 2 * 4,
-    );
-    const edge = GiMaterialAtlas.tileEdge;
-    // One uniform block per tile, uploaded together.
-    final tileInfo = Float32List(changed.length * 64);
-    for (var i = 0; i < changed.length; i++) {
-      final source = changed[i];
-      final size = math.max(source.width, source.height);
-      tileInfo
-        ..[i * 64] = ((i % GiMaterialAtlas.tilesPerRow) * edge).toDouble()
-        ..[i * 64 + 1] = ((i ~/ GiMaterialAtlas.tilesPerRow) * edge).toDouble()
-        ..[i * 64 + 2] = edge.toDouble()
-        ..[i * 64 + 3] = math.max(0.0, math.log(size / edge) / math.ln2);
-    }
-    final infoView = trace._tileInfo.upload(frame, tileInfo);
-    for (var i = 0; i < changed.length; i++) {
-      renderPass
-        ..clearBindings()
-        ..bindPipeline(resolvePipeline(vertex, shaders.materialTile));
-      bindVertexBufferCompat(renderPass, view, 6);
-      renderPass
-        ..bindTexture(
-          shaders.materialTile.cachedUniformSlot('source'),
-          changed[i],
-          sampler: _materialSource,
-        )
-        ..bindUniform(
-          shaders.materialTile.cachedUniformSlot('TileInfo'),
-          gpu.BufferView(
-            infoView.buffer,
-            offsetInBytes: i * 256,
-            lengthInBytes: 16,
-          ),
-        );
-      drawCompat(renderPass, 6);
-    }
-    rendererSubmissions.submit(commandBuffer);
-  }
-
   // The rays ProbeRayDirection (irradiance_rays.glsl) gives the trace, so
   // the gathers and the probe pass read them instead of recomputing them for
   // every texel.
@@ -762,7 +541,4 @@ class IrradianceTracePass extends RenderGraphPass {
     }
     return out;
   }
-
-  static int _groups(int invocations) =>
-      math.max(1, (invocations + _workgroupSize - 1) ~/ _workgroupSize);
 }

@@ -24,12 +24,12 @@ const int kGiMaterialStride = 12;
 /// Floats per light record, the lit shader's first four parameter texels.
 const int kGiLightStride = 16;
 
-/// Whether the traced feed builds bottom levels on another isolate. Tests
+/// Whether traced global illumination builds bottom levels on another isolate. Tests
 /// that need the scene on the first frame turn it off.
 @visibleForTesting
 bool giBuildOnIsolate = true;
 
-/// The scene as the traced feed sees it: packed bottom levels, rebuilt when
+/// The scene as traced global illumination sees it: packed bottom levels, rebuilt when
 /// the set of meshes changes, and per-frame instances, materials, and lights.
 ///
 /// Each distinct mesh gets one bottom level in object space, built on another
@@ -45,6 +45,10 @@ class GiScene {
   gpu.DeviceBuffer? corners;
   gpu.DeviceBuffer? refitOrder;
   List<Object> _layoutKey = const [];
+
+  /// Whether a mesh of the scene still waits for its bottom level.
+  bool get isBuilding => _blases.values.any((entry) => entry.blas == null);
+
   final Map<_BlasEntry, (int, int)> _staticOffsets = Map.identity();
   final Map<RenderItem, GiSkinnedRegion> _skinnedRegions = Map.identity();
 
@@ -151,7 +155,35 @@ class GiScene {
         region.triangleBase,
         materials.indexOf(item.material),
         1.0,
+        region.triangleCount,
       ).write(instances, (bounded.length + i) * kGiInstanceStride);
+    }
+
+    // Every instance with an emissive material, for kernels that aim at
+    // their triangles.
+    final emissive = <double>[];
+    var emissiveTriangles = 0;
+    void addEmissive(int instance, int material, int triangles) {
+      if (triangles == 0 || !materials.isEmissive(material)) return;
+      emissive.addAll([
+        instance.toDouble(),
+        emissiveTriangles.toDouble(),
+        triangles.toDouble(),
+        0,
+      ]);
+      emissiveTriangles += triangles;
+    }
+
+    for (var i = 0; i < bounded.length; i++) {
+      final instance = bounded[tlas.order[i]];
+      addEmissive(i, instance.material, instance.triangleCount);
+    }
+    for (var i = 0; i < skinned.length; i++) {
+      addEmissive(
+        bounded.length + i,
+        materials.indexOf(skinned[i].$1.material),
+        skinnedRegions[i].triangleCount,
+      );
     }
 
     debugLastFrame = (
@@ -169,6 +201,8 @@ class GiScene {
       boundedCount: bounded.length,
       instanceCount: instanceCount,
       materials: materials.finish(),
+      emissive: Float32List.fromList(emissive),
+      emissiveTriangles: emissiveTriangles,
       skinned: [
         for (var i = 0; i < skinned.length; i++)
           (skinned[i].$1.preSkinnedVertices!, skinnedRegions[i]),
@@ -369,6 +403,8 @@ class GiSceneFrame {
     required this.boundedCount,
     required this.instanceCount,
     required this.materials,
+    required this.emissive,
+    required this.emissiveTriangles,
     required this.skinned,
   });
 
@@ -380,6 +416,11 @@ class GiSceneFrame {
   final int boundedCount;
   final int instanceCount;
   final Float32List materials;
+
+  /// A row per instance with an emissive material: the instance, the emissive
+  /// triangles before it, and its own.
+  final Float32List emissive;
+  final int emissiveTriangles;
 
   /// Each skinned instance's skinned vertices and packed region.
   final List<(gpu.BufferView, GiSkinnedRegion)> skinned;
@@ -400,6 +441,7 @@ class _Instance {
     this.triangleBase,
     this.material,
     this.mirror,
+    this.triangleCount,
   );
 
   factory _Instance.of(
@@ -421,6 +463,7 @@ class _Instance {
       triangleBase,
       material,
       world.determinant() < 0 ? -1.0 : 1.0,
+      blas.triangleCount,
     );
   }
 
@@ -430,6 +473,7 @@ class _Instance {
   final int triangleBase;
   final int material;
   final double mirror;
+  final int triangleCount;
 
   void write(Float32List out, int offset) {
     final m = worldToObject.storage;
@@ -464,6 +508,11 @@ class _GiMaterialTable {
 
   int get count => _indices.length;
 
+  bool isEmissive(int index) {
+    final row = index * kGiMaterialStride + 4;
+    return _data[row] > 0 || _data[row + 1] > 0 || _data[row + 2] > 0;
+  }
+
   Float32List finish() => _data.isEmpty
       ? Float32List(kGiMaterialStride)
       : Float32List.fromList(_data);
@@ -472,10 +521,20 @@ class _GiMaterialTable {
     final sides = material.doubleSided ? 1.0 : 0.0;
     switch (material) {
       case PhysicallyBasedMaterial m:
-        final diffuse = 1.0 - m.metallicFactor.clamp(0.0, 1.0);
+        final metalness = m.metallicFactor.clamp(0.0, 1.0);
+        // A metalness texture scales the factor, which glTF leaves at 1 when
+        // there is one, so its tile holds the diffuse color.
+        final metalnessTexture = metalness > 0.0
+            ? m.metallicRoughnessTexture?.sampledTexture
+            : null;
+        final diffuse = metalnessTexture == null ? 1.0 - metalness : 1.0;
         final base = m.baseColorFactor;
         final emissive = m.emissiveFactor;
-        final (ax, ay) = atlas.tileFor(m.baseColorTexture?.sampledTexture);
+        final (ax, ay) = atlas.tileFor(
+          m.baseColorTexture?.sampledTexture,
+          metalness: metalnessTexture,
+          metallicFactor: metalness,
+        );
         final (ex, ey) = atlas.tileFor(m.emissiveTexture?.sampledTexture);
         return [
           base.x * diffuse, base.y * diffuse, base.z * diffuse, sides, //
@@ -504,6 +563,15 @@ class _GiMaterialTable {
   }
 }
 
+/// What a tile of the [GiMaterialAtlas] is drawn from: a color texture, white
+/// when null, less the part a metalness texture's blue channel times a factor
+/// makes metal.
+typedef GiTileSource = ({
+  gpu.Texture? color,
+  gpu.Texture? metalness,
+  double metallicFactor,
+});
+
 /// The traced feed's material texture atlas: each base color or emissive
 /// texture filtered into a small tile, which the trace samples at a hit's
 /// interpolated texture coordinate.
@@ -517,14 +585,25 @@ class GiMaterialAtlas {
   /// The most tiles the atlas holds. Textures past it read as white.
   static const int maxTiles = 1024;
 
-  final Map<gpu.Texture, int> _tiles = Map.identity();
-  final List<gpu.Texture> _order = [];
-  List<gpu.Texture> _rendered = const [];
+  final Map<GiTileSource, int> _tiles = {};
+  final List<GiTileSource> _order = [];
+  List<GiTileSource> _rendered = const [];
   gpu.Texture? texture;
 
-  /// The tile [source] lands in, as its first texel, or (-1, -1) for none.
-  (double, double) tileFor(gpu.Texture? source) {
-    if (source == null) return (-1, -1);
+  /// The tile [color] lands in, less what [metalness] makes metal, as its
+  /// first texel, or (-1, -1) with neither texture.
+  (double, double) tileFor(
+    gpu.Texture? color, {
+    gpu.Texture? metalness,
+    double metallicFactor = 1.0,
+  }) {
+    if (color == null && metalness == null) return (-1, -1);
+    final source = (
+      color: color,
+      metalness: metalness,
+      // Without the texture the factor is not the tile's to apply.
+      metallicFactor: metalness == null ? 0.0 : metallicFactor,
+    );
     final tile = _tiles.putIfAbsent(source, () {
       _order.add(source);
       return _order.length - 1;
@@ -536,9 +615,9 @@ class GiMaterialAtlas {
     );
   }
 
-  /// The textures whose tiles changed since the last render, or null when
+  /// The sources whose tiles changed since the last render, or null when
   /// none did. Clears textures no material used this frame.
-  List<gpu.Texture>? takeChanged() {
+  List<GiTileSource>? takeChanged() {
     final current = _order.take(maxTiles).toList();
     if (listEquals(current, _rendered) && texture != null) return null;
     _rendered = current;

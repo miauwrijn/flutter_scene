@@ -1,0 +1,186 @@
+// Projects the light a patch's rays returned into linear spherical harmonics
+// and blends it into the running estimate. One invocation per patch.
+//
+// The estimate keeps a short-term mean with its variance and a long-term mean.
+// The long-term mean follows new samples faster when the short-term one shows
+// that the light changed, so it is steady in constant light and still reacts (a
+// multi-scale mean estimator, after Barre-Brisebois et al. 2019, "Hybrid
+// Rendering for Real-Time Ray Tracing").
+
+layout(local_size_x = 64) in;
+
+layout(std430) buffer;
+
+#define PATCH_LOOKUP
+#define PATCH_RING
+#define PATCH_RING_WRITE
+#define PATCH_GEOMETRY
+#define PATCH_LIGHT
+#define PATCH_ESTIMATES
+#define PATCH_ESTIMATES_WRITE
+#include <surface_cache.glsl>
+
+// How much more a new sample weighs than in a plain mean. Patches light each
+// other, so a plain mean would take minutes to lose the light of its first
+// seconds.
+const float kRecencyBias = 4.0;
+
+// Rays a patch still counts after its light has clearly changed.
+const float kChangedRays = 128.0;
+
+// Reads the light that a patch of another cascade holds for the same surface,
+// as the starting value of a new patch. Returns its weight in units of eight
+// rays, 0 when there is none.
+float ReadPrior(vec3 position, vec3 normal, int cascade, out vec4 prior[3]) {
+  for (int i = 0; i < 3; i++) prior[i] = vec4(0.0);
+  int found = -1;
+  for (int c = max(cascade - 1, 0); c < CascadeCount(); c++) {
+    if (c == cascade) continue;
+    int slot = FindPatchIn(position, normal, c);
+    if (slot >= 0 && abs(patch_geometry.data[slot * 2 + 1].w) >= 0.15) {
+      found = slot;
+      break;
+    }
+  }
+  if (found < 0) return 0.0;
+  for (int i = 0; i < 3; i++) prior[i] = patch_light.data[found * 3 + i];
+  return 8.0;
+}
+
+void main() {
+  uint index = gl_GlobalInvocationID.x;
+  if (index >= PatchCount()) return;
+  int slot = PatchSlot(index);
+  int word = slot * kPatchWords;
+  uint virtual_id = PatchWord(slot, kPatchVirtual);
+  uint counts = PatchWord(slot, kPatchRayCounts);
+  if (virtual_id == 0u || counts == 0u) return;
+  int rays = int(counts & 255u);
+  int total = rays + int((counts >> 8u) & 255u) + int(counts >> 16u);
+  int first = int(PatchWord(slot, kPatchFirstRay));
+  uint gathered = PatchWord(slot, kPatchRays);
+  uint rank_word = PatchWord(slot, kPatchRank);
+  vec4 origin_row = patch_geometry.data[slot * 2];
+  vec3 normal = UnpackNormal(origin_row.w);
+  int cascade = VirtualCascade(virtual_id - 1u);
+
+  // Limits the luminance of a single ray (fireflies) relative to what the patch
+  // usually receives, once that is known.
+  float settled_rays = cache_info.lifetime.z * kRecencyBias;
+  float cap = 1e9;
+  if (gathered >= 512u) {
+    vec3 before = patch_estimates.data[slot * 5 + 3].rgb;
+    vec3 spread =
+        sqrt(max(patch_estimates.data[slot * 5 + 4].rgb, vec3(0.0)));
+    float trust =
+        mix(0.5, 1.0, clamp(float(gathered) / settled_rays, 0.0, 1.0));
+    cap = 0.02 + float(rays) * trust * ProbeLuminance(before + 6.0 * spread);
+  }
+  if (cache_info.lifetime.w > 0.0) cap = min(cap, cache_info.lifetime.w);
+
+  vec3 sum = vec3(0.0);
+  vec3 sum_x = vec3(0.0);
+  vec3 sum_y = vec3(0.0);
+  vec3 sum_z = vec3(0.0);
+  float count = 0.0;
+  float sources = 0.0;
+  for (int i = 0; i < total; i++) {
+    int row = PatchRayRow(first + i);
+    vec4 way = patch_estimates.data[row];
+    vec3 radiance = patch_estimates.data[row + 1].rgb;
+    if (i < rays) {
+      if (way.w < 0.0) continue;
+      count += 1.0;
+      sources += way.w;
+    } else {
+      // An aimed ray holds its share of the hemisphere mean already, so this
+      // cancels the division by the count below.
+      radiance *= count;
+    }
+    radiance = ProbeClampLuminance(radiance, cap);
+    sum += radiance;
+    sum_x += radiance * way.x;
+    sum_y += radiance * way.y;
+    sum_z += radiance * way.z;
+  }
+  if (count < 1.0) {
+    uint misses = min((rank_word >> 8u) + 1u, 255u);
+    patch_ring.data[word + kPatchRank] = (rank_word & 255u) | (misses << 8u);
+    return;
+  }
+
+  // Radiance over the hemisphere in linear harmonics, convolved with the
+  // cosine lobe and divided by pi: half its mean, plus its mean times the
+  // direction (Ramamoorthi and Hanrahan 2001).
+  vec3 mean = sum / count;
+  vec4 now[3];
+  now[0] = vec4(0.5 * mean.r, vec3(sum_x.r, sum_y.r, sum_z.r) / count);
+  now[1] = vec4(0.5 * mean.g, vec3(sum_x.g, sum_y.g, sum_z.g) / count);
+  now[2] = vec4(0.5 * mean.b, vec3(sum_x.b, sum_y.b, sum_z.b) / count);
+
+  int estimate = slot * 5;
+  float jobs = float(rays) * 0.125;
+  float visits = float(gathered) * 0.125;
+  float blend = 1.0;
+  if (gathered == 0u) {
+    vec4 prior[3];
+    float worth = ReadPrior(origin_row.xyz, normal, cascade, prior);
+    if ((PatchWord(slot, kPatchOpenNeighbors) & kPatchNoPrior) != 0u) {
+      worth = 0.0;
+    }
+    float own = jobs / (jobs + worth);
+    for (int i = 0; i < 3; i++) now[i] = mix(prior[i], now[i], own);
+    mean = 2.0 * vec3(now[0].x, now[1].x, now[2].x);
+    patch_estimates.data[estimate + 3] = vec4(mean, 1.0);
+    patch_estimates.data[estimate + 4] = vec4(mean * mean * 0.25, 1.0);
+  } else {
+    vec4 short_state = patch_estimates.data[estimate + 3];
+    vec4 spread_state = patch_estimates.data[estimate + 4];
+    vec3 long_mean = 2.0 * vec3(patch_estimates.data[estimate].x,
+                                patch_estimates.data[estimate + 1].x,
+                                patch_estimates.data[estimate + 2].x);
+    float share = jobs * min(kRecencyBias, 1.0 + visits / 8.0);
+    float young = share / (visits + share);
+    float window = mix(0.2, 0.02, clamp(cache_info.filtering.x, 0.0, 1.0));
+    float short_blend = max(window, young);
+    vec3 delta = mean - short_state.rgb;
+    vec3 short_mean = short_state.rgb + delta * short_blend;
+    vec3 variance = mix(spread_state.rgb, delta * (mean - short_mean),
+                        short_blend * 0.5);
+    vec3 deviation = sqrt(max(variance, vec3(1e-9)));
+    // Relative to the brightness as well, since the variance of a dark patch is
+    // tiny.
+    vec3 unit = deviation + 0.02 * short_mean + vec3(1e-6);
+    float difference = ProbeLuminance(abs(long_mean - short_mean) / unit);
+    float disagreement = mix(spread_state.a, difference, 0.08);
+    float reduction =
+        clamp(ProbeLuminance(0.5 * short_mean / unit), 1.0 / 32.0, 1.0);
+    float catch_up =
+        clamp(smoothstep(0.0, 1.0,
+                         difference * max(0.02, disagreement - 0.2)),
+              1.0 / 256.0, 1.0);
+    blend = clamp(max(catch_up * short_state.a, young), 0.0, 1.0);
+    patch_estimates.data[estimate + 3] =
+        vec4(short_mean, mix(short_state.a, reduction, 0.1));
+    patch_estimates.data[estimate + 4] = vec4(variance, disagreement);
+    // In constant light the two means differ by well under half a deviation. A
+    // larger difference that lasts means the light changed, so the patch
+    // restarts its count, which also gives it more rays. Other patches are not
+    // affected.
+    float changed = smoothstep(0.4, 1.0, disagreement);
+    gathered = uint(mix(float(gathered),
+                        min(float(gathered), kChangedRays), changed));
+  }
+  for (int i = 0; i < 3; i++) {
+    patch_estimates.data[estimate + i] =
+        gathered == 0u ? now[i]
+                       : mix(patch_estimates.data[estimate + i], now[i], blend);
+  }
+  // Light read from patches that are still converging counts for less, so it is
+  // replaced sooner.
+  uint counted =
+      max(uint(float(rays) * mix(0.25, 1.0, sources / count) + 0.5), 1u);
+  patch_ring.data[word + kPatchRays] =
+      min(gathered + counted, uint(settled_rays));
+  patch_ring.data[word + kPatchRank] = rank_word & 255u;
+}

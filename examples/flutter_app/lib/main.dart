@@ -7,6 +7,8 @@ import 'package:flutter_scene/scene.dart'
         DepthOfFieldQuality,
         DirectionalShadowFilter,
         FogMode,
+        GlobalIlluminationSettings,
+        GlobalIlluminationTechnique,
         IrradianceInjectionResolution,
         IrradianceVolumeMode,
         SsrDebugView,
@@ -14,6 +16,8 @@ import 'package:flutter_scene/scene.dart'
         RenderQualityTier,
         Scene,
         PostInsertion,
+        SurfaceCacheDebugView,
+        SurfaceCacheSettings,
         ShadowCasterFaces,
         SpecularAmbientOcclusionMode;
 import 'package:flutter_scene_rapier/flutter_scene_rapier.dart'
@@ -64,6 +68,7 @@ import 'example_widget_inset.dart';
 import 'example_widget_texture.dart';
 import 'example_split_screen.dart';
 import 'example_stress_tests.dart';
+import 'example_surface_cache.dart';
 import 'example_debug_views.dart';
 import 'example_depth_precision.dart';
 import 'example_raw_shader.dart';
@@ -305,6 +310,7 @@ class _MyAppState extends State<MyApp> {
       'Gaussian Splats': (context) => const ExampleSplats(),
       'Geometry LOD': (context) => const ExampleLod(),
       'Screen-space Reflections': (context) => const ExampleSsr(),
+      'Surface Cache GI': (context) => const ExampleSurfaceCache(),
       'Auto Exposure': (context) => const ExampleAutoExposure(),
       'Navigation Route': (context) => const ExampleNavRoute(),
       'Toon': (context) => const ExampleToon(),
@@ -1604,7 +1610,7 @@ class _SettingsSidebarState extends State<_SettingsSidebar> {
   Widget _buildGlobalIllumination() {
     final settings = exampleSettings.globalIllumination;
     return ExpansionTile(
-      title: const Text('Global illumination (DDGI)'),
+      title: const Text('Global illumination'),
       initiallyExpanded: true,
       childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
       children: [
@@ -1614,6 +1620,23 @@ class _SettingsSidebarState extends State<_SettingsSidebar> {
           value: settings.enabled,
           onChanged: (value) => setState(() => settings.enabled = value),
         ),
+        _dropdown('Technique', settings.technique, {
+          for (final technique in GlobalIlluminationTechnique.values)
+            technique: technique.name,
+        }, (v) => settings.technique = v),
+        _slider('Intensity', settings.intensity, 0, 2, (v) {
+          settings.intensity = v;
+        }),
+        if (settings.technique == GlobalIlluminationTechnique.surfaceCache)
+          ..._surfaceCacheControls(settings.surfaceCache)
+        else
+          ..._irradianceFieldControls(settings),
+      ],
+    );
+  }
+
+  List<Widget> _irradianceFieldControls(GlobalIlluminationSettings settings) =>
+      [
         Row(
           children: [
             const Text('Volume mode'),
@@ -1632,9 +1655,6 @@ class _SettingsSidebarState extends State<_SettingsSidebar> {
             ),
           ],
         ),
-        _slider('Intensity', settings.intensity, 0, 2, (v) {
-          settings.intensity = v;
-        }),
         _slider('Hysteresis', settings.hysteresis, 0.5, 0.99, (v) {
           settings.hysteresis = v;
         }, decimals: 3),
@@ -1710,6 +1730,122 @@ class _SettingsSidebarState extends State<_SettingsSidebar> {
           title: const Text('Bake only'),
           value: settings.bakeOnly,
           onChanged: (value) => setState(() => settings.bakeOnly = value),
+        ),
+      ];
+
+  List<Widget> _surfaceCacheControls(SurfaceCacheSettings cache) {
+    if (!GlobalIlluminationTechnique.surfaceCache.isSupported) {
+      return const [
+        Padding(
+          padding: EdgeInsets.symmetric(vertical: 8),
+          child: Text('No compute here, so the irradiance field is used.'),
+        ),
+      ];
+    }
+    Widget count(
+      String label,
+      int value,
+      int min,
+      int max,
+      ValueChanged<int> onChanged,
+    ) => _slider(
+      label,
+      value.toDouble(),
+      min.toDouble(),
+      max.toDouble(),
+      (v) => onChanged(v.round()),
+      decimals: 0,
+    );
+    // Values that rebuild the cache are picked, not dragged.
+    return [
+      _dropdown('Debug view', cache.debugView, {
+        for (final view in SurfaceCacheDebugView.values) view: view.name,
+      }, (v) => cache.debugView = v),
+      _dropdown('Finest box', cache.size, {
+        for (final size in const [2.0, 4.0, 8.0, 16.0, 32.0])
+          size: '${size.round()} m',
+      }, (v) => cache.size = v),
+      _dropdown('Patches per edge', cache.resolution, {
+        for (final resolution in const [16, 24, 32, 48, 64])
+          resolution: '$resolution',
+      }, (v) => cache.resolution = v),
+      _dropdown('Cascades', cache.cascadeCount, {
+        for (var i = 1; i <= 8; i++) i: '$i',
+      }, (v) => cache.cascadeCount = v),
+      _dropdown('Max patches', cache.maxPatches, {
+        for (var i = 4096; i <= 262144; i *= 2) i: '${i ~/ 1024}k',
+      }, (v) => cache.maxPatches = v),
+      _dropdown('Max rays per frame', cache.maxRaysPerFrame, {
+        for (var i = 16384; i <= 1048576; i *= 2) i: '${i ~/ 1024}k',
+      }, (v) => cache.maxRaysPerFrame = v),
+      _dropdown('Screen resolution', cache.resolutionScale, {
+        0.25: 'quarter',
+        0.5: 'half',
+        1.0: 'full',
+      }, (v) => cache.resolutionScale = v),
+      count('Rays per patch', cache.raysPerPatch, 1, 64, (v) {
+        cache.raysPerPatch = v;
+      }),
+      count('Warm-up ×', cache.warmUpRayMultiplier, 1, 16, (v) {
+        cache.warmUpRayMultiplier = v;
+      }),
+      _slider('Smoothing', cache.temporalSmoothing, 0, 1, (v) {
+        cache.temporalSmoothing = v;
+      }),
+      count('Neighbors', cache.spatialSampleCount, 0, 32, (v) {
+        cache.spatialSampleCount = v;
+      }),
+      _slider('Neighbor radius', cache.spatialRadius, 0, 2, (v) {
+        cache.spatialRadius = v;
+      }),
+      count('Lookups', cache.lookupSampleCount, 0, 16, (v) {
+        cache.lookupSampleCount = v;
+      }),
+      count('Denoise passes', cache.denoisePassCount, 0, 5, (v) {
+        cache.denoisePassCount = v;
+      }),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Multiple bounces'),
+        value: cache.multiBounce,
+        onChanged: (value) => setState(() => cache.multiBounce = value),
+      ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Patches off screen'),
+        value: cache.bouncePatchAllocation,
+        onChanged: (value) =>
+            setState(() => cache.bouncePatchAllocation = value),
+      ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Blend filtered light'),
+        value: cache.temporalPostFiltering,
+        onChanged: (value) =>
+            setState(() => cache.temporalPostFiltering = value),
+      ),
+    ];
+  }
+
+  Widget _dropdown<T>(
+    String label,
+    T value,
+    Map<T, String> options,
+    ValueChanged<T> onChanged,
+  ) {
+    return Row(
+      children: [
+        Text(label),
+        const Spacer(),
+        DropdownButton<T>(
+          value: value,
+          onChanged: (value) {
+            if (value != null) setState(() => onChanged(value));
+          },
+          items: [
+            for (final MapEntry(:key, :value) in options.entries)
+              DropdownMenuItem(value: key, child: Text(value)),
+          ],
         ),
       ],
     );

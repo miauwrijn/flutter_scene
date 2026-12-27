@@ -40,6 +40,7 @@
 * Motion vectors include the sway of a `SurfaceSway`, also on an `InstancedMesh`, and the movement of morph targets.
 * Fix the motion vectors of moving meshes with morph targets, of characters whose mesh node is not at the origin, and of double-sided meshes seen from behind.
 * `.fmat` adds `writable_varyings: true`, which lets `Surface()` change the position, normal and view vector its lighting uses.
+* `GlobalIlluminationSettings.technique` can be `GlobalIlluminationTechnique.surfaceCache`, which keeps indirect light in small patches on the surfaces, lit by tracing rays on devices with compute. `SurfaceCacheSettings` tunes it. The irradiance field stays the default.
 
 ## 0.25.1
 

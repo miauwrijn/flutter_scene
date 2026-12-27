@@ -164,6 +164,7 @@ class SsaoPass extends RenderGraphPass {
     required Size2D dimensions,
     required AmbientOcclusionSettings settings,
     required ProjectionParams projection,
+    required bool indirectLight,
     Vector3? contactDirectionView,
     double contactDistance = 0.0,
     gpu.Texture? sceneRadiance,
@@ -172,6 +173,7 @@ class SsaoPass extends RenderGraphPass {
   }) : _dimensions = dimensions,
        _settings = settings,
        _projection = projection,
+       _indirectLight = indirectLight,
        _contactDirectionView = contactDirectionView,
        _contactDistance = contactDistance,
        _sceneRadiance = sceneRadiance,
@@ -181,6 +183,10 @@ class SsaoPass extends RenderGraphPass {
   final Size2D _dimensions;
   final AmbientOcclusionSettings _settings;
   final ProjectionParams _projection;
+
+  // Whether the march also gathers indirect light. Passed in because the scene
+  // turns it off while the surface cache supplies that light.
+  final bool _indirectLight;
 
   // View-space direction toward the sun and the march distance for the
   // contact-shadow term; distance 0 leaves it off.
@@ -269,7 +275,7 @@ class SsaoPass extends RenderGraphPass {
     final aoActive = _settings.enabled;
     final groundTruth =
         aoActive && _settings.method == AmbientOcclusionMethod.groundTruth;
-    final indirect = ambientOcclusionCarriesIndirectLight(_settings);
+    final indirect = _indirectLight;
     final hasNormals =
         groundTruth && linearDepth.format == gpu.PixelFormat.r32g32b32a32Float;
     final baseDepthFormat = hasNormals
@@ -491,6 +497,7 @@ class SsaoBlurPass extends RenderGraphPass {
   SsaoBlurPass({
     required Size2D dimensions,
     required AmbientOcclusionSettings settings,
+    required bool indirectLight,
     bool orthographic = false,
     SvgfHistoryState? svgfState,
     Matrix4? currentToPreviousViewProjection,
@@ -499,6 +506,7 @@ class SsaoBlurPass extends RenderGraphPass {
     Vector2? previousJitterNdc,
   }) : _dimensions = dimensions,
        _settings = settings,
+       _indirectLight = indirectLight,
        _orthographic = orthographic,
        _svgfState = svgfState,
        _currentToPreviousViewProjection = currentToPreviousViewProjection,
@@ -508,6 +516,9 @@ class SsaoBlurPass extends RenderGraphPass {
 
   final Size2D _dimensions;
   final AmbientOcclusionSettings _settings;
+
+  // Whether the raw occlusion carries gathered indirect light.
+  final bool _indirectLight;
 
   // Whether the depth is from an orthographic camera, where planes are
   // linear in depth rather than in its reciprocal.
@@ -536,7 +547,7 @@ class SsaoBlurPass extends RenderGraphPass {
     final aoSize = ambientOcclusionTargetSize(_dimensions, _settings);
     final aoWidth = aoSize.width.toInt();
     final aoHeight = aoSize.height.toInt();
-    final blurFormat = ambientOcclusionCarriesIndirectLight(_settings)
+    final blurFormat = _indirectLight
         ? gpu.PixelFormat.r16g16b16a16Float
         : _aoFormat;
 
@@ -547,7 +558,7 @@ class SsaoBlurPass extends RenderGraphPass {
         svgfState != null &&
         currentToPrev != null &&
         projection != null) {
-      final indirect = ambientOcclusionCarriesIndirectLight(_settings);
+      final indirect = _indirectLight;
       final bent = ambientOcclusionCarriesBentNormals(_settings);
       final packMode = indirect
           ? SvgfOutputPackMode.ssgiAlphaDither
@@ -618,9 +629,12 @@ class SsaoBlurPass extends RenderGraphPass {
         ..[4] = axisX
         ..[5] = axisY
         ..[6] = ambientOcclusionCarriesBentNormals(_settings) ? 1.0 : 0.0
-        ..[7] = ambientOcclusionPacksDepth(_settings) ? 1.0 : 0.0
+        ..[7] =
+            !_indirectLight && !ambientOcclusionCarriesBentNormals(_settings)
+            ? 1.0
+            : 0.0
         ..[8] = _orthographic ? 1.0 : 0.0
-        ..[9] = ambientOcclusionCarriesIndirectLight(_settings) ? 1.0 : 0.0;
+        ..[9] = _indirectLight ? 1.0 : 0.0;
       renderPass.bindUniform(
         _fragmentShader.cachedUniformSlot('BlurInfo'),
         context.transientsBuffer.emplace(ByteData.sublistView(info)),
