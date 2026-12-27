@@ -28,6 +28,7 @@
 * `VirtualGeometry` splits a mesh into clusters at many levels of detail, and each view draws only the ones its pixels can show, so detail costs about as much as the screen has pixels. `VirtualGeometry.bake` makes one from triangles, `toBytes` and `fromBytes` store it, and it draws like any geometry with a `PhysicallyBasedMaterial`, instanced or not. `Scene.virtualGeometry` holds its settings, debug views and statistics. It keeps vertex colors, tangents and both texture channels, casts into virtual shadow maps from its clusters, and reports its motion. It needs compute shaders, which WebGPU has on the web, and other devices draw a simplified mesh. MSAA does not work with it, so views that show it use temporal anti-aliasing instead.
 * `VirtualGeometry.bakeFoliage` bakes leaves, needles or grass, which merge and then turn into voxels from afar so that a crown stays as dense. `placements` stores one twig that stands many times, and `FoliageOptions` tunes the levels.
 * `VirtualGeometry.open` streams a mesh too large for memory, loading finer pages as views need them. `buildVirtualGeometry` splits a mesh from a `.glb` into pages in the build hook, `loadVirtualGeometry` opens it, and `VirtualGeometry.encodePages` makes the same files from a baked mesh. `VirtualGeometrySettings.streamingMemory` limits how much is kept.
+* `VirtualGeometrySettings.lowersDetailToFit` draws a crowded view with a little less detail when it wants more than `maxInstances` or `maxClusters`, rather than leaving clusters out. `VirtualGeometryStatistics.pixelError` reports the detail used.
 * Temporal anti-aliasing is sharper and calmer, most of all on leaves and other thin shapes. It samples the whole pixel, weighs each sample by where it lies, and no longer sharpens its own history. `jitterScale`, `minimumCurrentWeight` and `sharpness` of `TemporalAntiAliasingSettings` have new defaults.
 * `VirtualGeometry.open` streams foliage too, each group of leaves by itself. `VirtualGeometryInput.foliage` bakes it in the build hook.
 * `VirtualGeometry.bake` takes a `SurfaceDisplacement`, a height map that shapes the surface with real triangles. `VirtualGeometry.displacement` applies one while drawing instead, for maps that repeat over a large surface.
@@ -50,6 +51,10 @@
 * `DirectionalLight.cookie` projects a texture along the light that scales its direct light, like a light cookie: drifting cloud shadows, dappled light under a canopy. `cookieSize`, `cookieOffset` (for scrolling), `cookieRepeat` and `cookieStrength` place it, and `cookieUv` gives the texture coordinate a world point samples, for rendering a matching cookie. It needs a shadow-casting light and rides the shadow atlas as one extra tile, so it costs no texture unit, and a light without a cookie draws as before. God rays follow it.
 * A `.fmat` material may declare up to 16 `stage: vertex` samplers beside its 15 fragment samplers.
 * `RenderStats.gpuTimer` takes a `GpuPassTimer`, which fills the GPU time of each pass and frame on platforms that can time their command buffers.
+* `Material.globalIlluminationColor` and `globalIlluminationTexture` give traced global illumination the color of a material whose shader decides it.
+* With `GlobalIlluminationTechnique.surfaceCache`, the environment's reflection fades where little of the environment's light arrives, so closed rooms no longer reflect the sky.
+* `Node.contributesToGlobalIllumination` set false keeps a node's meshes out of traced global illumination, for fine detail such as grass.
+* `.fmat` materials with `writes_depth_override: true` can set `material.flat_normal`, the surface normal without relief, which `GlobalIlluminationTechnique.surfaceCache` uses to place its light.
 
 ## 0.25.0
 

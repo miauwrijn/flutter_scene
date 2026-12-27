@@ -81,6 +81,7 @@ fragment {
     ShadeGeometrySurface(surface);
     material.depth_override =
         WorldPosToClipDepth(surface.position, GetPassViewProjection());
+    material.flat_normal = surface.normal;
     if (surface.debug) {
       material.base_color = vec4(0.0, 0.0, 0.0, 1.0);
       material.emissive = surface.color;

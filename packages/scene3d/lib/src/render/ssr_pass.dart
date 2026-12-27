@@ -17,6 +17,7 @@ import 'package:scene3d/src/render/depth_prepass.dart';
 import 'package:scene3d/src/render/render_graph.dart';
 import 'package:scene3d/src/render/scene_pass.dart';
 import 'package:scene3d/src/render/ssao_pass.dart' show kSsaoDepthBlackboardKey;
+import 'package:scene3d/src/render/surface_cache_binding.dart';
 import 'package:scene3d/src/render/svgf_pass.dart';
 import 'package:scene3d/src/render/velocity_pass.dart'
     show kVelocityBlackboardKey;
@@ -117,6 +118,7 @@ class SsrPass extends RenderGraphPass {
     Vector3? cameraForward,
     List<RectAreaLightComponent> rectAreaLights = const [],
     List<SphereAreaLightComponent> sphereAreaLights = const [],
+    SurfaceCacheBinding? surfaceCache,
     int temporalNoiseFrame = 0,
     SvgfHistoryState? svgfState,
     Matrix4? currentToPreviousViewProjection,
@@ -134,6 +136,7 @@ class SsrPass extends RenderGraphPass {
        _cameraForward = cameraForward ?? Vector3(0.0, 0.0, -1.0),
        _rectAreaLights = rectAreaLights,
        _sphereAreaLights = sphereAreaLights,
+       _surfaceCache = surfaceCache,
        _temporalNoiseFrame = temporalNoiseFrame,
        _svgfState = svgfState,
        _currentToPreviousViewProjection = currentToPreviousViewProjection,
@@ -152,6 +155,7 @@ class SsrPass extends RenderGraphPass {
   final Vector3 _cameraForward;
   final List<RectAreaLightComponent> _rectAreaLights;
   final List<SphereAreaLightComponent> _sphereAreaLights;
+  final SurfaceCacheBinding? _surfaceCache;
   final int _temporalNoiseFrame;
   final SvgfHistoryState? _svgfState;
   final Matrix4? _currentToPreviousViewProjection;
@@ -414,7 +418,7 @@ class SsrPass extends RenderGraphPass {
     final envForward = envXform != null
         ? envXform.transformed(_cameraForward)
         : _cameraForward;
-    final compositeInfo = Float32List(44 + _maxAreaLights * 16)
+    final compositeInfo = Float32List(48 + _maxAreaLights * 16)
       ..[0] = debugView
       ..[1] = _settings.replaceEnvironmentSpecular ? 1.0 : 0.0
       ..[2] = _environmentMap != null ? _environmentIntensity : 0.0
@@ -449,13 +453,21 @@ class SsrPass extends RenderGraphPass {
       ..[40] = reducedResolution ? 1.0 : 0.0
       ..[41] = exactHalfRes ? 1.0 : 0.0
       ..[42] = maxRoughness;
+    final cache = _surfaceCache;
+    if (cache != null) {
+      compositeInfo
+        ..[44] = cache.width.toDouble()
+        ..[45] = cache.height.toDouble()
+        ..[46] = cache.intensity
+        ..[47] = 1.0;
+    }
     var areaCount = 0;
     if (_settings.replaceEnvironmentSpecular) {
       for (final component in _rectAreaLights) {
         if (areaCount >= _maxAreaLights) break;
         final light = component.light;
         if (light.intensity <= 0.0) continue;
-        final base = 44 + areaCount * 16;
+        final base = 48 + areaCount * 16;
         final pos = component.worldPosition;
         final right = component.worldRight;
         final up = component.worldUp;
@@ -481,7 +493,7 @@ class SsrPass extends RenderGraphPass {
         if (areaCount >= _maxAreaLights) break;
         final light = component.light;
         if (light.intensity <= 0.0) continue;
-        final base = 44 + areaCount * 16;
+        final base = 48 + areaCount * 16;
         final pos = component.worldPosition;
         compositeInfo[base + 0] = pos.x;
         compositeInfo[base + 1] = pos.y;
@@ -527,6 +539,11 @@ class SsrPass extends RenderGraphPass {
       activeCompositeShader.cachedUniformSlot('brdf_lut'),
       Material.getBrdfLutTexture(),
       sampler: _linearClamp,
+    );
+    compositePass.bindTexture(
+      activeCompositeShader.cachedUniformSlot('irradiance_field'),
+      cache?.texture ?? envMap.diffuseShTexture,
+      sampler: _nearestClamp,
     );
     EngineLightingUniforms.bindPrefilteredRadiance(
       compositePass,

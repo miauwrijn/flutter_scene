@@ -1,0 +1,30 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:scene3d/src/virtual_geometry/runtime/detail_budget.dart';
+
+void main() {
+  test('fits a crowded view, and stays there', () {
+    final detail = DetailBudget();
+    // Four times what fits, and as much less as the error grows.
+    double share() => 4 / detail.scale;
+    // The counts of a frame come back three frames later.
+    final late = <(double, double)>[];
+    for (var i = 0; i < 60; i++) {
+      late.add((detail.scale, share()));
+      if (late.length < 4) continue;
+      final (scale, share_) = late.removeAt(0);
+      detail.update(scale: scale, share: share_);
+    }
+    expect(share(), inInclusiveRange(0.55, 0.95));
+    final rest = detail.scale;
+    expect(detail.update(scale: rest, share: share()), isFalse);
+  });
+
+  test('gives the detail back once there is room', () {
+    final detail = DetailBudget()..update(scale: 1, share: 3);
+    expect(detail.scale, greaterThan(1.5));
+    for (var i = 0; i < 60; i++) {
+      detail.update(scale: detail.scale, share: 0.1);
+    }
+    expect(detail.scale, 1);
+  });
+}

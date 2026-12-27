@@ -349,6 +349,18 @@ abstract class Material {
   /// each other once both sides draw.
   bool doubleSided = false;
 
+  /// The linear diffuse color that traced global illumination sees, scaled by
+  /// [globalIlluminationTexture].
+  ///
+  /// Set it on a material whose shader decides the color. When null,
+  /// [PhysicallyBasedMaterial] and [UnlitMaterial] use their own color and
+  /// texture, and other materials count as mid gray.
+  Vector3? globalIlluminationColor;
+
+  /// A color texture for [globalIlluminationColor], read at the mesh's own
+  /// texture coordinates. Not used while that color is null.
+  TextureSource? globalIlluminationTexture;
+
   /// Optional linear RGB shadow transmittance tint for translucent materials
   /// (such as stained glass or colored acrylic).
   ///

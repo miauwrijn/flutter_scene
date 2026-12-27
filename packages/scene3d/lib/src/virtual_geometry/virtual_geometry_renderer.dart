@@ -26,6 +26,7 @@ import 'package:scene3d/src/virtual_geometry/cluster_geometry.dart';
 import 'package:scene3d/src/virtual_geometry/format/cluster_assembly.dart';
 import 'package:scene3d/src/virtual_geometry/format/cluster_morphs.dart';
 import 'package:scene3d/src/virtual_geometry/runtime/cluster_skin.dart';
+import 'package:scene3d/src/virtual_geometry/runtime/detail_budget.dart';
 import 'package:scene3d/src/virtual_geometry/runtime/virtual_geometry_gpu.dart';
 import 'package:scene3d/src/virtual_geometry/runtime/virtual_geometry_reference.dart';
 import 'package:scene3d/src/virtual_geometry/runtime/virtual_geometry_kernels.dart';
@@ -98,7 +99,8 @@ class VirtualGeometryRenderer {
     });
     final hasNewSway = _updateSway();
     if (hasNewSway || !_matches(found)) {
-      _place(found);
+      _place(found, keepsRows: !hasNewSway);
+      _measureMaterials();
     } else if (_buffers!.hasMotion) {
       _buffers!.hasMotion = false;
     }
@@ -106,13 +108,22 @@ class VirtualGeometryRenderer {
     _buffers!
       ..previousSeconds = _seconds ?? SurfaceSway.sceneSeconds
       ..seconds = _seconds = SurfaceSway.sceneSeconds;
-    _updateBounds();
+    for (final view in _views.values) {
+      view.updateBounds(_scene, _materials);
+    }
     _updateShadows(settings);
     final statistics = settings.statistics;
-    if (settings.collectStatistics) {
-      _views[0]?.readStatistics(statistics, _tables.instancedTriangles);
-      _shadows?.readStatistics(statistics);
+    for (final MapEntry(key: index, value: view) in _views.entries) {
+      if (!settings.lowersDetailToFit) view.detail.reset();
+      final isCollected = settings.collectStatistics && index == 0;
+      if (!isCollected && !settings.lowersDetailToFit) continue;
+      view.readCounters(
+        settings,
+        isCollected ? _tables.instancedTriangles : null,
+        onNews: _onNews,
+      );
     }
+    if (settings.collectStatistics) _shadows?.readStatistics(statistics);
     _ready = true;
   }
 
@@ -306,7 +317,9 @@ class VirtualGeometryRenderer {
     return true;
   }
 
-  void _place(List<_Found> found) {
+  // Fills the instance table. Items that did not change keep their rows, unless
+  // [keepsRows] is false.
+  void _place(List<_Found> found, {required bool keepsRows}) {
     final usedMeshes = <(ClusterGeometry, _MaterialKey)>{};
     final usedMaterials = <_MaterialKey>{};
     var added = false;
@@ -359,7 +372,16 @@ class VirtualGeometryRenderer {
               morphs: entry.geometry.morphs,
               weights: item.morphWeights,
             );
-      final rows = pose == null
+      final last = before[item];
+      final isKept =
+          keepsRows &&
+          pose == null &&
+          last != null &&
+          identical(last.shape, shape) &&
+          last.matches(entry);
+      final rows = isKept
+          ? last.rows
+          : pose == null
           ? _pack(item, shape)
           : _packPosed(
               item,
@@ -368,18 +390,18 @@ class VirtualGeometryRenderer {
               joints.length ~/ _Pose.floats + pose.morphSlots,
             );
       pose?.addTo(joints);
-      final last = before[item]?.rows;
-      final canMove = last != null && last.length == rows.length;
+      final lastRows = last?.rows;
+      final canMove = lastRows != null && lastRows.length == rows.length;
       hasMoved =
           hasMoved ||
-          (canMove && !listEquals(last, rows)) ||
+          (canMove && !isKept && !listEquals(lastRows, rows)) ||
           (pose?.isMoving ?? false);
-      previous.add(canMove ? last : rows);
+      previous.add(canMove ? lastRows : rows);
       _tables.addInstanceBlock(rows);
       _layers |= item.layers;
       _clusterCount +=
           entry.geometry.clusterCount * (item.instanceTransforms?.length ?? 1);
-      _placed.add(_Placed(entry, key, rows, pose));
+      _placed.add(isKept ? last : _Placed(entry, key, shape, rows, pose));
     }
     final unused = _shapes.keys.where((key) => !usedMeshes.contains(key));
     for (final key in unused.toList()) {
@@ -593,7 +615,7 @@ class VirtualGeometryRenderer {
   }
 
   // The bounds of every material's meshes, which its lights are found with.
-  void _updateBounds() {
+  void _measureMaterials() {
     for (final material in _materials.values) {
       material.bounds = null;
     }
@@ -607,9 +629,6 @@ class VirtualGeometryRenderer {
       } else {
         current.hull(bounds);
       }
-    }
-    for (final view in _views.values) {
-      view.updateBounds(_scene, _materials);
     }
   }
 
@@ -660,6 +679,17 @@ class _MaterialKey {
   final bool receivesShadows;
   final DebugView? debugView;
 
+  /// Whether [found] has this key, without making one.
+  bool matches(_Found found) =>
+      identical(found.material, material) &&
+      identical(found.material.virtualGeometryMaterial, shading) &&
+      identical(found.geometry.mask, mask) &&
+      found.geometry.heightMap == heightMap &&
+      found.material.doubleSided == doubleSided &&
+      found.item.lightChannelMask == lightChannelMask &&
+      found.item.receivesShadows == receivesShadows &&
+      found.item.debugView == debugView;
+
   @override
   bool operator ==(Object other) =>
       other is _MaterialKey &&
@@ -707,16 +737,18 @@ class _Shape {
 
 /// An item as it was put in the tables.
 class _Placed {
-  _Placed(_Found found, this.key, this.rows, this.pose)
+  _Placed(_Found found, this.key, this.shape, this.rows, this.pose)
     : item = found.item,
       _instances = found.item.instanceTransforms,
       _instanceCount = found.item.instanceTransforms?.length ?? 0,
       _instanceRevision = found.item.instanceRevision,
+      _boundsVersion = found.geometry.localBoundsVersion,
       _layers = found.item.layers,
       _transform = Matrix4.copy(found.item.worldTransform);
 
   final RenderItem item;
   final _MaterialKey key;
+  final _Shape shape;
 
   /// Its rows in the instance table.
   final Float32List rows;
@@ -726,6 +758,7 @@ class _Placed {
   final List<Matrix4>? _instances;
   final int _instanceCount;
   final int _instanceRevision;
+  final int _boundsVersion;
   final int _layers;
   final Matrix4 _transform;
 
@@ -736,7 +769,8 @@ class _Placed {
       found.item.instanceRevision == _instanceRevision &&
       found.item.layers == _layers &&
       found.item.worldTransform == _transform &&
-      _MaterialKey(found) == key &&
+      found.geometry.localBoundsVersion == _boundsVersion &&
+      key.matches(found) &&
       (found.item.jointsTexture == null) == (pose == null) &&
       (pose == null ||
           pose!.isStill(found.item.skin!, found.item.morphWeights));
@@ -855,6 +889,7 @@ class _View {
     : gpuPasses = VirtualGeometryGpu(library, buffers);
 
   final VirtualGeometryGpu gpuPasses;
+  final DetailBudget detail = DetailBudget();
   final Map<_MaterialKey, _MaterialItem> items = {};
   int lastFrame = 0;
   int _tilesX = 0, _tilesY = 0;
@@ -900,21 +935,45 @@ class _View {
     }
   }
 
-  void readStatistics(VirtualGeometryStatistics into, int sourceTriangles) {
+  /// Follows how full the buffers were in a recent frame. Fills in the
+  /// statistics as well when given the triangles of the scene.
+  void readCounters(
+    VirtualGeometrySettings settings,
+    int? sourceTriangles, {
+    required void Function() onNews,
+  }) {
     if (_reading || !_drawn) return;
     _reading = true;
-    gpuPasses
+    final scale = detail.scale;
+    final passes = gpuPasses;
+    final drawables = passes.maxDrawables;
+    final software = passes.maxSoftwareClusters;
+    passes
         .readCounters()
         .then((counters) {
-          into
+          final share = math.max(
+            counters.drawables / drawables,
+            math.max(
+              counters.softwareClusters / software,
+              counters.hardwareClusters /
+                  VirtualGeometryGpu.maxHardwareClusters,
+            ),
+          );
+          if (settings.lowersDetailToFit &&
+              detail.update(scale: scale, share: share)) {
+            onNews();
+          }
+          if (sourceTriangles == null) return;
+          settings.statistics
             ..instances = counters.drawables
             ..clusters = counters.softwareClusters + counters.hardwareClusters
             ..triangles = counters.triangles
             ..sourceTriangles = sourceTriangles
             ..displacedPieces = counters.pieces
+            ..pixelError = settings.pixelError * scale
             ..dropped =
                 counters.dropped +
-                math.max(0, counters.pieces - gpuPasses.maxPieces);
+                math.max(0, counters.pieces - passes.maxPieces);
         }, onError: (Object _) {})
         .whenComplete(() => _reading = false);
   }
@@ -1151,7 +1210,7 @@ class _BeginPass extends RenderGraphPass {
       projectionScale: height / (2 * projection.scaleY),
       near: projection.near,
       nearClamp: projection.near * 0.1,
-      pixelError: settings.pixelError,
+      pixelError: settings.pixelError * _view.detail.scale,
       softwarePixels: settings.smallTriangleSize,
     );
     final passes = _view.gpuPasses

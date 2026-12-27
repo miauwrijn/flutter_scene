@@ -41,6 +41,10 @@ class VirtualGeometryStatistics {
   /// The pieces that displaced triangles were split into.
   int displacedPieces = 0;
 
+  /// The error allowed, in pixels. It is [VirtualGeometrySettings.pixelError]
+  /// unless [VirtualGeometrySettings.lowersDetailToFit] raised it.
+  double pixelError = 0;
+
   /// What did not fit [VirtualGeometrySettings.maxInstances],
   /// [VirtualGeometrySettings.maxClusters] or
   /// [VirtualGeometrySettings.maxDisplacedPieces] and is missing from the
@@ -98,6 +102,12 @@ class VirtualGeometrySettings {
     }
     _pixelError = value;
   }
+
+  /// Whether a view allows a larger [pixelError] while it wants more than
+  /// [maxInstances] or [maxClusters].
+  ///
+  /// What does not fit is missing from the picture otherwise.
+  bool lowersDetailToFit = true;
 
   /// The mean triangle size, in pixels, up to which a cluster is drawn one
   /// whole triangle at a time. Larger ones are split over screen tiles.

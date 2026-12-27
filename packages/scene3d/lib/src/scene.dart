@@ -6785,6 +6785,7 @@ base class Scene implements SceneGraph {
           cameraForward: ssrForward,
           rectAreaLights: renderScene.rectAreaLights,
           sphereAreaLights: renderScene.sphereAreaLights,
+          surfaceCache: surfaceCacheBinding,
           temporalNoiseFrame: ssrNoiseFrame,
           svgfState: ssrSvgfState,
           currentToPreviousViewProjection: svgfCurrentToPrev,

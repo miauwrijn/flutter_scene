@@ -10,10 +10,11 @@
 // normal is the smooth one, which is also what a plain normal reads as when it
 // is written in steps of 2^-15 (canvas_world_encoding.dart).
 
-// Flat normals nearer the smooth one than this cosine (3 degrees) are taken to
-// be it, which keeps flat surfaces exact and rounding in the derivatives of a
-// very large triangle out of the result.
-const float kFlatNormalSame = 0.9986;
+// Flat normals nearer the smooth one than this cosine (1 degree) are taken to be
+// it, which keeps flat surfaces exact and rounding in the derivatives of a very
+// large triangle out of the result. It has to stay below the nudge in
+// DirectionBin(), or shallow relief would pick the patch.
+const float kFlatNormalSame = 0.99985;
 
 // The normal of the triangle's plane in world space, toward the viewer, or
 // zero for a triangle seen edge on. [camera_forward] is only read when

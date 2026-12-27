@@ -218,11 +218,11 @@ float PatchSize(int cascade) {
   return cache_info.grid.x * float(1 << cascade);
 }
 
-// The grid cell of a surface point, offset by a tenth of a cell along the
-// normal. A surface that lies exactly on a cell boundary would otherwise
-// alternate between cells through rounding.
+// The grid cell of a surface point, offset along the normal. Walls and floors
+// often lie exactly on a cell boundary, and would otherwise alternate between
+// cells through rounding, or through the relief of a parallax mapped material.
 ivec3 PatchCell(vec3 position, vec3 normal, int cascade) {
-  return ivec3(floor(position / PatchSize(cascade) + normal * 0.1));
+  return ivec3(floor(position / PatchSize(cascade) + normal * 0.35));
 }
 
 // Whether [cell] lies in the cascade's box around the focus.

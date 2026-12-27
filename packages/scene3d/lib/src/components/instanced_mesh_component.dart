@@ -84,6 +84,8 @@ class InstancedMeshComponent extends Component {
         item.shadowInvalidation == node.shadowInvalidation &&
         item.shadowCastingMode == node.shadowCastingMode &&
         item.receivesShadows == node.receivesShadows &&
+        item.contributesToGlobalIllumination ==
+            node.contributesToGlobalIllumination &&
         item.lightChannelMask == lightChannelMask &&
         !item.hasNewReach) {
       return;
@@ -118,6 +120,7 @@ class InstancedMeshComponent extends Component {
     item.shadowInvalidation = node.shadowInvalidation;
     item.shadowCastingMode = node.shadowCastingMode;
     item.receivesShadows = node.receivesShadows;
+    item.contributesToGlobalIllumination = node.contributesToGlobalIllumination;
     item.lightChannelMask = lightChannelMask;
     item.instanceTransforms = instancedMesh.instances;
     item.instanceRevision = instanceRevision;

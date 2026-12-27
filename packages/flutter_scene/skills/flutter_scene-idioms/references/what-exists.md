@@ -333,7 +333,7 @@ at once and loads in the background: set parameters right away, read them only a
 tangents:, fallbackError:, mask:, trianglesPerCluster = 128, clustersPerGroup = 8)` returns a `Geometry` for `Mesh` or `InstancedMesh`.
 Store it with `toBytes()`, read it with `VirtualGeometry.fromBytes(bytes)`. For `AlphaMode.mask` pass
 `mask: VirtualGeometryMask.fromRgba(rgba, width:, height:)`. Settings: `scene.virtualGeometry`
-(`enabled`, `pixelError`, `smallTriangleSize`, `occlusionCulling`, `maxInstances`, `maxClusters`,
+(`enabled`, `pixelError`, `smallTriangleSize`, `occlusionCulling`, `maxInstances`, `maxClusters`, `lowersDetailToFit`,
 `debugView`, `collectStatistics`, `statistics`). Needs compute (on the web WebGPU), a perspective camera, and an opaque or
 masked `PhysicallyBasedMaterial`; anything else draws its simplified mesh. `scene.virtualShadowMap` takes
 shadows from the clusters (`castsShadows`, `shadowTexelError`); cascades use the simplified mesh.
@@ -447,7 +447,11 @@ Lights (all in `light.dart`, all fields mutable):
 `Node.shadowCastingMode` (`ShadowCastingMode` = `on` (default) | `off` | `doubleSided` |
 `shadowsOnly`) selects how a node's meshes cast; `Node.castsShadows` is a deprecated two-state
 view of it. `Node.receivesShadows` (true, not inherited) set false skips all shadow sampling on
-the node's meshes (sun cascades and contact shadow, spot, point) while they still cast. Every light also has `shadowCasterChannelMask` (8-bit), tested against
+the node's meshes (sun cascades and contact shadow, spot, point) while they still cast.
+`Material.globalIlluminationColor` and `globalIlluminationTexture` give traced light the color of a
+material whose shader decides it (otherwise mid gray).
+`Node.contributesToGlobalIllumination` (true, not inherited) set false keeps the node's meshes out of
+traced global illumination, for fine detail such as grass. Every light also has `shadowCasterChannelMask` (8-bit), tested against
 `Node.lightChannelMask`, to drop casters from one light's map.
 
 `ShadowCasterFaces` = `front` | `back` | `both`. `DirectionalShadowFilter` = `rotatedPoisson` |

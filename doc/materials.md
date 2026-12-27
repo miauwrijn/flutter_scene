@@ -1963,6 +1963,7 @@ fragment {
     ShadeGeometrySurface(surface);
     material.depth_override =
         WorldPosToClipDepth(surface.position, GetPassViewProjection());
+    material.flat_normal = surface.normal;
     material.normal = surface.normal;
     material.base_color = vec4(surface.color, 1.0);
     PrepareMaterial(material);
@@ -1973,7 +1974,8 @@ fragment {
 `surface` holds the position, the normal, the vertex color, both texture
 channels, and the tangent. Neighboring pixels can lie on different surfaces, so
 use its `position_dx`, `uv_dx`, and so on in place of `dFdx`.
-`SampleGeometryTexture` and `PerturbGeometryNormal` do. The ordinary material
+`SampleGeometryTexture` and `PerturbGeometryNormal` do. `flat_normal` is the
+normal before any normal map, which the surface cache needs. The ordinary material
 still draws the simplified mesh, and sets the cutout, the sway, and the shadow.
 
 ## Blending into the ground

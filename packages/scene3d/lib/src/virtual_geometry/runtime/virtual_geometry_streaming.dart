@@ -46,11 +46,11 @@ class VirtualGeometryStream {
 
   /// Loads a page finer than the coarsest.
   Future<PackedClusterPage> loadPage(int page) async =>
-      VirtualGeometryIndex.decodePage(
-        mesh,
-        page,
-        mesh.pages[page].isEmpty ? Uint8List(0) : await load('$_prefix$page'),
-      );
+      VirtualGeometryIndex.decodePage(mesh, page, await load('$_prefix$page'));
+
+  /// A page without geometry, which only shows the placements under it.
+  PackedClusterPage emptyPage(int page) =>
+      VirtualGeometryIndex.decodePage(mesh, page, Uint8List(0));
 
   // The pages in memory and how many scenes have each there.
   final Map<int, ({PackedClusterPage geometry, int users})> _held = {};
@@ -142,6 +142,9 @@ class VirtualGeometryStreaming {
   final List<_Page?> _pages = [null];
   final Set<_Page> _wanted = {}, _resident = {};
   final List<_Page> _loaded = [];
+
+  // The pages to load next, the most wanted one last.
+  List<_Page> _queue = const [];
   final List<VirtualGeometryPageWrite> _writes = [];
   final Set<VirtualGeometryStream> _refined = Set.identity();
   _Ranges _vertices = _Ranges(0), _triangles = _Ranges(0);
@@ -154,8 +157,8 @@ class VirtualGeometryStreaming {
   int get pageLimit => _pages.length;
 
   /// The pages in memory, the bytes they take, and the pages still to come.
-  int get residentPages =>
-      _resident.where((page) => !page.source.isEmpty).length;
+  int get residentPages => _residentPages;
+  int _residentPages = 0;
   int get residentBytes => _residentBytes;
   int _residentBytes = 0;
   int get pendingPages => _wanted.length;
@@ -166,6 +169,7 @@ class VirtualGeometryStreaming {
   /// Counts a user of [stream] and returns the number of its first page.
   int add(VirtualGeometryStream stream) {
     final placement = _placements[stream] ??= _place(stream);
+    _hasNewMeshes = _hasNewMeshes || placement.users == 0;
     placement.users++;
     return placement.firstPage;
   }
@@ -191,6 +195,9 @@ class VirtualGeometryStreaming {
   }
 
   final List<({int first, int count})> _freeNumbers = [];
+
+  // Whether meshes were added since room was made for them.
+  bool _hasNewMeshes = false;
 
   /// Takes back one [add]. After the last its pages are freed.
   void remove(VirtualGeometryStream stream) {
@@ -253,19 +260,29 @@ class VirtualGeometryStreaming {
   void update() {
     _frame++;
     if (_placements.isEmpty) return;
-    _makeRoom();
+    if (_hasNewMeshes || _madeFor != memoryBytes || _keptPages != keepsPages) {
+      _makeRoom();
+      _hasNewMeshes = false;
+    }
     final moves = <int, int?>{};
     var uploaded = 0;
     // Coarser pages first, since the others wait for them.
-    _loaded.sort((a, b) => a.index.compareTo(b.index));
-    for (final page in _loaded.toList()) {
-      if (uploaded >= maxUploadBytes) break;
+    final arrived = _loaded.toList()
+      ..sort((a, b) => a.index.compareTo(b.index));
+    _loaded.clear();
+    for (final page in arrived) {
+      if (uploaded >= maxUploadBytes && !page.source.isEmpty) {
+        _loaded.add(page);
+        continue;
+      }
       if (!_parentsOf(page).every(_resident.contains)) {
         // Its parent was given up.
         if (_parentsOf(
           page,
         ).any((p) => !_wanted.contains(p) && !_resident.contains(p))) {
           _forget(page);
+        } else {
+          _loaded.add(page);
         }
         continue;
       }
@@ -274,7 +291,6 @@ class VirtualGeometryStreaming {
         _forget(page);
         continue;
       }
-      _loaded.remove(page);
       _wanted.remove(page);
       _writes.add((
         firstVertex: page.firstVertex,
@@ -362,6 +378,7 @@ class VirtualGeometryStreaming {
       );
     _resident.clear();
     _residentBytes = 0;
+    _residentPages = 0;
     _addRoots();
   }
 
@@ -392,6 +409,7 @@ class VirtualGeometryStreaming {
         }
         _resident.add(page);
         _residentBytes += _bytesOf(page.source);
+        if (!page.source.isEmpty) _residentPages++;
         return true;
       }
       if (vertex >= 0) _vertices.give(vertex, vertexCount);
@@ -428,6 +446,7 @@ class VirtualGeometryStreaming {
     _resident.remove(page);
     _release(page);
     _residentBytes -= _bytesOf(page.source);
+    if (!page.source.isEmpty) _residentPages--;
     _vertices.give(page.firstVertex, page.source.vertexCount);
     _triangles.give(page.firstTriangle, page.source.triangleRoom);
     for (final parent in page.source.parents) {
@@ -436,7 +455,6 @@ class VirtualGeometryStreaming {
   }
 
   void _forget(_Page page) {
-    _loaded.remove(page);
     _wanted.remove(page);
     page
       ..geometry = null
@@ -452,7 +470,6 @@ class VirtualGeometryStreaming {
           page.geometry == null &&
           _frame - page.lastWanted > _requestLifetime,
     );
-    if (_loading >= maxConcurrentLoads) return;
     final now = DateTime.now();
     final next = [
       for (final page in _wanted)
@@ -462,13 +479,33 @@ class VirtualGeometryStreaming {
             (page.retryTime == null || !now.isBefore(page.retryTime!)))
           page,
     ];
-    // Views before shadows, coarse pages before the ones that wait for them.
-    next.sort((a, b) {
-      if (a.isForShadows != b.isForShadows) return a.isForShadows ? 1 : -1;
-      final order = b.priority.compareTo(a.priority);
-      return order != 0 ? order : a.index.compareTo(b.index);
-    });
-    for (final page in next.take(maxConcurrentLoads - _loading)) {
+    for (final page in next) {
+      if (!page.source.isEmpty) continue;
+      page.geometry = page.stream.emptyPage(page.index);
+      _loaded.add(page);
+    }
+    next
+      ..removeWhere((page) => page.source.isEmpty)
+      // Views before shadows, coarse pages before the ones that wait for them.
+      ..sort((a, b) {
+        if (a.isForShadows != b.isForShadows) return a.isForShadows ? -1 : 1;
+        final order = a.priority.compareTo(b.priority);
+        return order != 0 ? order : b.index.compareTo(a.index);
+      });
+    _queue = next;
+    _loadQueued();
+  }
+
+  // Starts loads until enough of them run, or what arrived fills the next two
+  // uploads.
+  void _loadQueued() {
+    var waiting = _loaded.fold(0, (sum, page) => sum + _bytesOf(page.source));
+    while (_queue.isNotEmpty &&
+        _loading < maxConcurrentLoads &&
+        waiting < maxUploadBytes * 2) {
+      final page = _queue.removeLast();
+      if (page.isGone || page.isLoading || page.geometry != null) continue;
+      waiting += _bytesOf(page.source);
       unawaited(_load(page));
     }
   }
@@ -493,6 +530,7 @@ class VirtualGeometryStreaming {
     } finally {
       page.isLoading = false;
       _loading--;
+      _loadQueued();
     }
   }
 
@@ -527,6 +565,7 @@ class VirtualGeometryStreaming {
     _wanted.clear();
     _resident.clear();
     _loaded.clear();
+    _queue = const [];
     _writes.clear();
   }
 }

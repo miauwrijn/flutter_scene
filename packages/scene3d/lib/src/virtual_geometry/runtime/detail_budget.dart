@@ -1,0 +1,30 @@
+import 'dart:math' as math;
+
+/// Lowers the detail of a view whose clusters do not fit its buffers, since
+/// what does not fit is missing from the picture.
+class DetailBudget {
+  static const double _full = 0.95, _aim = 0.8, _spare = 0.55;
+
+  /// What the allowed error is multiplied by, at least 1.
+  double get scale => _scale;
+  double _scale = 1.0;
+
+  /// Follows a frame that was drawn at [scale] and wanted [share] of the room
+  /// there is. Returns whether the scale changed.
+  ///
+  /// Counts arrive some frames late, so they say nothing about the scale since
+  /// then. Between [_spare] and [_full] it stays, or a still view would not come
+  /// to rest.
+  bool update({required double scale, required double share}) {
+    final wanted = share > _full
+        ? scale * math.min(math.sqrt(share / _aim), 2.0)
+        : share < _spare
+        ? math.max(1.0, scale * 0.95)
+        : scale;
+    if (wanted == _scale) return false;
+    _scale = wanted;
+    return true;
+  }
+
+  void reset() => _scale = 1.0;
+}

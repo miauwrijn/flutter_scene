@@ -257,6 +257,17 @@ base class Node implements SceneGraph {
   /// {@category Scene graph}
   bool receivesShadows = true;
 
+  /// Whether traced global illumination sees this node's meshes. Defaults to
+  /// true.
+  ///
+  /// When false they neither bounce, emit, nor block indirect light, while
+  /// still being lit by it. Turn it off for detail too fine to matter in
+  /// indirect light, such as grass, since every instance costs memory and
+  /// tracing time. Not inherited by children; set it on each mesh-bearing
+  /// node.
+  /// {@category Scene graph}
+  bool contributesToGlobalIllumination = true;
+
   /// Whether this node's meshes cast shadows.
   ///
   /// A two-state view of [shadowCastingMode]: reading reports whether the
@@ -1638,6 +1649,7 @@ base class Node implements SceneGraph {
     result.shadowCastingMode = shadowCastingMode;
     result.shadowInvalidation = shadowInvalidation;
     result.receivesShadows = receivesShadows;
+    result.contributesToGlobalIllumination = contributesToGlobalIllumination;
     result._localTransformTrs = _localTransformTrs?.clone();
     result._morphWeights = _morphWeights == null
         ? null

@@ -217,6 +217,8 @@ class MeshComponent extends Component {
           item.shadowInvalidation == node.shadowInvalidation &&
           item.shadowCastingMode == node.shadowCastingMode &&
           item.receivesShadows == node.receivesShadows &&
+          item.contributesToGlobalIllumination ==
+              node.contributesToGlobalIllumination &&
           item.primitiveCastsShadow == primitive.castsShadow &&
           item.highlightColor == node.highlightColor &&
           _boundsVersions[index] == item.geometry.localBoundsVersion &&
@@ -301,6 +303,8 @@ class MeshComponent extends Component {
       item.shadowInvalidation = node.shadowInvalidation;
       item.shadowCastingMode = effectiveShadowMode;
       item.receivesShadows = node.receivesShadows;
+      item.contributesToGlobalIllumination =
+          node.contributesToGlobalIllumination;
       item.primitiveCastsShadow = primitive.castsShadow;
       item.highlightColor = highlightColor;
       if (skin != null) {

@@ -153,9 +153,9 @@ struct Sample {
   float distance;
 };
 
-// Samples the hemisphere.
+// Samples the hemisphere. [own] is the irradiance over pi of the patch.
 void SampleHemisphere(vec3 direction, float size, uint rank, uint ray,
-                      float rays, float aimed, inout uint seed,
+                      float rays, float aimed, vec3 own, inout uint seed,
                       inout Sample found) {
   vec3 origin = found.shadow_origin;
   found.direction = direction;
@@ -192,6 +192,8 @@ void SampleHemisphere(vec3 direction, float size, uint rank, uint ray,
   found.radiance = emission;
   if (cache_info.sampling.w > 0.5) {
     vec4 cached = CachedIrradiance(position, normal);
+    // Unknown is not dark. The patch's own light is the best guess there.
+    if (cached.a == 0.0) cached.rgb = own;
     // Limited, since the bounces between two white walls would not converge.
     found.radiance += min(albedo, vec3(0.95)) * cached.rgb;
     found.settled = cached.a;
@@ -340,8 +342,13 @@ void main() {
     uint rank = frame - PatchWord(slot, kPatchSeen) <= 8u
                     ? 0u
                     : max(rank_word & 255u, 1u);
+    // A patch without light yet still has that of the last one in its slot.
+    vec3 own = vec3(0.0);
+    if (patch_geometry.data[slot * 2 + 1].w != 0.0) {
+      own = PatchIrradiance(slot, normal);
+    }
     SampleHemisphere(direction, size, rank, ray, float(rays), float(aimed),
-                     seed, found);
+                     own, seed, found);
   } else {
     seed ^= HashWord(ray + 17u);
     if (ray < rays + connected) {

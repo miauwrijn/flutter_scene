@@ -169,6 +169,9 @@ float TraceVirtualShadow(highp vec3 receiver, highp vec2 slope,
 }
 #endif
 
+// The radius of a soft edge, in pixels, under which five taps are enough.
+const float kVirtualShadowNarrowEdge = 6.0;
+
 // The sun's visibility at [biased_world_pos], 1 lit to 0 shadowed. [n] is the
 // geometric normal.
 float SampleVirtualShadow(highp vec3 biased_world_pos, vec3 n) {
@@ -223,6 +226,8 @@ float SampleVirtualShadow(highp vec3 biased_world_pos, vec3 n) {
     // ring decide whether the whole disk is needed. One loop, since each call
     // puts another copy of the tap in the shader.
     int taps = contact_hardening ? 1 : 5;
+    // The turned patterns of neighboring pixels fill in a narrow edge.
+    bool narrow = rotated && radius < kVirtualShadowNarrowEdge * width;
     float sum = 0.0;
     for (int i = 0; i < 21; i++) {
       if (i < taps) {
@@ -234,7 +239,7 @@ float SampleVirtualShadow(highp vec3 biased_world_pos, vec3 n) {
         sum += VirtualShadowPageTap(FindVirtualShadowPage(at, level), at,
                                     receiver, slope, 0.5 * depth_scale);
       }
-      if (i == 4 && taps == 5 && sum > 0.001 && sum < 4.999) {
+      if (i == 4 && taps == 5 && !narrow && sum > 0.001 && sum < 4.999) {
         taps = 21;
         sum = 0.0;
       }

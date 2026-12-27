@@ -89,6 +89,10 @@ struct MaterialInputs {
   // `writes_depth_override: true`. Declared highp so depth near 1.0 does not
   // quantize on mobile GPUs. Defaults to gl_FragCoord.z.
   highp float depth_override;
+  // World-space normal of the surface without the relief of `normal`, which
+  // decides where the surface cache keeps its light. Zero, the default, takes
+  // `normal`. Other materials get the normal of their triangles.
+  highp vec3 flat_normal;
 #endif
 #ifdef FLUTTER_SCENE_PHYSICAL_MATERIAL
   // Advanced physical fields. These exist only in physical shader variants,
@@ -136,6 +140,7 @@ MaterialInputs InitMaterialInputs() {
 #endif
 #ifdef FLUTTER_SCENE_DEPTH_OVERRIDE
   material.depth_override = gl_FragCoord.z;
+  material.flat_normal = vec3(0.0);
 #endif
 #ifdef FLUTTER_SCENE_PHYSICAL_MATERIAL
   material.specular_color = vec3(1.0);

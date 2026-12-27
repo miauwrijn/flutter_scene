@@ -137,6 +137,18 @@ void main() {
       weight_sum = 1.0;
     }
   }
+  // Nor there. The light a little further along the surface is a better guess
+  // than the open sky, which is all that remains.
+  for (int i = 0; i < 16 && weight_sum == 0.0; i++) {
+    vec2 offset = DiskPoint(i, 16, turn) * (4.0 * reach);
+    int slot = FindLitPatch(
+        position + tangent * offset.x + bitangent * offset.y, normal);
+    if (slot < 0) continue;
+    light.red = patch_light.data[slot * 3];
+    light.green = patch_light.data[slot * 3 + 1];
+    light.blue = patch_light.data[slot * 3 + 2];
+    weight_sum = 1.0;
+  }
   if (weight_sum > 0.0) {
     light.red /= weight_sum;
     light.green /= weight_sum;

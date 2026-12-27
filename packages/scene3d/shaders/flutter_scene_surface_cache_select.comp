@@ -30,6 +30,18 @@ uniform SelectInfo {
 }
 select_info;
 
+bool HiddenFromCamera(vec3 point) {
+  vec3 to_camera = cache_info.camera_position.xyz - point;
+  float distance = length(to_camera);
+  if (cache_info.projection_offset.z > 0.5) {
+    to_camera = -cache_info.camera_forward.xyz;
+    distance = max(dot(cache_info.camera_position.xyz - point, to_camera), 0.0);
+  } else {
+    to_camera /= max(distance, 1e-6);
+  }
+  return Occluded(point, to_camera, distance);
+}
+
 // Keeps the ray origin on the anchor's side of a wall, or moves the anchor to
 // the origin's side. Returns whether the patch switched.
 bool SwitchSides(int slot, uint virtual_id, float size, bool in_view) {
@@ -37,17 +49,10 @@ bool SwitchSides(int slot, uint virtual_id, float size, bool in_view) {
   vec3 anchor = patch_geometry.data[slot * 2 + 1].xyz;
   vec3 normal = UnpackNormal(origin.w);
   if (!IsWalledOff(anchor, origin.xyz, normal, size)) return false;
-  vec3 raised = anchor + normal * (0.25 * size);
-  vec3 to_camera = cache_info.camera_position.xyz - raised;
-  float distance = length(to_camera);
-  if (cache_info.projection_offset.z > 0.5) {
-    to_camera = -cache_info.camera_forward.xyz;
-    distance = max(dot(cache_info.camera_position.xyz - raised, to_camera),
-                   0.0);
-  } else {
-    to_camera /= max(distance, 1e-6);
-  }
-  if (!in_view || !Occluded(raised, to_camera, distance)) {
+  // The raised point clears the curvature of the surface, and the low one is
+  // not behind the next shelf of a bookcase.
+  if (!in_view || !HiddenFromCamera(anchor + normal * (0.25 * size)) ||
+      !HiddenFromCamera(anchor + normal * (0.02 * size))) {
     patch_geometry.data[slot * 2].xyz = anchor;
     return false;
   }
