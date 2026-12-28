@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:scene_core/src/gpu/frame_traffic.dart';
 import 'package:scene_core/src/base/foundation.dart';
 import 'package:scene_core/src/base/geometry.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
@@ -125,12 +126,19 @@ class VirtualShadowUpdate {
   /// The [items] that no page caster draws itself, or null without any page
   /// caster. A page caster that failed leaves its items, so ask again after
   /// preparing them.
-  List<RenderItem>? itemsLeft(Iterable<RenderItem> items) => pageCasters.isEmpty
-      ? null
-      : [
-          for (final item in items)
-            if (!pageCasters.any((caster) => caster.draws(item))) item,
-        ];
+  List<RenderItem>? itemsLeft(Iterable<RenderItem> items) {
+    if (pageCasters.isEmpty) return null;
+    final casters = pageCasters.toList(growable: false);
+    final left = <RenderItem>[];
+    items:
+    for (final item in items) {
+      for (var i = 0; i < casters.length; i++) {
+        if (casters[i].draws(item)) continue items;
+      }
+      left.add(item);
+    }
+    return left;
+  }
 
   /// Whether [item] is one of [casters].
   bool isIn(VirtualShadowCasterSet casters, RenderItem item) =>
@@ -200,6 +208,9 @@ class VirtualShadowRenderer {
 
   // The page tables and the slots' states.
   final VirtualShadowUploads _uploads = VirtualShadowUploads();
+
+  // The most pages drawn in a frame of a moving view for more detail alone.
+  static const int _movingRefinements = 4;
   Matrix4? _lastViewTransform;
   int _viewCount = 1;
 
@@ -445,6 +456,7 @@ class VirtualShadowRenderer {
     }
     final slots = cache.update(
       budget: budget,
+      refinements: hasMoved && !isCapture ? _movingRefinements : null,
       // Without compute each block of pixels reports for one light at a time.
       lifetime: isCapture
           ? 1
@@ -528,6 +540,13 @@ class VirtualShadowRenderer {
       }
     }
     statistics.cachedPages = cache.slots.length - slots.length;
+    debugCountTraffic('shadow pages invalidated', cache.invalidatedCount);
+    debugCountTraffic('shadow pages drawn', statistics.drawnPages);
+    debugCountTraffic(
+      'shadow pages drawn over their still casters',
+      statistics.staticCachedPages,
+    );
+    debugCountTraffic('shadow pages wanted', cache.requestCount);
     cache.invalidatedCount = 0;
 
     const page = kVirtualShadowPageTexels;

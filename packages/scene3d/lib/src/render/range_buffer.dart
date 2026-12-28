@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:scene_core/src/gpu/frame_traffic.dart';
 import 'package:scene_core/src/base/foundation.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 
@@ -128,5 +129,9 @@ class RangeBuffer {
       destinationOffsetInBytes: start * recordBytes,
     );
     uploadedBytes += records.lengthInBytes;
+    debugCountTraffic(
+      'upload range, $recordBytes B a record',
+      records.lengthInBytes,
+    );
   }
 }

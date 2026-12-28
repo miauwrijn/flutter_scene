@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'package:scene_core/src/gpu/frame_traffic.dart';
 import 'package:scene_core/src/base/foundation.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:scene3d/src/render/frame_transients.dart';
@@ -1198,6 +1199,7 @@ class _RetainedInstances implements RetainedRingWriter<gpu.BufferView> {
   @override
   gpu.BufferView allocate() {
     final bytes = ByteData.sublistView(records);
+    debugCountTraffic('upload instances', bytes.lengthInBytes);
     return gpu.BufferView(
       gpu.gpuContext.createDeviceBufferWithCopy(bytes),
       offsetInBytes: 0,
@@ -1208,6 +1210,7 @@ class _RetainedInstances implements RetainedRingWriter<gpu.BufferView> {
   @override
   void writeRange(gpu.BufferView payload, int start, int end) {
     if (recordFloats <= 0) return;
+    debugCountTraffic('upload instances', (end - start) * recordFloats * 4);
     payload.buffer.overwrite(
       retainedInstanceRangeBytes(records, recordFloats, start, end),
       destinationOffsetInBytes: start * recordFloats * 4,
@@ -1216,6 +1219,7 @@ class _RetainedInstances implements RetainedRingWriter<gpu.BufferView> {
 
   @override
   void writeAll(gpu.BufferView payload) {
+    debugCountTraffic('upload instances', records.lengthInBytes);
     payload.buffer.overwrite(ByteData.sublistView(records));
   }
 }

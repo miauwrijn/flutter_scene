@@ -45,15 +45,24 @@ List<VirtualShadowPage> predictVirtualShadowPages({
   for (var addedLevels = lodBias.round(); ; addedLevels++) {
     final isLast = addedLevels >= kVirtualShadowMaxLevels;
     final width = pixelWidth * math.pow(2.0, addedLevels);
-    final pages = [
-      // One page too many is enough to know that these are too fine.
-      ...[
-        for (final clipmap in cache.usedClipmaps)
-          _clipmapPages(clipmap, camera, projection, width),
-        for (final (map, clipToWorld) in maps)
-          _localPages(map, clipToWorld, view, _localLevel + addedLevels),
-      ].expand((pages) => pages).take(isLast ? 1 << 30 : maxPages + 1),
-    ];
+    // One page too many is enough to know that these are too fine.
+    final most = isLast ? 1 << 30 : maxPages + 1;
+    final pages = <VirtualShadowPage>[];
+    for (final clipmap in cache.usedClipmaps) {
+      if (pages.length >= most) break;
+      _addClipmapPages(pages, most, clipmap, camera, projection, width);
+    }
+    for (final (map, clipToWorld) in maps) {
+      if (pages.length >= most) break;
+      _addLocalPages(
+        pages,
+        most,
+        map,
+        clipToWorld,
+        view,
+        _localLevel + addedLevels,
+      );
+    }
     if (pages.length <= maxPages || isLast) return pages;
   }
 }
@@ -80,12 +89,15 @@ List<Vector3> _slabCorners(
         ),
 ];
 
-Iterable<VirtualShadowPage> _clipmapPages(
+// Adds to [out] until it holds [most].
+void _addClipmapPages(
+  List<VirtualShadowPage> out,
+  int most,
   VirtualShadowClipmap clipmap,
   Camera camera,
   ProjectionParams projection,
   double pixelWidth,
-) sync* {
+) {
   final viewToWorld = virtualShadowViewToWorld(camera);
   final farthest = math.min(projection.far, clipmap.maxDistance);
   final last = clipmap.levelCount - 1;
@@ -126,7 +138,8 @@ Iterable<VirtualShadowPage> _clipmapPages(
       for (final corner in _slabCorners(viewToWorld, projection, near, end))
         _toLight(clipmap, corner),
     ]);
-    yield* _pagesUnder(hull, clipmap, level);
+    _addPagesUnder(out, most, hull, clipmap, level);
+    if (out.length >= most) return;
     near = end;
   }
 }
@@ -158,11 +171,13 @@ List<Vector2> _convexHull(List<Vector2> points) {
   return [...half(sorted), ...half(sorted.reversed)];
 }
 
-Iterable<VirtualShadowPage> _pagesUnder(
+void _addPagesUnder(
+  List<VirtualShadowPage> out,
+  int most,
   List<Vector2> hull,
   VirtualShadowClipmap clipmap,
   int level,
-) sync* {
+) {
   final size = clipmap.pageSize(level);
   var minX = double.infinity;
   var minY = double.infinity;
@@ -190,17 +205,21 @@ Iterable<VirtualShadowPage> _pagesUnder(
         isOutside =
             (b.x - a.x) * (cornerY - a.y) - (b.y - a.y) * (cornerX - a.x) < 0.0;
       }
-      if (!isOutside) yield page;
+      if (isOutside) continue;
+      out.add(page);
+      if (out.length >= most) return;
     }
   }
 }
 
-Iterable<VirtualShadowPage> _localPages(
+void _addLocalPages(
+  List<VirtualShadowPage> out,
+  int most,
   VirtualShadowLocalMap map,
   Matrix4 clipToWorld,
   _FrustumPlanes view,
   int wantedLevel,
-) sync* {
+) {
   final level = wantedLevel.clamp(
     VirtualShadowLocalMap.firstLevelOf(map.index),
     kVirtualShadowLocalLevels - 1,
@@ -209,7 +228,8 @@ Iterable<VirtualShadowPage> _localPages(
   for (var y = 0; y < side; y++) {
     for (var x = 0; x < side; x++) {
       if (view.mayContain(_coneOf(clipToWorld, x, y, side))) {
-        yield VirtualShadowPage(level, x, y, map: map.index);
+        out.add(VirtualShadowPage(level, x, y, map: map.index));
+        if (out.length >= most) return;
       }
     }
   }

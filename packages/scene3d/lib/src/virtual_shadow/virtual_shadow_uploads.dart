@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:scene_core/src/gpu/frame_traffic.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 
 import 'package:scene3d/src/render/frame_transients.dart'
@@ -63,6 +64,7 @@ class VirtualShadowUploads {
       _uploads.add(found);
     }
     found.lastUse = null;
+    debugCountTraffic('upload shadow tables', data.lengthInBytes);
     return found.texture..overwrite(ByteData.sublistView(data));
   }
 

@@ -391,7 +391,7 @@ base class Scene implements SceneGraph {
   int _materialInputMaterialRevision = -1;
   int _renderMetadataStaticShadowRevision = -1;
   Set<RenderInput> _cachedWholeSceneMaterialInputs = const {};
-  int _cachedStaticShadowSignature = 0;
+  int? _cachedStaticShadowSignature;
   bool _cachedHasStaticShadowCasters = false;
 
   Scene() {
@@ -5591,24 +5591,22 @@ base class Scene implements SceneGraph {
         _renderMetadataStructureRevision != structureRevision ||
         _renderMetadataStaticShadowRevision != staticShadowRevision;
     if (refreshStaticShadows) {
-      var staticShadowSignature = _cachedStaticShadowSignature;
-      var hasStaticShadowCasters = _cachedHasStaticShadowCasters;
-      staticShadowSignature = 0;
-      hasStaticShadowCasters = false;
-      for (final item in renderScene.items) {
-        if (item.shadowStatic && item.castsShadows && item.visible) {
-          hasStaticShadowCasters = true;
-          staticShadowSignature =
-              0x3fffffff &
-              (staticShadowSignature * 31 + hashStaticShadowItem(item));
-        }
-      }
-      _cachedStaticShadowSignature = staticShadowSignature;
-      _cachedHasStaticShadowCasters = hasStaticShadowCasters;
+      _cachedStaticShadowSignature = null;
+      _cachedHasStaticShadowCasters = renderScene.items.any(
+        (item) => item.shadowStatic && item.castsShadows && item.visible,
+      );
       _renderMetadataStaticShadowRevision = staticShadowRevision;
       _renderMetadataStructureRevision = structureRevision;
     }
-    final staticShadowSignature = _cachedStaticShadowSignature;
+    // Only for the shadow caches: it goes over every caster, and changes with
+    // each one that comes or goes.
+    int staticShadowSignature() => _cachedStaticShadowSignature ??= renderScene
+        .items
+        .where((item) => item.shadowStatic && item.castsShadows && item.visible)
+        .fold<int>(
+          0,
+          (hash, item) => 0x3fffffff & (hash * 31 + hashStaticShadowItem(item)),
+        );
     final hasStaticShadowCasters = _cachedHasStaticShadowCasters;
     // A display-referred surface pays for an extra layer and forces the
     // scene depth to be stored, so the frame checks for one up front. A world
@@ -5777,7 +5775,7 @@ base class Scene implements SceneGraph {
               light: light,
               lightDirection: lightDirection ?? light.direction,
               idealCascades: cascades,
-              staticSignature: staticShadowSignature,
+              staticSignature: staticShadowSignature(),
               tileResolution: shadowAtlas?.cascadeResolution,
             );
         effectiveCascades = shadowCachePlan.cascades;
@@ -5809,7 +5807,7 @@ base class Scene implements SceneGraph {
             spotShadows: spotShadowFrame!,
             items: renderScene.items,
             hasStaticShadowCasters: hasStaticShadowCasters,
-            staticSignature: staticShadowSignature,
+            staticSignature: staticShadowSignature(),
             tileResolutions: [
               for (final tile in shadowAtlas!.spotTiles) tile.size,
             ],
@@ -5837,7 +5835,7 @@ base class Scene implements SceneGraph {
             pointShadows: pointShadowFrame!,
             items: renderScene.items,
             hasStaticShadowCasters: hasStaticShadowCasters,
-            staticSignature: staticShadowSignature,
+            staticSignature: staticShadowSignature(),
             tileResolutions: [
               for (
                 var s = 0;

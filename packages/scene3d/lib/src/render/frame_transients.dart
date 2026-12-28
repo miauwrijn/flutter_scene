@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:typed_data';
 
+import 'package:scene_core/src/gpu/frame_traffic.dart';
 import 'package:scene_core/src/base/foundation.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 // Whether GPU commands execute while passes are encoded (the WebGL2 backend)
@@ -379,6 +380,7 @@ class ImmediatePoolTransients implements FrameTransients {
   @override
   gpu.BufferView emplaceTyped(TypedData data) {
     final length = data.lengthInBytes;
+    debugCountTraffic('upload transients', length);
     final sizeClass = _sizeClassFor(length);
     _promoteCompleted();
 
