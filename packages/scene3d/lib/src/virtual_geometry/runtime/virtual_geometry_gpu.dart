@@ -982,6 +982,7 @@ class VirtualGeometryGpu {
     void rasterDepth(int round, Float32List occlusion) => pass.dispatch(
       'RasterDepth',
       _listWorkgroups,
+      label: 'RasterDepth$round',
       buffers: {...raster, 'ListCounts': counts, 'ClusterState': state},
       uniforms: {
         ...viewInfo,
@@ -992,6 +993,7 @@ class VirtualGeometryGpu {
     void rasterIds(int mode) => pass.dispatch(
       'RasterIds',
       _listWorkgroups,
+      label: 'RasterIds$mode',
       buffers: {...raster, 'ListCounts': counts, 'ClusterState': state},
       uniforms: {
         ...viewInfo,
@@ -1173,13 +1175,16 @@ class VirtualGeometryGpu {
             format: gpu.PixelFormat.r32g32b32a32Float,
             enableRenderTargetUsage: true,
           );
-    commandBuffer.copyBufferToTexture(
-      source.asBufferView(
-        offsetInBytes: firstTexel * 16,
-        lengthInBytes: width * height * 16,
-      ),
-      gpu.TextureRegion(texture),
-    );
+    final repeats = debugVirtualGeometryRepeats['SurfaceCopy'] ?? 1;
+    for (var i = 0; i < repeats; i++) {
+      commandBuffer.copyBufferToTexture(
+        source.asBufferView(
+          offsetInBytes: firstTexel * 16,
+          lengthInBytes: width * height * 16,
+        ),
+        gpu.TextureRegion(texture),
+      );
+    }
     return texture;
   }
 
