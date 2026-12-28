@@ -33,18 +33,22 @@ cluster_pass;
 
 #include <virtual_geometry_hierarchy.glsl>
 
-// Whether a height map moves the drawable, which then goes to the kernels that
-// split its triangles.
-bool is_displaced = false;
+// How deep the height map that moves the drawable is, in world units, or 0.
+float relief = 0.0;
 
 void StartDrawable(int drawable) {
   int o = drawable * kDrawableTexels;
-  reach = drawables.t[o + 4].w;
-  is_displaced = false;
-  if (reach > 0.0) {
+  anchor = drawables.t[o + 4];
+  relief = 0.0;
+  if (anchor.w > 0.0) {
     int mesh = int(drawables.t[o + 3].z + 0.5);
+    sway = SwayOfMesh(mesh, drawables.t[o + 5]);
     int material = int(MeshTexel(mesh * kMeshTexels + 1).x + 0.5);
-    is_displaced = MaterialTexel(material * kMaterialTexels).z > 0.5;
+    int height_map = int(MaterialTexel(material * kMaterialTexels).z + 0.5) - 1;
+    if (height_map >= 0) {
+      relief = abs(MaskTexel(height_map + 1).x) *
+               ScaleOf(drawables.t[o], drawables.t[o + 1], drawables.t[o + 2]);
+    }
   }
 }
 
@@ -110,14 +114,16 @@ void VisitItem(int cluster, int drawable, vec4 r0, vec4 r1, vec4 r2,
     return;
   }
   vec4 still = SphereThrough(r0, r1, r2, scale, ClusterTexel(o));
-  vec4 bounds = Grown(still, reach);
+  vec4 bounds = Swayed(still, anchor, sway);
   vec4 cone = ClusterTexel(o + 4);
   // Movement turns the triangles, which the cone does not know of.
   if (Outside(bounds) ||
-      (reach <= 0.0 && Backfacing(cone, bounds, r0, r1, r2))) {
+      (anchor.w <= 0.0 && Backfacing(cone, bounds, r0, r1, r2))) {
     culled_count++;
     return;
   }
+  // Then it goes to the kernels that split its triangles.
+  bool is_displaced = ReliefShown(Projected(relief, still)) > 0.0;
   vec4 entry = vec4(float(drawable), float(cluster),
                     is_displaced ? 1.0 : 0.0, 0.0);
   if (Occluded(bounds)) {
@@ -139,7 +145,7 @@ void VisitItem(int cluster, int drawable, vec4 r0, vec4 r1, vec4 r2,
   if (!bricks) triangle_count += uint(info.w + 0.5);
   bool is_software =
       is_displaced ||
-      (bricks ? PastNear(bounds) : IsSoftware(still, reach, info.w));
+      (bricks ? PastNear(bounds) : IsSoftware(still, anchor.w, info.w));
   if (is_software) {
     uint slot = atomicAdd(counters.n[kCountSoftware], 1u);
     if (float(slot) < view.counts.z) {

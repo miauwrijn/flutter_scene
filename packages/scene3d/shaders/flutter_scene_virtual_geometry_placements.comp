@@ -56,9 +56,9 @@ void VisitItem(int placement, int context, vec4 m0, vec4 m1, vec4 m2,
   vec4 w0, w1, w2;
   Compose(m0, m1, m2, PlacementTexel(o), PlacementTexel(o + 1),
           PlacementTexel(o + 2), w0, w1, w2);
-  vec4 s = Grown(SphereThrough(w0, w1, w2, ScaleOf(w0, w1, w2),
-                               MeshTexel(job_part * kMeshTexels + 2)),
-                 reach);
+  vec4 s = Swayed(SphereThrough(w0, w1, w2, ScaleOf(w0, w1, w2),
+                                MeshTexel(job_part * kMeshTexels + 2)),
+                  anchor, sway);
   if (Outside(s)) {
     atomicAdd(counters.n[kCountPlacementsCulled], 1u);
     return;
@@ -78,11 +78,8 @@ void VisitItem(int placement, int context, vec4 m0, vec4 m1, vec4 m2,
   drawables.t[d + 2] = w2;
   drawables.t[d + 3] =
       vec4(float(job_instance), float(placement), float(job_part), 0.0);
-  drawables.t[d + 4] = vec4(m0.w, m1.w, m2.w, reach);
-  int material = int(MeshTexel(job_part * kMeshTexels + 1).x + 0.5);
-  drawables.t[d + 5] = SurfaceSwayUp(
-      mat3(m0.x, m1.x, m2.x, m0.y, m1.y, m2.y, m0.z, m1.z, m2.z),
-      MaterialTexel(material * kMaterialTexels + 3));
+  drawables.t[d + 4] = anchor;
+  drawables.t[d + 5] = sway.up;
 #ifdef VIRTUAL_GEOMETRY_SECOND_PASS
   uint held = atomicAdd(counters.n[kCountOccludedNodes], 1u);
   if (int(held) >= kHeldNodeCapacity) {
@@ -109,13 +106,19 @@ void main() {
     int o = instance * kInstanceTexels;
     int a = int(jobs.n[job + 1]) * kAssemblyTexels;
     vec4 m0 = instances.t[o], m1 = instances.t[o + 1], m2 = instances.t[o + 2];
-    reach = instances.t[o + 3].z;
+    anchor = vec4(m0.w, m1.w, m2.w, instances.t[o + 3].z);
     barrier();
     if (lane == 0) {
       job_instance = instance;
       job_part = int(AssemblyTexel(a).x + 0.5);
     }
     barrier();
+    int material = int(MeshTexel(job_part * kMeshTexels + 1).x + 0.5);
+    sway = SwayOfMesh(
+        job_part,
+        SurfaceSwayUp(
+            mat3(m0.x, m1.x, m2.x, m0.y, m1.y, m2.y, m0.z, m1.z, m2.z),
+            MaterialTexel(material * kMaterialTexels + 3)));
     Descend(int(jobs.n[job + 3]), k, m0, m1, m2,
             ScaleOf(m0, m1, m2), lane);
   }

@@ -822,6 +822,45 @@ void main() {
       await expectMatch();
     });
 
+    test(
+      'is hidden by what stands before it, however far it may sway',
+      () async {
+        // A small ball behind a larger one. Its foot hardly moves,
+        // though its reach is more than its size.
+        final behind = Node(
+          mesh: Mesh(
+            ball,
+            red()
+              ..sway = SurfaceSway(
+                strength: 3,
+                startHeight: -1,
+                height: 40,
+                speed: 1,
+                gustLength: 30,
+              ),
+          ),
+          localTransform: vm.Matrix4.identity(),
+        );
+        final eye = camera.position, away = -eye.normalized();
+        behind.localTransform = vm.Matrix4.translation(away * 2.0)
+          ..scaleByDouble(0.5, 0.5, 0.5, 1);
+        scene.add(behind);
+        stopAt(0.8);
+        final hidden = await settled();
+        final clusters = scene.virtualGeometry.statistics.clusters;
+        scene.virtualGeometry.occlusionCulling = false;
+        final all = await settled();
+        final without = scene.virtualGeometry.statistics.clusters;
+        scene.virtualGeometry.occlusionCulling = true;
+        expect(_difference(hidden, all).share, lessThan(0.001));
+        behind.visible = false;
+        await settled();
+        final alone = scene.virtualGeometry.statistics.clusters;
+        printOnFailure('$clusters of $without, $alone alone');
+        expect(clusters - alone, lessThan((without - alone) * 0.5));
+      },
+    );
+
     test('reports its motion', () async {
       final reader = _VelocityReader();
       scene.addRenderPass(reader);
@@ -1161,6 +1200,16 @@ void main() {
       expect(_difference(before, drawn).share, greaterThan(0.2));
       expect(off.share, lessThan(0.05));
       expect(off.mean, lessThan(3));
+    });
+
+    test('is not split where it is too shallow to see', () async {
+      node.mesh = Mesh(flat..displacement = ridges(scale: 0.0005), red());
+      final drawn = await settled();
+      final statistics = scene.virtualGeometry.statistics;
+      expect(statistics.displacedPieces, 0);
+      expect(statistics.clusters, greaterThan(0));
+      flat.displacement = null;
+      expect(_difference(drawn, await settled()).share, lessThan(0.01));
     });
 
     test('matches it turned, scaled and mirrored', () async {

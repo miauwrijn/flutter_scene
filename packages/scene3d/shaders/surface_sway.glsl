@@ -1,4 +1,6 @@
 // The movement of a SurfaceSway, for vertex shaders and compute shaders alike.
+#ifndef SURFACE_SWAY_GLSL_
+#define SURFACE_SWAY_GLSL_
 
 // What a point's height above the origin is measured along, as SurfaceSwayOffset
 // takes it. model is what places the mesh. up is (the direction in the mesh that
@@ -37,3 +39,5 @@ vec3 SurfaceSwayOffset(vec3 point, vec3 origin, vec4 up, vec4 shape, vec4 wind,
   vec2 moved = wind.xy * (shape.x * height * height * (0.5 + 0.5 * gust));
   return z_up ? vec3(moved, 0.0) : vec3(moved.x, 0.0, moved.y);
 }
+
+#endif

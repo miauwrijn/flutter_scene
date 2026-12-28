@@ -5,6 +5,7 @@
 // back in the first pass are tested again in the second.
 #include <virtual_geometry_raster.glsl>
 #include <virtual_geometry_occlusion.glsl>
+#include <virtual_geometry_sway.glsl>
 #include <virtual_geometry_ids.glsl>
 
 #include <virtual_geometry_cluster_state.glsl>
@@ -60,7 +61,13 @@ bool GroupOccluded(int slot, int group) {
   vec4 r0 = drawables.t[d], r1 = drawables.t[d + 1], r2 = drawables.t[d + 2];
   vec4 bounds = SphereThrough(r0, r1, r2, ScaleOf(r0, r1, r2),
                               GroupSphere(ClusterTexel(o), code));
-  return Occluded(Grown(bounds, drawables.t[d + 4].w));
+  vec4 anchor = drawables.t[d + 4];
+  if (anchor.w > 0.0) {
+    bounds = Swayed(bounds, anchor,
+                    SwayOfMesh(int(drawables.t[d + 3].z + 0.5),
+                               drawables.t[d + 5]));
+  }
+  return Occluded(bounds);
 }
 
 void main() {

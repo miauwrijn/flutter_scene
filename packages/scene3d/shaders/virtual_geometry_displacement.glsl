@@ -166,7 +166,8 @@ vec3 SplitPoint(ivec3 at, int side, out vec2 uv) {
     n = split_n[0] * w.x + split_n[1] * w.y + split_n[2] * w.z;
     uv = split_uv[0] * w.x + split_uv[1] * w.y + split_uv[2] * w.z;
   }
-  p += SplitNormal(n) * OffsetAt(split_map, uv, SplitLevel(p));
+  float shown = ReliefShown(SplitPixelsAt(p) * abs(split_map.scale));
+  p += SplitNormal(n) * (shown * OffsetAt(split_map, uv, SplitLevel(p)));
   vec3 world = Apply(split_r0, split_r1, split_r2, p);
   return world + SwayAt(split_drawable, world, view.target.w);
 }
