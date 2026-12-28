@@ -100,6 +100,7 @@ class ScenePass extends RenderGraphPass {
     double ssaoMultiBounce = 0.0,
     bool ssaoBentNormals = false,
     bool ssaoContactShadows = false,
+    bool sunShadowMask = false,
     bool ssaoIndirectLight = false,
     IrradianceFieldBinding? irradianceField,
     SurfaceCacheBinding? surfaceCache,
@@ -172,6 +173,7 @@ class ScenePass extends RenderGraphPass {
        _ssaoMultiBounce = ssaoMultiBounce,
        _ssaoBentNormals = ssaoBentNormals,
        _ssaoContactShadows = ssaoContactShadows,
+       _sunShadowMask = sunShadowMask,
        _ssaoIndirectLight = ssaoIndirectLight,
        _irradianceField = irradianceField,
        _surfaceCache = surfaceCache,
@@ -218,6 +220,7 @@ class ScenePass extends RenderGraphPass {
   final double _ssaoMultiBounce;
   final bool _ssaoBentNormals;
   final bool _ssaoContactShadows;
+  final bool _sunShadowMask;
   final bool _ssaoIndirectLight;
   final IrradianceFieldBinding? _irradianceField;
   final SurfaceCacheBinding? _surfaceCache;
@@ -520,6 +523,7 @@ class ScenePass extends RenderGraphPass {
       ssaoMultiBounce: ssaoMap == null ? 0.0 : _ssaoMultiBounce,
       ssaoBentNormals: ssaoMap != null && _ssaoBentNormals,
       ssaoContactShadows: ssaoMap != null && _ssaoContactShadows,
+      sunShadowMask: ssaoMap != null && _sunShadowMask,
       ssaoIndirectLight: ssaoMap != null && _ssaoIndirectLight,
       viewportSize: _dimensions,
       fog: _fog,

@@ -147,6 +147,8 @@ uniform FragInfo {
   // indirect diffuse converges toward the albedo instead of black). z is 1
   // when the occlusion texture's gba channels carry a packed view-space bent
   // normal. w is 1 when its g channel carries the sun contact shadow.
+  // w is 2 when g is the sun's whole shadow at the view's size, which holds for
+  // the draws the depth prepass covered.
   vec4 ssao_lighting;
   // xyz: the draw's model scale (world-space lengths of the model transform's
   // basis vectors), for scaling local-space lengths like the transmission

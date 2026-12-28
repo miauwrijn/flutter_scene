@@ -174,6 +174,7 @@ import 'virtual_geometry/cluster_geometry.dart';
 import 'virtual_geometry/virtual_geometry.dart';
 import 'virtual_geometry/virtual_geometry_renderer.dart';
 import 'virtual_geometry/virtual_geometry_settings.dart';
+import 'virtual_shadow/sun_shadow_mask_pass.dart';
 import 'virtual_shadow/virtual_shadow_frame.dart';
 import 'virtual_shadow/virtual_shadow_local_lights.dart';
 import 'virtual_shadow/virtual_shadow_map.dart';
@@ -6393,6 +6394,18 @@ base class Scene implements SceneGraph {
           )
         : null;
     if (virtualGeometryPass != null) graph.addPass(virtualGeometryPass);
+    // The prepass has to cover what the scene pass draws, at the same size,
+    // with normals. An excluded node is still in the prepass.
+    final wantSunShadowMask =
+        projectionValid &&
+        virtualShadowMap?.sunPerPixel == true &&
+        virtualSun != null &&
+        (virtualShadow?.frame.hasDirectional ?? false) &&
+        !isEnvironmentCapture &&
+        !enableMsaa &&
+        !wantIndirectLight &&
+        excludeNodes == null &&
+        (wantSsr || wantCustomNormals || wantSurfaceCache);
     IrradianceFieldBinding? irradianceBinding;
     SurfaceCacheBinding? surfaceCacheBinding;
     if (projectionValid) {
@@ -6630,7 +6643,28 @@ base class Scene implements SceneGraph {
           ),
         );
       }
+      if (wantSunShadowMask) {
+        graph.addPass(
+          SunShadowMaskPass(
+            light: virtualSun,
+            lightDirection: lightDirection ?? virtualSun.direction,
+            frame: virtualShadow!.frame,
+            camera: camera,
+            projection: projection,
+            dimensions: pixelSize,
+            shadowEnd: effectiveCascades.isEmpty
+                ? 0.0
+                : effectiveCascades.last.splitDistance,
+            hasOcclusion: wantAo,
+            hasBentNormals: ambientOcclusionCarriesBentNormals(
+              ambientOcclusion,
+            ),
+            hasContactShadows: wantContactShadows,
+          ),
+        );
+      }
     }
+    final occludesAmbient = ambientOcclusion.enabled || wantContactShadows;
     graph.addPass(
       ScenePass(
         camera: camera,
@@ -6654,20 +6688,25 @@ base class Scene implements SceneGraph {
         punctualLighting: punctualLighting,
         cascades: effectiveCascades,
         virtualShadow: virtualShadow?.frame,
-        // The cone mode needs the bent normal; fall back to the simple
-        // estimate when the chain does not carry one.
-        specularOcclusionMode:
-            (ambientOcclusion.specularMode ==
-                            SpecularAmbientOcclusionMode.bentCone &&
-                        !ambientOcclusionCarriesBentNormals(ambientOcclusion)
-                    ? SpecularAmbientOcclusionMode.simple
-                    : ambientOcclusion.specularMode)
-                .index
-                .toDouble(),
-        ssaoDirectLightAffect: ambientOcclusion.directLightAffect,
-        ssaoMultiBounce: ambientOcclusion.multiBounce,
+        // With occlusion off the texture can still carry the sun's shadow, and
+        // these must not act on it. The cone mode needs the bent normal; fall
+        // back to the simple estimate when the chain does not carry one.
+        specularOcclusionMode: !occludesAmbient
+            ? 0.0
+            : (ambientOcclusion.specularMode ==
+                              SpecularAmbientOcclusionMode.bentCone &&
+                          !ambientOcclusionCarriesBentNormals(ambientOcclusion)
+                      ? SpecularAmbientOcclusionMode.simple
+                      : ambientOcclusion.specularMode)
+                  .index
+                  .toDouble(),
+        ssaoDirectLightAffect: occludesAmbient
+            ? ambientOcclusion.directLightAffect
+            : 0.0,
+        ssaoMultiBounce: occludesAmbient ? ambientOcclusion.multiBounce : 0.0,
         ssaoBentNormals: ambientOcclusionCarriesBentNormals(ambientOcclusion),
         ssaoContactShadows: wantContactShadows && projectionValid,
+        sunShadowMask: wantSunShadowMask,
         ssaoIndirectLight: wantIndirectLight && projectionValid,
         irradianceField: irradianceBinding,
         surfaceCache: surfaceCacheBinding,

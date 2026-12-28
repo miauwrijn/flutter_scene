@@ -2315,6 +2315,7 @@ class PhysicallyBasedMaterial extends Material {
       modelScaleZ: modelScaleZ,
       receivesContactShadows: receivesContactShadows,
       receivesShadows: drawReceivesShadows,
+      isInDepthPrepass: depthPrepassParticipates,
     );
     fragInfo[0] = baseColorFactor.r;
     fragInfo[1] = baseColorFactor.g;
