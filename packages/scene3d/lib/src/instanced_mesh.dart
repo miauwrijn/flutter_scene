@@ -547,16 +547,28 @@ class InstancedMesh implements MeshDrawSource {
   Aabb3? _computeAggregateBounds() {
     final base = geometry.localBounds;
     if (base == null || _instances.isEmpty) return null;
-    Aabb3? result;
-    for (final transform in _instances) {
-      final transformed = Aabb3.copy(base)..transform(transform);
-      if (result == null) {
-        result = transformed;
-      } else {
-        result.hull(transformed);
+    final x = (base.min.x + base.max.x) / 2, dx = (base.max.x - base.min.x) / 2;
+    final y = (base.min.y + base.max.y) / 2, dy = (base.max.y - base.min.y) / 2;
+    final z = (base.min.z + base.max.z) / 2, dz = (base.max.z - base.min.z) / 2;
+    // Read from a list made here: the transforms are views, and reading a list
+    // of an unknown kind makes an object of each number.
+    final m = Float32List(16);
+    final low = Float64List(3)..fillRange(0, 3, double.infinity);
+    final high = Float64List(3)..fillRange(0, 3, double.negativeInfinity);
+    for (var i = 0; i < _instances.length; i++) {
+      m.setRange(0, 16, _instances[i].storage);
+      for (var r = 0; r < 3; r++) {
+        final a = m[r], b = m[4 + r], c = m[8 + r];
+        final at = a * x + b * y + c * z + m[12 + r];
+        final reach = a.abs() * dx + b.abs() * dy + c.abs() * dz;
+        if (at - reach < low[r]) low[r] = at - reach;
+        if (at + reach > high[r]) high[r] = at + reach;
       }
     }
-    return result;
+    return Aabb3.minMax(
+      Vector3(low[0], low[1], low[2]),
+      Vector3(high[0], high[1], high[2]),
+    );
   }
 
   // Lazily built instance-space AABB BVH for raycasting dense instanced
