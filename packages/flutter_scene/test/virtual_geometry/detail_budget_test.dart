@@ -19,6 +19,19 @@ void main() {
     expect(detail.update(scale: rest, share: share()), isFalse);
   });
 
+  test('gives the detail back to a view that asks for a bit less', () {
+    final detail = DetailBudget()..update(scale: 1, share: 1.6);
+    final crowded = detail.scale;
+    // The next view would fill 84 percent at full detail.
+    double share() => 0.84 / (detail.scale * detail.scale);
+    for (var i = 0; i < 60; i++) {
+      detail.update(scale: detail.scale, share: share());
+    }
+    expect(detail.scale, lessThan(crowded * 0.85));
+    expect(share(), lessThan(0.95));
+    expect(detail.update(scale: detail.scale, share: share()), isFalse);
+  });
+
   test('gives the detail back once there is room', () {
     final detail = DetailBudget()..update(scale: 1, share: 3);
     expect(detail.scale, greaterThan(1.5));

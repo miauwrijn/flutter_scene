@@ -3,7 +3,7 @@ import 'dart:math' as math;
 /// Lowers the detail of a view whose clusters do not fit its buffers, since
 /// what does not fit is missing from the picture.
 class DetailBudget {
-  static const double _full = 0.95, _aim = 0.8, _spare = 0.55;
+  static const double _full = 0.95, _aim = 0.8, _spare = 0.7;
 
   /// What the allowed error is multiplied by, at least 1.
   double get scale => _scale;
@@ -14,7 +14,8 @@ class DetailBudget {
   ///
   /// Counts arrive some frames late, so they say nothing about the scale since
   /// then. Between [_spare] and [_full] it stays, or a still view would not come
-  /// to rest.
+  /// to rest. A step back asks for a tenth more at the most, so from [_spare] it
+  /// ends well short of [_full].
   bool update({required double scale, required double share}) {
     final wanted = share > _full
         ? scale * math.min(math.sqrt(share / _aim), 2.0)

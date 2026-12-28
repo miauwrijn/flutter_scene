@@ -120,6 +120,8 @@ class VirtualGeometryRenderer {
       view.readCounters(
         settings,
         isCollected ? _tables.instancedTriangles : null,
+        drawableCount: _tables.drawableCount,
+        clusterCount: _clusterCount,
         onNews: _onNews,
       );
     }
@@ -399,11 +401,20 @@ class VirtualGeometryRenderer {
           (canMove && !isKept && !listEquals(lastRows, rows)) ||
           (pose?.isMoving ?? false);
       previous.add(canMove ? lastRows : rows);
-      _tables.addInstanceBlock(rows);
+      final drawables = _tables.drawableCount;
+      final triangles = _tables.instancedTriangles;
+      _tables.addInstanceBlock(rows, size: isKept ? last.size : null);
       _layers |= item.layers;
       _clusterCount +=
           entry.geometry.clusterCount * (item.instanceTransforms?.length ?? 1);
-      _placed.add(isKept ? last : _Placed(entry, key, shape, rows, pose));
+      _placed.add(
+        isKept
+            ? last
+            : _Placed(entry, key, shape, rows, pose, (
+                drawables: _tables.drawableCount - drawables,
+                triangles: _tables.instancedTriangles - triangles,
+              )),
+      );
     }
     final unused = _shapes.keys.where((key) => !usedMeshes.contains(key));
     for (final key in unused.toList()) {
@@ -741,7 +752,7 @@ class _Shape {
 
 /// An item as it was put in the tables.
 class _Placed {
-  _Placed(_Found found, this.key, this.shape, this.rows, this.pose)
+  _Placed(_Found found, this.key, this.shape, this.rows, this.pose, this.size)
     : item = found.item,
       _instances = found.item.instanceTransforms,
       _instanceCount = found.item.instanceTransforms?.length ?? 0,
@@ -756,6 +767,9 @@ class _Placed {
 
   /// Its rows in the instance table.
   final Float32List rows;
+
+  /// What its rows add to the counts of the tables.
+  final ({int drawables, int triangles}) size;
 
   /// Where its joints were, or null without any.
   final _Pose? pose;
@@ -944,6 +958,8 @@ class _View {
   void readCounters(
     VirtualGeometrySettings settings,
     int? sourceTriangles, {
+    required int drawableCount,
+    required int clusterCount,
     required void Function() onNews,
   }) {
     if (_reading || !_drawn) return;
@@ -952,13 +968,16 @@ class _View {
     final passes = gpuPasses;
     final drawables = passes.maxDrawables;
     final software = passes.maxSoftwareClusters;
+    // A list with room for all of the scene cannot overflow, however full it is.
+    final mayMissInstances = drawableCount > drawables;
+    final mayMissClusters = clusterCount > software;
     passes
         .readCounters()
         .then((counters) {
           final share = math.max(
-            counters.drawables / drawables,
+            mayMissInstances ? counters.drawables / drawables : 0.0,
             math.max(
-              counters.softwareClusters / software,
+              mayMissClusters ? counters.softwareClusters / software : 0.0,
               counters.hardwareClusters /
                   VirtualGeometryGpu.maxHardwareClusters,
             ),

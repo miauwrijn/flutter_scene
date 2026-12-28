@@ -1233,14 +1233,20 @@ class VirtualGeometryTables {
 
   /// Adds instances already packed by [packInstance] and returns the first
   /// one's id.
-  int addInstanceBlock(Float32List texels) {
+  ///
+  /// [size] is what the same instances added to [drawableCount] and
+  /// [instancedTriangles] before, which saves counting them again.
+  int addInstanceBlock(
+    Float32List texels, {
+    ({int drawables, int triangles})? size,
+  }) {
     assert(texels.length % (instanceTexels * 4) == 0);
     final first = _instanceCount, n = texels.length ~/ (instanceTexels * 4);
     _instances.addAll(texels);
     _instanceCount += n;
     _wrote(first, n);
-    drawableCount += _drawablesIn(first, n);
-    instancedTriangles += _trianglesIn(first, n);
+    drawableCount += size?.drawables ?? _drawablesIn(first, n);
+    instancedTriangles += size?.triangles ?? _trianglesIn(first, n);
     return first;
   }
 
