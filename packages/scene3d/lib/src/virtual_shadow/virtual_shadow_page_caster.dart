@@ -51,6 +51,9 @@ class VirtualShadowPageDraw {
 /// It gets every page of a pass at once, so one dispatch can cull for all of
 /// them. Add one to `RenderScene.virtualShadowPageCasters`.
 abstract class VirtualShadowPageCaster {
+  /// The most pages to draw in a frame, where more would not fit.
+  int get maxPages => 1 << 12;
+
   /// Marks the pages under casters that changed since the last frame in
   /// [cache], with its `invalidate`.
   void invalidate(VirtualShadowPageCache cache);

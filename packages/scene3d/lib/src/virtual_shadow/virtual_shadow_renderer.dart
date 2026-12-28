@@ -411,7 +411,12 @@ class VirtualShadowRenderer {
         )
         .toDouble();
     final pixelWidth = 2.0 * projection.scaleY / pixelSize.height * bias;
-    final budget = isCapture ? cache.capacity : settings.pageBudget;
+    final budget = isCapture
+        ? cache.capacity
+        : pageCasters.fold(
+            settings.pageBudget,
+            (budget, caster) => math.min(budget, caster.maxPages),
+          );
     final viewTransform = camera.getViewTransform(pixelSize);
     final hasMoved = viewTransform != _lastViewTransform;
     _lastViewTransform = viewTransform;

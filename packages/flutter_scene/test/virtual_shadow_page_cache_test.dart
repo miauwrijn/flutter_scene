@@ -231,6 +231,26 @@ void main() {
     expect(cache.update(budget: 512, lifetime: 60), isEmpty);
   });
 
+  test('detail for still casters outlasts a moving one', () {
+    final cache = VirtualShadowPageCache(
+      clipmapAt(Vector3.zero()),
+      capacity: 512,
+    );
+    const page = VirtualShadowPage(0, 0, 0);
+    cache.request(page);
+    cache.update(budget: 512, lifetime: 60);
+    final slot = cache.slots[page]!..hasStatic = true;
+    cache
+      ..invalidate(null, isRefinement: true)
+      ..invalidate(null, keepStatic: true);
+    // The moving caster is drawn over the coarse still ones.
+    expect(cache.update(budget: 512, lifetime: 60), contains(slot));
+    expect(slot.hasStatic, isTrue);
+    expect(cache.update(budget: 512, lifetime: 60), contains(slot));
+    expect(slot.hasStatic, isFalse);
+    expect(cache.update(budget: 512, lifetime: 60), isEmpty);
+  });
+
   test('pages that keep changing leave room for new ones', () {
     final cache = VirtualShadowPageCache(
       clipmapAt(Vector3.zero()),
