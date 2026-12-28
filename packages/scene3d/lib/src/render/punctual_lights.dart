@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:scene_core/src/gpu/frame_traffic.dart';
 import 'package:scene_core/src/base/foundation.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -235,6 +236,7 @@ class _TextureRing {
     if (held != null && PunctualLightBuffer._floatsEqual(held, data)) {
       return texture;
     }
+    debugCountTraffic('upload lights', data.lengthInBytes);
     texture.overwrite(
       data.buffer.asByteData(data.offsetInBytes, data.lengthInBytes),
     );

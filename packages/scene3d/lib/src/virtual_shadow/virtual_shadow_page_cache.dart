@@ -21,6 +21,14 @@ enum VirtualShadowPageState {
   drawn,
 }
 
+// A list the compiler knows the class of: read through any other reference, each
+// entry becomes an object.
+class _Table {
+  _Table(int length) : entries = Float32List(length);
+
+  final Float32List entries;
+}
+
 /// A page kept in one square of the page pool.
 class VirtualShadowSlot {
   VirtualShadowSlot._(this.index, this.page);
@@ -37,6 +45,10 @@ class VirtualShadowSlot {
   /// Whether a caster in the page changed since it was drawn. It is still
   /// read until it is drawn again.
   bool isStale = false;
+
+  /// Whether a caster in the page has more detail than it was drawn with. The
+  /// page is right without it, so others go first.
+  bool isCoarse = false;
 
   /// Whether the static pool holds the page's still casters.
   bool hasStatic = false;
@@ -93,6 +105,10 @@ class VirtualShadowPageCache {
   int _frame = 0;
   // The maps whose page table changed.
   final Set<int> _changedTables = {kVirtualShadowClipmapIndex};
+
+  // The list each clipmap's table is written to. One takes most of a megabyte,
+  // and a walk needs another nearly every frame.
+  final Map<int, _Table> _tables = {};
   final Map<int, (int, int)> _tableEyes = {};
 
   /// The finest level kept this frame. Above 0 when the pool cannot hold all
@@ -198,9 +214,21 @@ class VirtualShadowPageCache {
   ///
   /// With [keepStatic] only moving casters changed, so what the static pool
   /// holds of the pages stays good.
-  void invalidate(Aabb3? bounds, {bool keepStatic = false, int? map}) {
+  ///
+  /// With [isRefinement] the casters only got more detail, and the pages are
+  /// drawn again as there is time.
+  void invalidate(
+    Aabb3? bounds, {
+    bool keepStatic = false,
+    bool isRefinement = false,
+    int? map,
+  }) {
     void mark(VirtualShadowSlot slot) {
       if (map == null && frozenMaps.contains(slot.page.map)) return;
+      if (isRefinement) {
+        slot.isCoarse = true;
+        return;
+      }
       if (!slot.isStale) invalidatedCount++;
       slot.isStale = true;
       if (!keepStatic) slot.hasStatic = false;
@@ -258,7 +286,13 @@ class VirtualShadowPageCache {
   ///
   /// Pages wanted within [lifetime] frames get a slot, taking the longest
   /// unwanted ones when the pool is full.
-  List<VirtualShadowSlot> update({required int budget, required int lifetime}) {
+  ///
+  /// At most [refinements] pages are drawn only for more detail.
+  List<VirtualShadowSlot> update({
+    required int budget,
+    required int lifetime,
+    int? refinements,
+  }) {
     _frame++;
     for (final clipmap in usedClipmaps) {
       clipmap.fallbackPages.forEach(request);
@@ -338,16 +372,33 @@ class VirtualShadowPageCache {
         if (_allocate(page) case final slot?) slot,
     ];
     drawn.addAll(stale.take(budget - drawn.length));
+    final coarse = [
+      for (final slot in _slots.values)
+        if (slot.isCoarse &&
+            slot.isDrawn &&
+            !slot.isStale &&
+            slot._wantedFrame == _frame)
+          slot,
+    ]..sort((a, b) => rank(a.page).compareTo(rank(b.page)));
+    final refined = math.min(refinements ?? budget, budget - drawn.length);
+    hasCoarsePages = coarse.length > refined;
+    for (final slot in coarse.take(refined)) {
+      drawn.add(slot..hasStatic = false);
+    }
     for (final slot in drawn) {
       if (!slot.isDrawn) _changedTables.add(slot.page.map);
       slot
         ..isDrawn = true
         ..isStale = false
+        ..isCoarse = false
         .._waitingSince = 0
         ..state = VirtualShadowPageState.drawn;
     }
     return drawn;
   }
+
+  /// Whether pages in view still wait to be drawn with more detail.
+  bool hasCoarsePages = false;
 
   VirtualShadowSlot? _allocate(VirtualShadowPage page) {
     final int index;
@@ -383,6 +434,8 @@ class VirtualShadowPageCache {
   /// side, where a page sits at its coordinates modulo the square's side. An
   /// entry names the page's slot, or that of the finest drawn page over it, as
   /// `1 + slot + level * entryLevelScale`, and is 0 where none is drawn.
+  ///
+  /// The same list is filled again by the next call for the map.
   Float32List? takeTable([int map = kVirtualShadowClipmapIndex]) {
     final clipmap = clipmapOf(map);
     if (clipmap == null) return null;
@@ -396,7 +449,13 @@ class VirtualShadowPageCache {
     const last = side - 1;
     final levels = clipmap.levelCount;
     final width = side * levels;
-    final table = Float32List(width * side);
+    var kept = _tables[map];
+    if (kept == null || kept.entries.length != width * side) {
+      kept = _tables[map] = _Table(width * side);
+    } else {
+      kept.entries.fillRange(0, width * side, 0.0);
+    }
+    final table = kept.entries;
     final drawn = List.generate(levels, (_) => <VirtualShadowSlot>[]);
     for (final slot in _mapSlots[map] ?? const <VirtualShadowSlot>[]) {
       if (slot.isDrawn) drawn[slot.page.level].add(slot);

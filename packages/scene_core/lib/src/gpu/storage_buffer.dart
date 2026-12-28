@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:scene_core/src/gpu/frame_traffic.dart';
 import 'package:scene_core/src/base/foundation.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 
@@ -141,6 +142,7 @@ class StorageBuffer {
         'must be a multiple of 4',
       );
     }
+    debugCountTraffic('upload storage of ${byteLength >> 10} KiB', length);
     gpu.writeStorageData(
       _buffer,
       data,

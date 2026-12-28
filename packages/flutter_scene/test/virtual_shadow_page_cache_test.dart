@@ -207,6 +207,30 @@ void main() {
     }
   });
 
+  test('pages that only get more detail wait for the others', () {
+    final cache = VirtualShadowPageCache(
+      clipmapAt(Vector3.zero()),
+      capacity: 512,
+    );
+    cache.requestAround(0, 0, 0, cache.clipmap.pageSize(0) * 3);
+    cache.update(budget: 512, lifetime: 60);
+    final all = cache.slots.length;
+    cache.invalidate(null, isRefinement: true);
+    final seen = <VirtualShadowPage>{};
+    for (var i = 0; i < 3; i++) {
+      final drawn = cache.update(budget: 512, lifetime: 60, refinements: 4);
+      expect(drawn, hasLength(4));
+      expect(drawn.every((slot) => seen.add(slot.page)), isTrue);
+      expect(cache.hasCoarsePages, isTrue);
+      expect(cache.slots.values.every((slot) => slot.isDrawn), isTrue);
+    }
+    // What changed goes first, and takes the refinement along.
+    cache.invalidate(null);
+    expect(cache.update(budget: 512, lifetime: 60, refinements: 4).length, all);
+    expect(cache.hasCoarsePages, isFalse);
+    expect(cache.update(budget: 512, lifetime: 60), isEmpty);
+  });
+
   test('pages that keep changing leave room for new ones', () {
     final cache = VirtualShadowPageCache(
       clipmapAt(Vector3.zero()),

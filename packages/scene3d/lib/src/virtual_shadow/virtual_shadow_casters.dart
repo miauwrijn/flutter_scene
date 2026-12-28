@@ -1,8 +1,10 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:scene_core/src/gpu/frame_traffic.dart';
 import 'package:vector_math/vector_math.dart';
 
+import 'package:scene3d/src/node.dart';
 import 'package:scene3d/src/light.dart' show ShadowInvalidation;
 import 'package:scene3d/src/render/render_scene.dart';
 import 'package:scene3d/src/render/shadow_encoder.dart';
@@ -172,6 +174,20 @@ class VirtualShadowCasters {
         }
       }
       caster.changed = _frame;
+      if (debugFrameTraffic != null) {
+        final why = isNew
+            ? 'new'
+            : caster.geometry != item.geometryIdentity
+            ? 'geometry'
+            : caster.material != item.materialIdentity
+            ? 'material'
+            : caster.instanceRevision != item.instanceRevision
+            ? 'instances'
+            : item.isMoving
+            ? 'moving'
+            : 'bounds or surface';
+        debugCountTraffic('shadow $why of ${debugKindOf(item)}', 1);
+      }
       cache.invalidate(bounds, keepStatic: caster.isDynamic);
       caster
         ..isBounded = bounds != null
@@ -183,8 +199,16 @@ class VirtualShadowCasters {
         ..hasMorph = item.morphWeights != null;
       if (bounds != null) caster.bounds.copyFrom(bounds);
     }
-    _casters.removeWhere((_, caster) {
+    if (debugFrameTraffic != null && _frame % 120 == 0) {
+      for (final item in _casters.keys) {
+        debugCountTraffic('objects of ${debugKindOf(item)}', 1);
+      }
+    }
+    _casters.removeWhere((item, caster) {
       if (caster.seen == _frame) return false;
+      if (debugFrameTraffic != null) {
+        debugCountTraffic('shadow gone of ${debugKindOf(item)}', 1);
+      }
       cache.invalidate(
         caster.isBounded ? caster.bounds : null,
         keepStatic: caster.isDynamic,
@@ -194,6 +218,12 @@ class VirtualShadowCasters {
     });
   }
 }
+
+// The name of an item's node up to its first number or separator.
+String debugKindOf(RenderItem item) => switch (item.sourceNode) {
+  final Node node => node.name.replaceAll(RegExp('[0-9:/#(].*'), ''),
+  _ => '?',
+};
 
 /// The first page along each axis of a level's window in the clipmap with index
 /// `map`, or null for one that is not used.
