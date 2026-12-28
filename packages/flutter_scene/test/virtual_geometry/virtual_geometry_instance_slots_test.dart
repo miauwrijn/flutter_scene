@@ -81,6 +81,17 @@ void main() {
     expect(longest, lessThan(1200));
   });
 
+  test('rows are written over in place', () {
+    final scene = VirtualGeometryTables()
+      ..placeInstanceBlock(_block(3, 1))
+      ..takeInstanceWrites();
+    final rows = _block(2, 9);
+    scene.rewriteInstanceBlock(1, rows);
+    expect(scene.instances.sublist(_floats), rows);
+    expect(scene.drawableCount, 3);
+    expect(scene.takeInstanceWrites(), [(first: 1, count: 2)]);
+  });
+
   test('clearing starts another table', () {
     final scene = VirtualGeometryTables()..placeInstanceBlock(_block(3, 1));
     final epoch = scene.instanceEpoch;

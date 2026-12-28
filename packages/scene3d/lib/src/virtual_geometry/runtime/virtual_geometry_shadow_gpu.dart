@@ -68,7 +68,7 @@ class VirtualGeometryShadowGpu {
       (isDoubleSided ? 1 << 10 : 0) |
       (isMasked ? 1 << 11 : 0);
 
-  /// Sets [flagsOf] every instance in the tables.
+  /// Sets [flagsOf] every row of the instance table.
   void setInstanceFlags(Uint32List flags) {
     _instanceFlags?.dispose();
     _instanceFlags = StorageBuffer.fromData(

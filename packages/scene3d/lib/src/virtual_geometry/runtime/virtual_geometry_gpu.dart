@@ -70,7 +70,8 @@ class VirtualGeometryBuffers {
   /// The vertices, the triangles, and then the joints of the frame.
   StorageBuffer get geometry => _geometry!;
 
-  /// The instances, and then where they were in the last frame.
+  /// The instances, and then where they were in the last frame once one of them
+  /// has moved.
   StorageBuffer get instances => _instances!;
 
   /// The GeometryTables block, for a view whose depth starts at word
@@ -78,7 +79,7 @@ class VirtualGeometryBuffers {
   Uint32List tableInfo({int firstDepth = 0}) =>
       Uint32List.fromList(_firstTexels)
         ..[8] = firstDepth
-        ..[9] = hasMotion ? _tables!.instances.length ~/ 4 : 0
+        ..[9] = hasMotion ? _instanceRoom ~/ 4 : 0
         ..[10] = _pageRequests == null ? 0 : _firstPageTexel
         ..[11] = _room[_tableCount] + _room[_tableCount + 1];
 
@@ -121,7 +122,12 @@ class VirtualGeometryBuffers {
 
   /// Uploads what [tables] gained since the last upload, or all of them when
   /// they changed otherwise or outgrew their buffers.
-  void upload(VirtualGeometryTables tables, [Float32List? previous]) {
+  ///
+  /// [moved] is as for [uploadInstances].
+  void upload(
+    VirtualGeometryTables tables, [
+    List<MovedInstances> moved = const [],
+  ]) {
     final isNew = !identical(tables, _tables) || tables.geometryEpoch != _epoch;
     // A frame in flight may still read the rows that changed, so those go to a
     // new buffer. What is added is read by later frames only.
@@ -155,7 +161,7 @@ class VirtualGeometryBuffers {
     _maskVersion = tables.maskVersion;
     _writtenMeshes = Float32List.fromList(tables.meshes);
     _updateSways(tables);
-    uploadInstances(tables, previous);
+    uploadInstances(tables, moved);
   }
 
   void _uploadGeometry(
@@ -328,6 +334,7 @@ class VirtualGeometryBuffers {
         writes.isEmpty &&
         texels.isEmpty &&
         fills.isEmpty &&
+        _instanceWrites.isEmpty &&
         !_hasNewJoints) {
       _retire();
       return;
@@ -357,6 +364,16 @@ class VirtualGeometryBuffers {
         at: _room[_tableCount] + _room[_tableCount + 1],
         count: _joints.length,
       );
+    }
+    if (_instanceWrites.isNotEmpty) {
+      final source = _joined([for (final (_, rows) in _instanceWrites) rows]);
+      staging.add(source);
+      var first = 0;
+      for (final (at, rows) in _instanceWrites) {
+        pass.copy(source, instances, first: first, at: at, count: rows.length);
+        first += rows.length;
+      }
+      _instanceWrites.clear();
     }
     if (writes.isNotEmpty) {
       final parts = <TypedData>[];
@@ -543,15 +560,84 @@ class VirtualGeometryBuffers {
   /// The time surfaces sway by, now and in the last frame.
   double seconds = 0.0, previousSeconds = 0.0;
 
-  /// Uploads only the instances of [tables].
+  /// Takes over the rows of [tables] that were written since the last call, for
+  /// [stream] to put on the GPU. A first table, one that started over and one
+  /// that outgrew its buffer are uploaded here.
   ///
-  /// [previous] is the table as the last frame had it, with the same instances
-  /// in it, or null when none of them moved.
-  void uploadInstances(VirtualGeometryTables tables, [Float32List? previous]) {
-    _instances?.dispose();
-    _instances = _joined([tables.instances, ?previous]);
-    hasMotion = previous != null;
+  /// [moved] holds the rows that instances had in the last frame, for those
+  /// that are somewhere else now.
+  void uploadInstances(
+    VirtualGeometryTables tables, [
+    List<MovedInstances> moved = const [],
+  ]) {
+    const floats = VirtualGeometryTables.instanceTexels * 4;
+    hasMotion = moved.isNotEmpty;
+    final rows = tables.instances;
+    final writes = tables.takeInstanceWrites();
+    if (_instances == null ||
+        tables.instanceEpoch != _instanceEpoch ||
+        rows.length > _instanceRoom ||
+        (hasMotion && !_hasLastInstances)) {
+      _instanceEpoch = tables.instanceEpoch;
+      _hasLastInstances = _hasLastInstances || hasMotion;
+      if (rows.length > _instanceRoom || _instances == null) {
+        _instanceRoom = rows.length + rows.length ~/ (4 * floats) * floats;
+      }
+      _instances?.dispose();
+      final buffer = _instances = StorageBuffer.allocate(
+        byteLength: math.max(_instanceRoom * (_hasLastInstances ? 8 : 4), 16),
+        elementStride: 16,
+      );
+      _instanceWrites.clear();
+      _lastMoved = const [];
+      if (rows.isEmpty) return;
+      buffer.writeBytes(rows);
+      if (!_hasLastInstances) return;
+      buffer.writeBytes(rows, offsetInBytes: _instanceRoom * 4);
+      for (final (:first, rows: last) in moved) {
+        buffer.writeBytes(
+          last,
+          offsetInBytes: (_instanceRoom + first * floats) * 4,
+        );
+      }
+      _lastMoved = moved;
+      return;
+    }
+    Float32List rowsOf(int first, int count) =>
+        Float32List.sublistView(rows, first * floats, (first + count) * floats);
+    for (final (:first, :count) in writes) {
+      _instanceWrites.add((first * floats, rowsOf(first, count)));
+    }
+    if (!_hasLastInstances) return;
+    // What moved before stands still now, unless it moved again.
+    for (final (:first, rows: last) in _lastMoved) {
+      _instanceWrites.add((
+        _instanceRoom + first * floats,
+        rowsOf(first, last.length ~/ floats),
+      ));
+    }
+    for (final (:first, :count) in writes) {
+      _instanceWrites.add((
+        _instanceRoom + first * floats,
+        rowsOf(first, count),
+      ));
+    }
+    for (final (:first, rows: last) in moved) {
+      _instanceWrites.add((_instanceRoom + first * floats, last));
+    }
+    _lastMoved = moved;
   }
+
+  // The floats there is room for, and which table they are of.
+  int _instanceRoom = 0, _instanceEpoch = -1;
+
+  // Whether the rows of the last frame follow. They take as much room again, so
+  // only once an instance has moved.
+  bool _hasLastInstances = false;
+  List<MovedInstances> _lastMoved = const [];
+
+  // The rows for [stream] to write, and the float each run starts at.
+  final List<(int, Float32List)> _instanceWrites = [];
 
   /// Whether any instance moved since the last frame.
   bool hasMotion = false;
@@ -569,6 +655,9 @@ class VirtualGeometryBuffers {
     _tables = null;
   }
 }
+
+/// The rows that instances had in the last frame, and the first one's id.
+typedef MovedInstances = ({int first, Float32List rows});
 
 /// A range of words to copy between buffers.
 class _Copy {

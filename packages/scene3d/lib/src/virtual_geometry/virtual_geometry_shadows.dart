@@ -31,27 +31,37 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
   final void Function(Object error, StackTrace stack) onError;
 
   final VirtualGeometryShadowGpu _passes;
-  // The items in the order of their instances in the tables.
-  Map<RenderItem, int> _items = Map.identity();
-  // The flags of each item.
-  Uint32List _words = Uint32List(0);
-  bool _isPlaced = false;
+  Map<RenderItem, _Caster> _items = Map.identity();
+  // The flags of every row of the instance table.
+  Uint32List _flags = Uint32List(0);
+  bool _hasNewFlags = false;
   (double, double)? _detail;
   bool _isReading = false;
 
-  /// Takes over the shadows of [items], in the order of their instances.
-  void place(Iterable<RenderItem> items) {
-    _items = Map.identity()
-      ..addAll({
-        for (final item in items) item: item.instanceTransforms?.length ?? 1,
-      });
+  /// Takes over the shadows of [items], which have [count] rows from [first] on
+  /// in an instance table of [rows].
+  void place(
+    Iterable<({RenderItem item, int first, int count})> items, {
+    required int rows,
+  }) {
+    final before = _items;
+    _items = Map.identity();
+    for (final (:item, :first, :count) in items) {
+      final last = before[item];
+      _items[item] = last != null && last.first == first && last.count == count
+          ? last
+          : _Caster(first, count);
+    }
+    if (rows > _flags.length) {
+      _flags = Uint32List(rows + rows ~/ 4)..setAll(0, _flags);
+      _hasNewFlags = true;
+    }
     for (final item in _items.keys) {
       final heightMap = (item.geometry as ClusterGeometry).heightMap;
       if (_heightMaps[item] != heightMap) _reshaped.add(item);
       _heightMaps[item] = heightMap;
     }
     _heightMaps.removeWhere((item, _) => !_items.containsKey(item));
-    _isPlaced = false;
   }
 
   // The height map of each item, and the items that got another one.
@@ -143,11 +153,7 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
   // The flags take a word per instance and there can be many, so they are only
   // written when those of an item changed.
   void _updateFlags(bool Function(RenderItem) isMoving) {
-    if (_words.length != _items.length) _words = Uint32List(_items.length);
-    var changed = !_isPlaced;
-    var index = 0;
-    var total = 0;
-    for (final MapEntry(key: item, value: count) in _items.entries) {
+    for (final MapEntry(key: item, value: caster) in _items.entries) {
       final geometry = item.geometry as ClusterGeometry;
       final word = VirtualGeometryShadowGpu.flagsOf(
         lightChannels: item.lightChannelMask,
@@ -161,22 +167,14 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
             item.material.renderCullMode == gpu.CullMode.none,
         isMasked: geometry.mask != null,
       );
-      if (_words[index] != word) {
-        _words[index] = word;
-        changed = true;
-      }
-      index++;
-      total += count;
+      if (caster.flags == word) continue;
+      caster.flags = word;
+      _flags.fillRange(caster.first, caster.first + caster.count, word);
+      _hasNewFlags = true;
     }
-    if (!changed) return;
-    final flags = Uint32List(total);
-    index = 0;
-    var at = 0;
-    for (final count in _items.values) {
-      flags.fillRange(at, at += count, _words[index++]);
-    }
-    _isPlaced = true;
-    _passes.setInstanceFlags(flags);
+    if (!_hasNewFlags) return;
+    _hasNewFlags = false;
+    _passes.setInstanceFlags(_flags);
   }
 
   @override
@@ -194,4 +192,14 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
   }
 
   void dispose() => _passes.dispose();
+}
+
+/// Where the instances of an item are in the table.
+class _Caster {
+  _Caster(this.first, this.count);
+
+  final int first, count;
+
+  /// The flags its rows have, or null before the first.
+  int? flags;
 }

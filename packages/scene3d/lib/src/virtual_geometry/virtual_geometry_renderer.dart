@@ -81,6 +81,7 @@ class VirtualGeometryRenderer {
   /// are assigned to items.
   void beginFrame(VirtualGeometrySettings settings) {
     _frame++;
+    _tables.instanceFrame = _frame;
     _ready = false;
     final found = settings.enabled && !_failed ? _collect() : const <_Found>[];
     if (found.isEmpty || !gpu.supportsCompute) {
@@ -98,8 +99,10 @@ class VirtualGeometryRenderer {
       return true;
     });
     final hasNewReach = _updateSway();
-    if (hasNewReach || !_matches(found)) {
-      _place(found, keepsRows: !hasNewReach);
+    final isChanged = hasNewReach || !_matches(found);
+    final isTidied = _wantsTidy;
+    if (isChanged || isTidied) {
+      _place(found, keepsRows: !hasNewReach, isTidied: isTidied);
       _measureMaterials();
     } else if (_buffers!.hasMotion) {
       _buffers!.hasMotion = false;
@@ -128,6 +131,19 @@ class VirtualGeometryRenderer {
     if (settings.collectStatistics) _shadows?.readStatistics(statistics);
     _ready = true;
   }
+
+  // Rows written in place end up in any order, and the GPU reads a table in the
+  // order of the scene faster. Writing all of them takes long, so it waits until
+  // the scene has stood still for a while.
+  static const int _calmFrames = 30, _mostLooseFrames = 120;
+  int _lastPlaced = 0;
+  int? _looseSince;
+
+  bool get _wantsTidy => switch (_looseSince) {
+    final since? =>
+      _frame - _lastPlaced >= _calmFrames || _frame - since >= _mostLooseFrames,
+    null => false,
+  };
 
   // Moves pages of streamed meshes in and out for this frame.
   void _stream(VirtualGeometrySettings settings) {
@@ -323,21 +339,35 @@ class VirtualGeometryRenderer {
 
   // Fills the instance table. Items that did not change keep their rows, unless
   // [keepsRows] is false.
-  void _place(List<_Found> found, {required bool keepsRows}) {
+  // [isTidied] writes the whole table again, in the order of [found].
+  void _place(
+    List<_Found> found, {
+    required bool keepsRows,
+    bool isTidied = false,
+  }) {
     final usedMeshes = <(ClusterGeometry, _MaterialKey)>{};
     final usedMaterials = <_MaterialKey>{};
     var added = false;
     final before = {for (final placed in _placed) placed.item: placed};
     final joints = <double>[];
-    var hasMoved = false;
-    final previous = <Float32List>[];
+    final moved = <MovedInstances>[];
     _placed.clear();
     _layers = 0;
     _clusterCount = 0;
-    _tables.clearInstances();
+    // Removed rows are skipped one by one, so too many of them start it over.
+    final startsOver =
+        isTidied ||
+        (_tables.deadInstances > 4096 &&
+            _tables.deadInstances * 2 > _tables.instanceCount);
+    if (startsOver) _tables.clearInstances();
+    _lastPlaced = _frame;
+    _looseSince = startsOver ? null : _looseSince ?? _frame;
     for (final entry in found) {
-      final key = _MaterialKey(entry);
       final item = entry.item;
+      final last = before.remove(item);
+      final isSame =
+          keepsRows && last != null && last.pose == null && last.matches(entry);
+      final key = isSame ? last.key : _MaterialKey(entry);
       final material = _materials[key] ??= _Material(
         key,
         _tables.addMaterial(
@@ -372,17 +402,11 @@ class VirtualGeometryRenderer {
           : _Pose(
               item.skin!,
               entry.geometry.skin!,
-              before[item]?.pose,
+              last?.pose,
               morphs: entry.geometry.morphs,
               weights: item.morphWeights,
             );
-      final last = before[item];
-      final isKept =
-          keepsRows &&
-          pose == null &&
-          last != null &&
-          identical(last.shape, shape) &&
-          last.matches(entry);
+      final isKept = isSame && identical(last.shape, shape);
       final rows = isKept
           ? last.rows
           : pose == null
@@ -394,28 +418,19 @@ class VirtualGeometryRenderer {
               joints.length ~/ _Pose.floats + pose.morphSlots,
             );
       pose?.addTo(joints);
-      final lastRows = last?.rows;
-      final canMove = lastRows != null && lastRows.length == rows.length;
-      hasMoved =
-          hasMoved ||
-          (canMove && !isKept && !listEquals(lastRows, rows)) ||
-          (pose?.isMoving ?? false);
-      previous.add(canMove ? lastRows : rows);
-      final drawables = _tables.drawableCount;
-      final triangles = _tables.instancedTriangles;
-      _tables.addInstanceBlock(rows, size: isKept ? last.size : null);
+      final placed = isKept ? last : _Placed(entry, key, shape, rows, pose);
+      _putRows(placed, startsOver ? null : last);
+      if (!isKept && last != null && last.rows.length == rows.length) {
+        if ((pose?.isMoving ?? false) || !listEquals(last.rows, rows)) {
+          moved.add((first: placed.first, rows: last.rows));
+        }
+      }
       _layers |= item.layers;
       _clusterCount +=
           entry.geometry.clusterCount * (item.instanceTransforms?.length ?? 1);
-      _placed.add(
-        isKept
-            ? last
-            : _Placed(entry, key, shape, rows, pose, (
-                drawables: _tables.drawableCount - drawables,
-                triangles: _tables.instancedTriangles - triangles,
-              )),
-      );
+      _placed.add(placed);
     }
+    if (!startsOver) before.values.forEach(_freeRows);
     final unused = _shapes.keys.where((key) => !usedMeshes.contains(key));
     for (final key in unused.toList()) {
       final shape = _shapes.remove(key)!;
@@ -433,7 +448,6 @@ class VirtualGeometryRenderer {
     }
     _materials.removeWhere((key, _) => !usedMaterials.contains(key));
     if (_tables.wantsCompact) _tables.compact();
-    final moved = hasMoved ? _joined(previous) : null;
     final buffers = _buffers;
     if (buffers == null || added) {
       _uploadedEpoch = _tables.geometryEpoch;
@@ -444,8 +458,42 @@ class VirtualGeometryRenderer {
     _buffers!
       ..instancedClusters = _clusterCount
       ..setJoints(Float32List.fromList(joints));
-    _shadows?.place(_placed.map((placed) => placed.item));
+    if (_shadows case final shadows?) _placeShadows(shadows);
   }
+
+  // Puts the rows of [placed] in the table, over those of [last] when they are
+  // as many, or leaves them when they are the same.
+  void _putRows(_Placed placed, _Placed? last) {
+    if (identical(placed, last)) return;
+    final drawables = _tables.drawableCount;
+    final triangles = _tables.instancedTriangles;
+    if (last != null && last.rows.length == placed.rows.length) {
+      _tables.rewriteInstanceBlock(placed.first = last.first, placed.rows);
+      placed.size = (
+        drawables: last.size.drawables + _tables.drawableCount - drawables,
+        triangles: last.size.triangles + _tables.instancedTriangles - triangles,
+      );
+      return;
+    }
+    placed
+      ..first = _tables.placeInstanceBlock(placed.rows)
+      ..size = (
+        drawables: _tables.drawableCount - drawables,
+        triangles: _tables.instancedTriangles - triangles,
+      );
+    if (last != null) _freeRows(last);
+  }
+
+  void _freeRows(_Placed placed) => _tables.freeInstanceBlock(
+    placed.first,
+    placed.rowCount,
+    size: placed.size,
+  );
+
+  void _placeShadows(VirtualGeometryShadows shadows) => shadows.place([
+    for (final placed in _placed)
+      (item: placed.item, first: placed.first, count: placed.rowCount),
+  ], rows: _tables.instanceCount);
 
   _Shape _addStream(VirtualGeometryStream stream, int material) {
     final streaming = _streaming ??= VirtualGeometryStreaming(
@@ -503,18 +551,6 @@ class VirtualGeometryRenderer {
         partGroups: assembly.partGroups,
       ),
     );
-  }
-
-  static Float32List _joined(List<Float32List> parts) {
-    final out = Float32List(
-      parts.fold(0, (total, part) => total + part.length),
-    );
-    var at = 0;
-    for (final part in parts) {
-      out.setAll(at, part);
-      at += part.length;
-    }
-    return out;
   }
 
   int _maskOf(VirtualGeometryMask? mask) => mask == null
@@ -617,7 +653,8 @@ class VirtualGeometryRenderer {
         EngineComputeShaders.virtualGeometry.request()!,
         _buffers!,
         onError: _fail,
-      )..place(_placed.map((placed) => placed.item));
+      );
+      _placeShadows(shadows);
       _scene.virtualShadowPageCasters.add(shadows);
     }
     shadows.configure(settings);
@@ -752,7 +789,7 @@ class _Shape {
 
 /// An item as it was put in the tables.
 class _Placed {
-  _Placed(_Found found, this.key, this.shape, this.rows, this.pose, this.size)
+  _Placed(_Found found, this.key, this.shape, this.rows, this.pose)
     : item = found.item,
       _instances = found.item.instanceTransforms,
       _instanceCount = found.item.instanceTransforms?.length ?? 0,
@@ -765,11 +802,13 @@ class _Placed {
   final _MaterialKey key;
   final _Shape shape;
 
-  /// Its rows in the instance table.
+  /// Its rows in the instance table, and the first one's id.
   final Float32List rows;
+  int first = 0;
+  int get rowCount => rows.length ~/ (VirtualGeometryTables.instanceTexels * 4);
 
   /// What its rows add to the counts of the tables.
-  final ({int drawables, int triangles}) size;
+  ({int drawables, int triangles}) size = (drawables: 0, triangles: 0);
 
   /// Where its joints were, or null without any.
   final _Pose? pose;
