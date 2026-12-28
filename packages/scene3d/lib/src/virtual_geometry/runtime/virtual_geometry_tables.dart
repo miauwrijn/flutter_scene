@@ -598,10 +598,23 @@ class VirtualGeometryTables {
   /// Where each mesh's rows are, or null for a removed one, whose id is free.
   final List<_MeshPlace?> _placed = [];
 
+  // Where the next mesh's clusters go. A texel of [clusterPages] is of two
+  // clusters and is uploaded whole, so each mesh starts at one of its own.
+  int _startClusters() {
+    if (_clusterCount.isOdd) {
+      _clusters.addAll(Float32List(clusterTexels * 4));
+      _clusterCount++;
+    }
+    while (_clusterPages.length < _clusterCount * 2) {
+      _clusterPages.add(0);
+    }
+    return _clusterCount;
+  }
+
   void _append(int id, _MeshRows rows) {
     const stride = clusterTexels * 4;
     final firstVertex = _vertexCount, firstTriangle = _triangleCount;
-    final firstCluster = _clusterCount;
+    final firstCluster = _startClusters();
     _vertices.addAll(rows.vertices);
     // A triangle's first word is a vertex. The bricks after them have none.
     final at = _triangles.length;
@@ -621,7 +634,8 @@ class VirtualGeometryTables {
       d[c + 14] = moved(d[c + 14]);
       if (d[c + 19] == brickClusterMarker) d[c + 16] = moved(d[c + 16]);
     }
-    _clusterPages.grow(n * 2);
+    // In no page. What the table held here before may be anything.
+    _clusterPages.addAll(Float32List(n * 2));
     _clusterCount += n;
     _vertexCount += rows.vertices.length ~/ vertexWords;
     _triangleCount += rows.triangles.length ~/ triangleWords;
@@ -667,7 +681,7 @@ class VirtualGeometryTables {
 
   void _appendStreamed(int id) {
     final (:mesh, :firstPage, :clusters, :row) = _streamed[id]!;
-    final first = _clusterCount, n = mesh.packed.clusterCount;
+    final first = _startClusters(), n = mesh.packed.clusterCount;
     _clusters.addAll(clusters);
     _clusterCount += n;
     final pages = _clusterPages.grow(n * 2);

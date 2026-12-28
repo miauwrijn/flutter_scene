@@ -236,6 +236,36 @@ void main() {
     expect(streaming.residentPages, 2);
   });
 
+  test('clusters keep their pages whatever was uploaded before them', () {
+    final streams = [for (var i = 0; i < 4; i++) open(_bake(40 + i * 17))];
+    var odd = 0;
+    final meshes = <(VirtualGeometryStream, int, int)>[];
+    for (final stream in streams) {
+      if (stream.mesh.packed.clusterCount.isOdd) odd++;
+      final first = streaming.add(stream);
+      meshes.add((
+        stream,
+        first,
+        tables.addStreamedMesh(stream.mesh, firstPage: first),
+      ));
+      // As an upload reads it, in whole texels.
+      expect(tables.clusterPages.length % 4, 0);
+    }
+    expect(odd, greaterThan(0));
+    for (final (stream, first, id) in meshes) {
+      final at = tables.meshes[id * VirtualGeometryTables.meshTexels * 4]
+          .round();
+      final mesh = stream.mesh;
+      for (var c = 0; c < mesh.packed.clusterCount; c++) {
+        final own = mesh.pageOf[c], finer = mesh.finerPageOf[c];
+        expect(tables.clusterPages.sublist((at + c) * 2, (at + c) * 2 + 2), [
+          own == 0 ? 0 : first + own,
+          finer == 0 ? 0 : first + finer,
+        ]);
+      }
+    }
+  });
+
   test('a removed mesh gives its memory and its numbers back', () async {
     final one = open(), two = open();
     final first = streaming.add(one);
