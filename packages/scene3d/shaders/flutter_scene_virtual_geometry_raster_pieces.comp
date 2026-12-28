@@ -18,8 +18,6 @@ const int kModeDepth = 0;
 const int kModeSecondDepth = 1;
 const int kModeIds = 2;
 
-void DrawBigTriangle(int drawable, int triangle) {}
-
 bool MayDraw(int at, float nearest, float farthest) {
   // Without a branch, which the WGSL translator cannot place.
   uint drawn = screen.d[DepthWord(at)];

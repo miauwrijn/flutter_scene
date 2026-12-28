@@ -8,7 +8,9 @@ layout(binding = 5) buffer Counters { uint n[]; } counters;
 layout(binding = 6) writeonly buffer ListCounts { uint n[]; } counts;
 
 uniform GeometryCounts {
-  // x 1 to note where the lists of the second occlusion pass will start, y the
+  // x 1 to note where the lists of the second occlusion pass will start, 2
+  // before the large triangles listed so far are drawn, to note that they are,
+  // and 3 for their tiles, y the
   // room for software clusters, z the room for hardware clusters, w 1 to note
   // where the pieces of the second occlusion pass will start.
   uvec4 info;
@@ -19,7 +21,13 @@ void main() {
   int i = int(gl_GlobalInvocationID.x);
   if (i >= kCounterWords) return;
   uint n = counters.n[i];
-  if (count_info.info.x != 0u) {
+  if (count_info.info.x == 2u && i == kCountBigDrawn) {
+    counters.n[i] = counters.n[kCountBig];
+  }
+  if (count_info.info.x == 3u && i == kCountTilesDrawn) {
+    counters.n[i] = counters.n[kCountTiles];
+  }
+  if (count_info.info.x == 1u) {
     if (i == kCountSoftwareFirst) {
       n = min(counters.n[kCountSoftware], count_info.info.y);
       counters.n[i] = n;

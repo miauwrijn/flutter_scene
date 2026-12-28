@@ -9,28 +9,31 @@
 
 // The kernels define what drawing means to them.
 void DrawPixel(int at, float dist, uint id);
-void DrawBigTriangle(int drawable, int triangle);
 // Whether geometry between these depths may still change a pixel.
 bool MayDraw(int at, float nearest, float farthest);
 
-// The most pixels in the box of a triangle that one lane draws. A cluster whose
-// triangles are small enough for a lane each has some twice as wide as their
-// mean, which are not to be started here only to be passed on.
-float MostLanePixels() {
-  float edge = 2.0 * clamp(view.rule.w, 16.0, 32.0);
-  return edge * edge;
-}
+// The most pixels in the box of a triangle, and of a voxel brick, that one lane
+// draws. The other lanes of its workgroup wait for the slowest, so what is
+// larger takes a workgroup of its own.
+const float kLaneTrianglePixels = 128.0;
+const float kLaneBrickPixels = 48.0;
 
 // Draws a triangle between world positions. False when its box holds more than
-// most pixels.
+// most pixels, or it reaches the near plane.
 bool RasterCorners(int drawable, int triangle, vec3 corners[3], vec2 uvs[3],
                    int mask, float most, uint id) {
   vec2 sp[3];
   vec3 iw;
   vec2 size = view.target.xy;
+  vec4 clip[3];
   for (int c = 0; c < 3; c++) {
-    vec4 cp = view.view_projection * vec4(corners[c], 1.0);
-    if (cp.w < view.rule.z) return true;
+    clip[c] = view.view_projection * vec4(corners[c], 1.0);
+  }
+  vec3 depths = vec3(clip[0].w, clip[1].w, clip[2].w);
+  if (max(depths.x, max(depths.y, depths.z)) < view.rule.z) return true;
+  if (min(depths.x, min(depths.y, depths.z)) < view.rule.z) return false;
+  for (int c = 0; c < 3; c++) {
+    vec4 cp = clip[c];
     sp[c] = vec2(cp.x / cp.w * 0.5 + 0.5, 0.5 - cp.y / cp.w * 0.5) * size;
     iw[c] = 1.0 / cp.w;
   }
@@ -78,7 +81,8 @@ bool RasterCorners(int drawable, int triangle, vec3 corners[3], vec2 uvs[3],
   return true;
 }
 
-void RasterTriangle(int drawable, int triangle, uint id) {
+// Draws a triangle. False when it is too large, as in RasterCorners().
+bool RasterTriangle(int drawable, int triangle, float most, uint id) {
   int mask = TriangleMask(drawable, triangle);
   vec3 corners[3];
   vec2 uvs[3];
@@ -86,9 +90,7 @@ void RasterTriangle(int drawable, int triangle, uint id) {
     vec4 p0, p1;
     corners[c] = CornerAt(drawable, triangle, c, uvs[c], p0, p1);
   }
-  if (!RasterCorners(drawable, triangle, corners, uvs, mask, MostLanePixels(), id)) {
-    DrawBigTriangle(drawable, triangle);
-  }
+  return RasterCorners(drawable, triangle, corners, uvs, mask, most, id);
 }
 
 // A brick is 4 by 4 by 4 cells, with a bit for each that holds a voxel. A ray
@@ -263,11 +265,14 @@ bool BrickTrace(Brick b, vec2 pixel, out float dist, out int voxel,
   return false;
 }
 
-void RasterBrick(int drawable, int brick, int first_triangle, uint id) {
+// Draws a brick. False when its box holds more than most pixels.
+bool RasterBrick(int drawable, int brick, int first_triangle, float most,
+                 uint id) {
   Brick b = BrickAt(drawable, brick, first_triangle);
   vec2 lo, hi;
   float nearest, farthest;
-  if (!BrickBox(b, lo, hi, nearest, farthest)) return;
+  if (!BrickBox(b, lo, hi, nearest, farthest)) return true;
+  if ((hi.x - lo.x + 1.0) * (hi.y - lo.y + 1.0) > most) return false;
   for (float y = lo.y; y <= hi.y; y += 1.0) {
     for (float x = lo.x; x <= hi.x; x += 1.0) {
       int at = int(y) * int(view.target.x) + int(x);
@@ -280,4 +285,5 @@ void RasterBrick(int drawable, int brick, int first_triangle, uint id) {
       }
     }
   }
+  return true;
 }

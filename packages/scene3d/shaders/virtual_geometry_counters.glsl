@@ -15,7 +15,7 @@ const int kCountOccludedClusters = 12;
 const int kCountOccludedNodes = 13;
 // The software clusters of the first occlusion pass.
 const int kCountSoftwareFirst = 14;
-// The triangles of software clusters that are too large for one lane.
+// The triangles and voxel bricks that are too large for one lane.
 const int kCountBig = 15;
 // The hardware clusters drawn before the software ones.
 const int kCountHardwareEarly = 16;
@@ -23,14 +23,18 @@ const int kCountTiles = 17;
 // The pieces of displaced triangles, and those of the first occlusion pass.
 const int kCountPieces = 18;
 const int kCountPiecesFirst = 19;
+// The large triangles whose depth was drawn before.
+const int kCountBigDrawn = 20;
+// The tiles whose depth was drawn before.
+const int kCountTilesDrawn = 21;
 const int kCounterWords = 32;
 
-// What follows the counters in their buffer: the drawable and the triangle of
-// each large triangle, then for each of its tiles the entry it is of, with the
-// high bit set for a large triangle, the triangle, the tile, and the tiles in a
-// row, and then the material bits of the screen's tiles.
+// What follows the counters in their buffer: the id of each large triangle or
+// brick (virtual_geometry_ids.glsl), then for each of its tiles the entry it
+// is of, the tile, and the tiles in a row, and then the material bits of the
+// screen's tiles.
 const int kBigCapacity = 1 << 20;
 const int kTileCapacity = 1 << 18;
 const int kFirstBig = kCounterWords;
-const int kFirstTile = kFirstBig + 2 * kBigCapacity;
+const int kFirstTile = kFirstBig + kBigCapacity;
 const int kFirstTileBits = kFirstTile + 4 * kTileCapacity;

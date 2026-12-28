@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter_scene/scene.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scene3d/src/render/engine_compute_shaders.dart';
+import 'package:scene3d/src/virtual_geometry/bake/cluster_baker.dart';
 import 'package:scene3d/src/virtual_geometry/runtime/virtual_geometry_gpu.dart';
 import 'package:scene3d/src/virtual_geometry/runtime/virtual_geometry_reference.dart';
 import 'package:scene3d/src/virtual_geometry/runtime/virtual_geometry_tables.dart';
@@ -11,6 +12,7 @@ import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:vector_math/vector_math.dart' as vm;
 
 import 'support/gpu_available.dart';
+import 'virtual_geometry/cluster_test_shapes.dart';
 import 'virtual_geometry/virtual_geometry_test_scenes.dart';
 
 class _Transients implements TransientWriter {
@@ -292,6 +294,58 @@ void main() {
     ],
     [0, 20, 4],
   );
+
+  test('a wall of large triangles hides what is behind it', () async {
+    if (!gpu.supportsCompute) return markTestSkipped('needs compute');
+    final scene = VirtualGeometryTables();
+    final wall = scene.addMesh(
+      bakeClusterMesh(
+        Float32List.fromList([0, -9, -9, 0, 9, -9, 0, 9, 9, 0, -9, 9]),
+        Uint32List.fromList([0, 1, 2, 0, 2, 3]),
+      ).mesh,
+    );
+    scene.addInstance(VirtualGeometryTestScenes.translate(0, 0, 0), mesh: wall);
+    final sphere = icosphere(4);
+    final ball = scene.addMesh(
+      bakeClusterMesh(sphere.positions, sphere.indices).mesh,
+    );
+    for (var k = 0; k < 40; k++) {
+      scene.addInstance(
+        VirtualGeometryTestScenes.translate(
+          -4.0 - k ~/ 8,
+          (k % 8 - 3.5) * 0.8,
+          0,
+          0.4,
+        ),
+        mesh: ball,
+      );
+    }
+    final buffers = VirtualGeometryBuffers()..upload(scene);
+    addTearDown(buffers.dispose);
+    final geometry = VirtualGeometryGpu(
+      EngineComputeShaders.virtualGeometry.request()!,
+      buffers,
+    );
+    addTearDown(geometry.dispose);
+    final view = VirtualGeometryTestScenes.view(
+      [10, 0, 0],
+      [0, 0, 0],
+      w: 320,
+      h: 240,
+    );
+    final transients = _Transients(gpu.gpuContext.createHostBuffer());
+    for (var frame = 0; frame < 2; frame++) {
+      final commandBuffer = gpu.gpuContext.createCommandBuffer();
+      geometry.encode(commandBuffer, transients, view);
+      final done = Completer<void>();
+      commandBuffer.submit(completionCallback: (_) => done.complete());
+      await done.future;
+    }
+    final counters = await geometry.readCounters();
+    // The wall has to be drawn before the balls are tested for a second time.
+    expect(counters.drawables, 41);
+    expect(counters.softwareClusters + counters.hardwareClusters, 1);
+  });
 
   test(
     'meshes added and removed between uploads match the reference',

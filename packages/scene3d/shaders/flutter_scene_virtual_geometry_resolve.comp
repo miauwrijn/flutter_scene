@@ -34,7 +34,6 @@ uniform GeometryResolve {
 }
 resolve;
 
-void DrawBigTriangle(int drawable, int triangle) {}
 bool MayDraw(int at, float nearest, float farthest) { return false; }
 void DrawPixel(int at, float dist, uint id) {}
 
@@ -147,18 +146,13 @@ void main() {
     cluster = e.y;
     t = UnpackIndex(ClusterTexel(int(e.y + 0.5) * kClusterTexels + 3).z) +
         int(id & 127u);
-  } else if ((id & kIdBig) == kIdHardware) {
+  } else {
     vec4 e = lists.t[HardwareList() + int((id & 0x3FFFFFFFu) >> 7)];
     k = int(e.x + 0.5);
     cluster = e.y;
     is_software = false;
     t = UnpackIndex(ClusterTexel(int(e.y + 0.5) * kClusterTexels + 3).z) +
         int(id & 127u);
-  } else {
-    int big = kFirstBig + 2 * int(id & 0x3FFFFFFFu);
-    k = int(counters.n[big]);
-    t = int(counters.n[big + 1]);
-    is_software = false;
   }
   vec3 c[3], n[3], col[3];
   vec2 uvs[3];
