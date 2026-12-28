@@ -2,8 +2,10 @@
 // that light with rays.
 //
 // The scene is two levels, a top-level BVH over instances and a bottom-level
-// BVH per mesh, both in GiBvhNodes' threaded layout (gi_bvh.dart), so each
-// walk is stackless. Instances past the top level's are tested one by one;
+// BVH per mesh, both in GiBvhNodes' threaded layout (gi_bvh.dart). A ray that
+// stops at any hit walks them without a stack. One that wants the nearest hit
+// goes to the nearer child first and keeps the other on a stack, since the
+// slowest of all rays holds up the whole dispatch. Instances past the top level's are tested one by one;
 // those are the skinned meshes, whose bottom levels are refit on the GPU.
 //
 // With GI_VISIBILITY_ONLY defined there is only Trace and Occluded, which need
@@ -31,16 +33,24 @@ struct Hit {
   vec2 barycentric;
 };
 
-bool HitBox(vec3 origin, vec3 inverse_direction, vec3 low, vec3 high,
-            float t_max) {
+// The distance at which a ray enters a box, or -1 when it misses it or enters
+// past [t_max].
+float EnterBox(vec3 origin, vec3 inverse_direction, vec3 low, vec3 high,
+               float t_max) {
   vec3 near = (low - origin) * inverse_direction;
   vec3 far = (high - origin) * inverse_direction;
   vec3 t0 = min(near, far);
   vec3 t1 = max(near, far);
   float enter = max(max(t0.x, t0.y), max(t0.z, 0.0));
   float exit = min(min(t1.x, t1.y), min(t1.z, t_max));
-  return enter <= exit;
+  return enter <= exit ? enter : -1.0;
 }
+
+// The nodes to come back to, and where the ray enters them. Both levels share
+// it.
+const int kTraceStack = 48;
+int trace_stack[kTraceStack];
+float trace_enter[kTraceStack];
 
 // Hit distance along the ray, or kNoHit, with the hit's barycentrics.
 float HitTriangle(int index, vec3 origin, vec3 direction, out vec2 uv) {
@@ -63,10 +73,51 @@ float HitTriangle(int index, vec3 origin, vec3 direction, out vec2 uv) {
   return t > 1e-5 ? t : kNoHit;
 }
 
-// Walks one instance's bottom level. The ray's affine image in object space
-// keeps its parameter, so distances compare across instances as they are.
+// Tests the triangles of a leaf.
+void TraceLeaf(int packed, int triangle_base, int instance, vec3 origin,
+               vec3 direction, inout Hit hit) {
+  int first = packed / 8;
+  int count = packed - first * 8;
+  for (int i = 0; i < count; i++) {
+    vec2 uv;
+    int triangle = triangle_base + first + i;
+    float t = HitTriangle(triangle, origin, direction, uv);
+    if (t < hit.t) {
+      hit.t = t;
+      hit.triangle = triangle;
+      hit.instance = instance;
+      hit.barycentric = uv;
+    }
+  }
+}
+
+// Walks the subtree at [node] of a bottom level in the order of its nodes.
+void WalkMesh(int node, int node_base, int triangle_base, int instance,
+              vec3 origin, vec3 direction, vec3 inverse_direction,
+              bool any_hit, inout Hit hit) {
+  // The walk is over at the first node after the subtree.
+  int end = int(BlasNodeRow((node_base + node) * 2).w);
+  while (node != end) {
+    vec4 low = BlasNodeRow((node_base + node) * 2);
+    vec4 high = BlasNodeRow((node_base + node) * 2 + 1);
+    if (EnterBox(origin, inverse_direction, low.xyz, high.xyz, hit.t) >= 0.0) {
+      if (high.w < 0.0) {
+        node += 1;
+        continue;
+      }
+      TraceLeaf(int(high.w), triangle_base, instance, origin, direction, hit);
+      if (any_hit && hit.triangle >= 0) return;
+    }
+    node = int(low.w);
+  }
+}
+
+// Traces one instance's bottom level, or the part of it that the instance
+// stands for. The ray's affine image in object space keeps its parameter, so
+// distances compare across instances as they are. The stack is free from
+// [bottom] on.
 void TraceInstance(int instance, vec3 origin, vec3 direction, bool any_hit,
-                   inout Hit hit) {
+                   int bottom, inout Hit hit) {
   vec4 r0 = InstanceRow(instance * 4);
   vec4 r1 = InstanceRow(instance * 4 + 1);
   vec4 r2 = InstanceRow(instance * 4 + 2);
@@ -78,32 +129,135 @@ void TraceInstance(int instance, vec3 origin, vec3 direction, bool any_hit,
   vec3 inverse_direction = 1.0 / d;
   int node_base = int(meta.x);
   int triangle_base = int(meta.y);
-  int node = 0;
-  while (node >= 0) {
-    vec4 low = BlasNodeRow((node_base + node) * 2);
-    vec4 high = BlasNodeRow((node_base + node) * 2 + 1);
-    if (HitBox(o, inverse_direction, low.xyz, high.xyz, hit.t)) {
+  int node = int(abs(meta.w)) - 1;
+  if (any_hit) {
+    WalkMesh(node, node_base, triangle_base, instance, o, d, inverse_direction,
+             true, hit);
+    return;
+  }
+  int top = bottom;
+  while (true) {
+    int packed = int(BlasNodeRow((node_base + node) * 2 + 1).w);
+    if (packed >= 0) {
+      TraceLeaf(packed, triangle_base, instance, o, d, hit);
+    } else {
+      // The first child follows its parent, and its miss link is the second.
+      int near = node + 1;
+      vec4 low = BlasNodeRow((node_base + near) * 2);
+      vec4 high = BlasNodeRow((node_base + near) * 2 + 1);
+      float enter = EnterBox(o, inverse_direction, low.xyz, high.xyz, hit.t);
+      int far = int(low.w);
+      low = BlasNodeRow((node_base + far) * 2);
+      high = BlasNodeRow((node_base + far) * 2 + 1);
+      float enter_far =
+          EnterBox(o, inverse_direction, low.xyz, high.xyz, hit.t);
+      if (enter < 0.0 || (enter_far >= 0.0 && enter_far < enter)) {
+        int other = near;
+        near = far;
+        far = other;
+        float other_enter = enter;
+        enter = enter_far;
+        enter_far = other_enter;
+      }
+      if (enter_far >= 0.0) {
+        if (top < kTraceStack) {
+          trace_stack[top] = far;
+          trace_enter[top] = enter_far;
+          top++;
+        } else {
+          WalkMesh(far, node_base, triangle_base, instance, o, d,
+                   inverse_direction, false, hit);
+        }
+      }
+      if (enter >= 0.0) {
+        node = near;
+        continue;
+      }
+    }
+    // Skips what lies behind the hits found since.
+    while (top > bottom && trace_enter[top - 1] >= hit.t) top--;
+    if (top == bottom) return;
+    top--;
+    node = trace_stack[top];
+  }
+}
+
+// Traces the instances of a top-level leaf.
+void TraceInstances(int packed, vec3 origin, vec3 direction, bool any_hit,
+                    int bottom, inout Hit hit) {
+  int first = packed / 8;
+  int count = packed - first * 8;
+  for (int i = 0; i < count; i++) {
+    TraceInstance(first + i, origin, direction, any_hit, bottom, hit);
+    if (any_hit && hit.triangle >= 0) return;
+  }
+}
+
+// Walks the subtree at [node] of the top level in the order of its nodes.
+void WalkScene(int node, vec3 origin, vec3 direction, vec3 inverse_direction,
+               bool any_hit, inout Hit hit) {
+  int end = int(TlasNodeRow(node * 2).w);
+  while (node != end) {
+    vec4 low = TlasNodeRow(node * 2);
+    vec4 high = TlasNodeRow(node * 2 + 1);
+    if (EnterBox(origin, inverse_direction, low.xyz, high.xyz, hit.t) >= 0.0) {
       if (high.w < 0.0) {
         node += 1;
         continue;
       }
-      int packed = int(high.w);
-      int first = packed / 8;
-      int count = packed - first * 8;
-      for (int i = 0; i < count; i++) {
-        vec2 uv;
-        int triangle = triangle_base + first + i;
-        float t = HitTriangle(triangle, o, d, uv);
-        if (t < hit.t) {
-          hit.t = t;
-          hit.triangle = triangle;
-          hit.instance = instance;
-          hit.barycentric = uv;
-          if (any_hit) return;
-        }
-      }
+      TraceInstances(int(high.w), origin, direction, any_hit, kTraceStack, hit);
+      if (any_hit && hit.triangle >= 0) return;
     }
     node = int(low.w);
+  }
+}
+
+// Goes through the top level, the nearer child first.
+void TraceScene(vec3 origin, vec3 direction, vec3 inverse_direction,
+                inout Hit hit) {
+  int node = 0;
+  int top = 0;
+  while (true) {
+    int packed = int(TlasNodeRow(node * 2 + 1).w);
+    if (packed >= 0) {
+      TraceInstances(packed, origin, direction, false, top, hit);
+    } else {
+      int near = node + 1;
+      vec4 low = TlasNodeRow(near * 2);
+      vec4 high = TlasNodeRow(near * 2 + 1);
+      float enter =
+          EnterBox(origin, inverse_direction, low.xyz, high.xyz, hit.t);
+      int far = int(low.w);
+      low = TlasNodeRow(far * 2);
+      high = TlasNodeRow(far * 2 + 1);
+      float enter_far =
+          EnterBox(origin, inverse_direction, low.xyz, high.xyz, hit.t);
+      if (enter < 0.0 || (enter_far >= 0.0 && enter_far < enter)) {
+        int other = near;
+        near = far;
+        far = other;
+        float other_enter = enter;
+        enter = enter_far;
+        enter_far = other_enter;
+      }
+      if (enter_far >= 0.0) {
+        if (top < kTraceStack) {
+          trace_stack[top] = far;
+          trace_enter[top] = enter_far;
+          top++;
+        } else {
+          WalkScene(far, origin, direction, inverse_direction, false, hit);
+        }
+      }
+      if (enter >= 0.0) {
+        node = near;
+        continue;
+      }
+    }
+    while (top > 0 && trace_enter[top - 1] >= hit.t) top--;
+    if (top == 0) return;
+    top--;
+    node = trace_stack[top];
   }
 }
 
@@ -115,28 +269,16 @@ Hit Trace(vec3 origin, vec3 direction, float t_max, bool any_hit) {
   hit.instance = -1;
   hit.barycentric = vec2(0.0);
   vec3 inverse_direction = 1.0 / direction;
-  int node_count = TlasNodeCount();
-  int node = 0;
-  while (node >= 0 && node < node_count) {
-    vec4 low = TlasNodeRow(node * 2);
-    vec4 high = TlasNodeRow(node * 2 + 1);
-    if (HitBox(origin, inverse_direction, low.xyz, high.xyz, hit.t)) {
-      if (high.w < 0.0) {
-        node += 1;
-        continue;
-      }
-      int packed = int(high.w);
-      int first = packed / 8;
-      int count = packed - first * 8;
-      for (int i = 0; i < count; i++) {
-        TraceInstance(first + i, origin, direction, any_hit, hit);
-        if (any_hit && hit.triangle >= 0) return hit;
-      }
+  if (TlasNodeCount() > 0) {
+    if (any_hit) {
+      WalkScene(0, origin, direction, inverse_direction, true, hit);
+      if (hit.triangle >= 0) return hit;
+    } else {
+      TraceScene(origin, direction, inverse_direction, hit);
     }
-    node = int(low.w);
   }
   for (int i = FirstUnboundedInstance(); i < InstanceCount(); i++) {
-    TraceInstance(i, origin, direction, any_hit, hit);
+    TraceInstance(i, origin, direction, any_hit, 0, hit);
     if (any_hit && hit.triangle >= 0) return hit;
   }
   return hit;
@@ -240,7 +382,7 @@ HitSurface ReadHitSurface(Hit hit) {
   surface.normal =
       normalize(r0.xyz * object_normal.x + r1.xyz * object_normal.y +
                 r2.xyz * object_normal.z) *
-      meta.w;
+      sign(meta.w);
   surface.material = int(meta.z);
   surface.double_sided = MaterialRow(surface.material * 3).w >= 0.5;
   return surface;

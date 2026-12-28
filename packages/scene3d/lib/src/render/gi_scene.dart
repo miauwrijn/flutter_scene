@@ -10,6 +10,7 @@ import 'package:scene3d/src/material/material.dart';
 import 'package:scene3d/src/material/physically_based_material.dart';
 import 'package:scene3d/src/material/unlit_material.dart';
 import 'package:scene3d/src/render/gi_bvh.dart';
+import 'package:scene3d/src/render/gi_piece_tree.dart';
 import 'package:scene3d/src/render/punctual_lights.dart';
 import 'package:scene3d/src/render/range_buffer.dart';
 import 'package:scene3d/src/render/render_scene.dart';
@@ -17,7 +18,8 @@ import 'package:scene3d/src/virtual_geometry/virtual_geometry.dart';
 import 'package:vector_math/vector_math.dart';
 
 /// Floats per instance record: the world-to-object rows, then the bottom
-/// level's first node and triangle, the material, and the mirror sign.
+/// level's first node and triangle, the material, and one more than the node of
+/// that level to start at, negative when mirrored.
 const int kGiInstanceStride = 16;
 
 /// Floats per material record: albedo with 1 in w when double-sided,
@@ -31,6 +33,14 @@ const int kGiLightStride = 16;
 /// that need the scene on the first frame turn it off.
 @visibleForTesting
 bool giBuildOnIsolate = true;
+
+/// Frames an item stands still before its mesh is cut into pieces.
+@visibleForTesting
+int giSettleFrames = 60;
+
+/// The size of those pieces, in world units.
+@visibleForTesting
+double giPieceSize = 12.0;
 
 /// The scene as traced global illumination sees it: packed bottom levels, and
 /// per-frame instances, materials, and lights.
@@ -65,6 +75,17 @@ class GiScene {
   final Map<RenderItem, GiSkinnedRegion> _skinnedRegions = Map.identity();
   final Map<RenderItem, _InstanceGroup> _groups = Map.identity();
   _JoinedGroups? _joined;
+  List<Material> _materials = const [];
+
+  // Items that stood still for a while share one tree over their meshes' pieces.
+  // Sorting it takes a while, so it waits until no more items come or go.
+  _SettledGroups? _settled;
+  int _settledFrame = 0;
+  // A sorted tree that waits to replace it, and whether one is being sorted.
+  ({List<_InstanceGroup> groups, GiBvhNodes tree})? _sorted;
+  bool _isSorting = false;
+  int _lastChange = 0;
+  static const int _settleAtMost = 600;
 
   /// Material texture tiles, keyed by texture.
   final GiMaterialAtlas atlas = GiMaterialAtlas();
@@ -113,11 +134,21 @@ class GiScene {
     _place(statics, skinned);
 
     final materials = _GiMaterialTable(atlas, emissiveBoost);
+    // Those of the last frame keep their order, so the records that name them
+    // do not change when an item comes or goes.
+    final used = Set<Material>.identity()
+      ..addAll([
+        for (final (item, _) in statics) item.material,
+        for (final (item, _) in skinned) item.material,
+      ]);
+    for (final material in _materials) {
+      if (used.contains(material)) materials.indexOf(material);
+    }
     final groups = <_InstanceGroup>[];
     for (final (item, entry) in statics) {
       if (item.instanceTransforms?.isEmpty ?? false) continue;
       final material = materials.indexOf(item.material);
-      groups.add(_groupFor(item, entry, material, groups.length));
+      groups.add(_groupFor(item, entry, material));
     }
     _dropUnusedGroups(statics);
     final bounded = _joinGroups(groups);
@@ -149,11 +180,16 @@ class GiScene {
     // their triangles.
     final emissive = <double>[];
     var emissiveTriangles = 0;
-    void addEmissive(int instance, int material, int triangles, int count) {
+    void addEmissive(
+      int Function(int) instanceAt,
+      int material,
+      int triangles,
+      int count,
+    ) {
       if (triangles == 0 || !materials.isEmissive(material)) return;
       for (var i = 0; i < count; i++) {
         emissive.addAll([
-          (instance + i).toDouble(),
+          instanceAt(i).toDouble(),
           emissiveTriangles.toDouble(),
           triangles.toDouble(),
           0,
@@ -162,10 +198,9 @@ class GiScene {
       }
     }
 
-    for (var i = 0; i < groups.length; i++) {
-      final group = groups[i];
+    for (final group in groups) {
       addEmissive(
-        bounded.bases[i],
+        (i) => bounded.recordOf(group, i),
         group.material,
         group.entry.blas!.triangleCount,
         group.count,
@@ -173,13 +208,14 @@ class GiScene {
     }
     for (var i = 0; i < skinned.length; i++) {
       addEmissive(
-        bounded.count + i,
+        (_) => bounded.count + i,
         materials.indexOf(skinned[i].$1.material),
         skinnedRegions[i].triangleCount,
         1,
       );
     }
 
+    _materials = materials.all;
     debugLastFrame = (
       bounded: bounded.count,
       skinned: skinned.length,
@@ -204,25 +240,17 @@ class GiScene {
     );
   }
 
-  // The item's instances, kept from the last frame while they stand still. They
-  // are mostly still at [index].
-  _InstanceGroup _groupFor(
-    RenderItem item,
-    _BlasEntry entry,
-    int material,
-    int index,
-  ) {
-    final last = _joined?.groups;
-    var group =
-        last != null && index < last.length && identical(last[index].item, item)
-        ? last[index]
-        : _groups[item];
+  // The item's instances, kept from the last frame while they stand still.
+  _InstanceGroup _groupFor(RenderItem item, _BlasEntry entry, int material) {
+    var group = _groups[item];
     if (group == null || !group.holds(item, entry)) {
-      group = _groups[item] = _InstanceGroup(item, entry);
+      group = _groups[item] = _InstanceGroup(item, entry, _frame);
     }
     if (group.address(entry.nodeBase!, entry.triangleBase!, material)) {
+      if (group.settledAt != null) _settled!.address(group);
       _joined = null;
     }
+    group.lastFrame = _frame;
     return group;
   }
 
@@ -233,29 +261,114 @@ class GiScene {
     _groups.removeWhere((item, _) => !live.contains(item));
   }
 
+  // Sorts [groups] under one tree, which the scene traces from the frame after
+  // it is done. Those that leave until then are taken out of it.
+  void _settle(List<_InstanceGroup> groups) {
+    final boxes = GiPieceTree.boxesOf([
+      for (final group in groups) ...group.pieces,
+    ]);
+    if (!giBuildOnIsolate) {
+      _joined = null;
+      _settled = _SettledGroups(groups, GiPieceTree.sort(boxes));
+      return;
+    }
+    unawaited(_sort(groups, boxes));
+  }
+
+  Future<void> _sort(List<_InstanceGroup> groups, Float32List boxes) async {
+    _isSorting = true;
+    try {
+      final tree = await compute(
+        GiPieceTree.sort,
+        boxes,
+        debugLabel: 'gi settled tree',
+      );
+      _sorted = (groups: groups, tree: tree);
+    } catch (error, stack) {
+      // The tree there was still holds, with the groups that came since loose.
+      reportEngineError(
+        error,
+        stack,
+        context: 'while sorting the traced scene',
+      );
+    } finally {
+      _isSorting = false;
+    }
+  }
+
   // One tree and one instance list over every group.
   _JoinedGroups _joinGroups(List<_InstanceGroup> groups) {
-    final last = _joined;
-    if (last != null && listEquals(last.groups, groups)) return last;
-    final tree = joinGiBvhs([for (final group in groups) group.tree]);
-    var count = 0;
+    if (_sorted case final sorted?) {
+      _sorted = null;
+      _joined = null;
+      _settled = _SettledGroups(sorted.groups, sorted.tree);
+    }
+    if (_settled?.dropMissing(_frame) ?? false) {
+      _lastChange = _frame;
+      _joined = null;
+    }
+    var canSettle = _settled?.hasGaps ?? false;
+    final loose = <_InstanceGroup>[];
     for (final group in groups) {
+      if (group.settledAt != null) continue;
+      loose.add(group);
+      if (group.count > _InstanceGroup.mostToSettle) continue;
+      canSettle = true;
+      _lastChange = math.max(_lastChange, group.firstFrame);
+    }
+    if (canSettle &&
+        !_isSorting &&
+        (_frame - _lastChange >= giSettleFrames ||
+            _frame - _settledFrame >= _settleAtMost)) {
+      _settledFrame = _frame;
+      _settle([
+        for (final group in groups)
+          if (group.count <= _InstanceGroup.mostToSettle &&
+              _frame - group.firstFrame >= giSettleFrames)
+            group,
+      ]);
+      loose.removeWhere((group) => group.settledAt != null);
+    }
+
+    // Items change places in the scene's list, which changes nothing here.
+    final last = _joined;
+    if (last != null &&
+        last.looseCount == loose.length &&
+        loose.every((group) => identical(group.joined, last))) {
+      return last;
+    }
+    final settled = _settled;
+    final hasSettled = settled != null && settled.tree.length > 0;
+    final tree = joinGiBvhs([
+      if (hasSettled) settled.tree.tree,
+      for (final group in loose) group.tree,
+    ]);
+    var count = hasSettled ? settled.tree.length : 0;
+    for (final group in loose) {
       count += group.count;
     }
     final instances = Float32List(math.max(1, count) * kGiInstanceStride);
-    for (var i = 0; i < groups.length; i++) {
-      instances.setAll(
-        tree.primitiveBases[i] * kGiInstanceStride,
-        groups[i].instances,
-      );
+    var next = 0;
+    var settledBase = 0;
+    if (hasSettled) {
+      settledBase = tree.primitiveBases[next++];
+      instances.setAll(settledBase * kGiInstanceStride, settled.records);
     }
-    return _joined = _JoinedGroups(
-      groups,
+    final joined = _joined = _JoinedGroups(
       tree.nodes,
-      tree.primitiveBases,
       instances,
       count,
+      settled,
+      settledBase,
+      loose.length,
     );
+    for (final group in loose) {
+      group
+        ..joined = joined
+        ..base = tree.primitiveBases[next++];
+      instances.setAll(group.base * kGiInstanceStride, group.instances);
+    }
+    return joined;
   }
 
   /// Packs the scene's punctual lights other than [primary] as the lit
@@ -477,7 +590,7 @@ class _BlasEntry {
 // Every instance of one static item: a tree over their world-space boxes, and
 // their records in its leaf order.
 class _InstanceGroup {
-  factory _InstanceGroup(RenderItem item, _BlasEntry entry) {
+  factory _InstanceGroup(RenderItem item, _BlasEntry entry, int frame) {
     final transforms = item.instanceTransforms;
     final worlds = transforms == null
         ? [item.worldTransform]
@@ -518,6 +631,8 @@ class _InstanceGroup {
       item.instanceRevision,
       tree,
       instances,
+      worlds,
+      frame,
     );
   }
 
@@ -529,7 +644,13 @@ class _InstanceGroup {
     this._revision,
     this.tree,
     this.instances,
+    this._worlds,
+    this.firstFrame,
   );
+
+  /// The most instances that are worth cutting into pieces. Many copies of one
+  /// mesh are small and spread out already.
+  static const int mostToSettle = 4;
 
   final RenderItem item;
   final _BlasEntry entry;
@@ -542,7 +663,26 @@ class _InstanceGroup {
   int _triangleBase = 0;
   int material = 0;
 
+  final List<Matrix4> _worlds;
+
+  /// The frame it came to stand here, and the last that had it.
+  final int firstFrame;
+  int lastFrame = 0;
+
+  /// Its place among the settled groups, or null.
+  int? settledAt;
+
+  /// Its first record in [joined], unless it is settled.
+  _JoinedGroups? joined;
+  int base = 0;
+
   int get count => tree.order.length;
+
+  /// The pieces of each instance, in the order of [instances].
+  late final List<GiPieces> pieces = [
+    for (final at in tree.order)
+      GiPieces.cut(entry.blas!.nodes, _worlds[at], size: giPieceSize),
+  ];
 
   // Whether [item] still stands where this was built.
   bool holds(RenderItem item, _BlasEntry entry) =>
@@ -573,21 +713,93 @@ class _InstanceGroup {
   }
 }
 
-// Every group under one tree. `bases` is each group's first instance.
+// The groups that stand still, under one tree over the pieces of their meshes,
+// with a record for every piece.
+class _SettledGroups {
+  _SettledGroups(List<_InstanceGroup> groups, GiBvhNodes sorted)
+    : _groups = List.of(groups),
+      tree = GiPieceTree.sorted([
+        for (final group in groups) ...group.pieces,
+      ], sorted) {
+    var mesh = 0;
+    for (final (i, group) in groups.indexed) {
+      group
+        ..settledAt = i
+        ..joined = null;
+      _firstMeshes.add(mesh);
+      mesh += group.count;
+      address(group);
+    }
+  }
+
+  final List<_InstanceGroup?> _groups;
+  final GiPieceTree tree;
+  final List<int> _firstMeshes = [];
+  late final Float32List records = Float32List(tree.length * kGiInstanceStride);
+
+  /// Whether a group left since the tree was sorted.
+  bool hasGaps = false;
+
+  /// The record of the first piece of instance [i] of [group].
+  int recordOf(_InstanceGroup group, int i) =>
+      tree.slotOf(_firstMeshes[group.settledAt!] + i, 0);
+
+  /// Writes the records of [group].
+  void address(_InstanceGroup group) {
+    final first = _firstMeshes[group.settledAt!];
+    for (final (i, pieces) in group.pieces.indexed) {
+      final from = i * kGiInstanceStride;
+      final mirror = group.instances[from + 15];
+      for (var p = 0; p < pieces.length; p++) {
+        final to = tree.slotOf(first + i, p) * kGiInstanceStride;
+        records
+          ..setRange(to, to + kGiInstanceStride, group.instances, from)
+          ..[to + 15] = mirror * (1 + pieces.roots[p]);
+      }
+    }
+  }
+
+  /// Takes out the groups that [frame] did not have. Returns whether any.
+  bool dropMissing(int frame) {
+    var dropped = false;
+    for (final (i, group) in _groups.indexed) {
+      if (group == null || group.lastFrame == frame) continue;
+      for (var k = 0; k < group.count; k++) {
+        tree.remove(_firstMeshes[i] + k);
+      }
+      group.settledAt = null;
+      _groups[i] = null;
+      dropped = true;
+    }
+    hasGaps = hasGaps || dropped;
+    return dropped;
+  }
+}
+
+// Every group under one tree.
 class _JoinedGroups {
   _JoinedGroups(
-    this.groups,
     this.nodes,
-    this.bases,
     this.instances,
     this.count,
+    this._settled,
+    this._settledBase,
+    this.looseCount,
   );
 
-  final List<_InstanceGroup> groups;
   final Float32List nodes;
-  final Int32List bases;
   final Float32List instances;
   final int count;
+  final _SettledGroups? _settled;
+  final int _settledBase;
+
+  /// How many groups are not settled.
+  final int looseCount;
+
+  /// A record that places instance [i] of [group].
+  int recordOf(_InstanceGroup group, int i) => group.settledAt == null
+      ? group.base + i
+      : _settledBase + _settled!.recordOf(group, i);
 }
 
 void _writeInstance(
@@ -630,6 +842,8 @@ class _GiMaterialTable {
   });
 
   int get count => _indices.length;
+
+  List<Material> get all => _indices.keys.toList();
 
   bool isEmissive(int index) {
     final row = index * kGiMaterialStride + 4;
