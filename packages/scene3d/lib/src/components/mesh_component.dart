@@ -295,6 +295,7 @@ class MeshComponent extends Component {
       final geometryBoundsChanged = _boundsVersions[index] != boundsVersion;
       if (transformChanged || geometryBoundsChanged) {
         item.worldTransform.setFrom(itemTransform);
+        item.transformRevision++;
       }
       item.refreshWinding(!worldSpace && windingFlipped);
       item.shadowStatic = node.shadowStatic;

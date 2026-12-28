@@ -286,17 +286,9 @@ class SurfaceCacheScene {
       scene.emissive,
     ];
     if (_records == null || !_isUploaded(parts)) {
-      final records = Float32List(
-        parts.fold(0, (length, part) => length + part.length),
-      );
-      var at = 0;
-      for (final part in parts) {
-        records.setAll(at, part);
-        at += part.length;
-      }
       // Counts uploads and not frames, since a frame in flight may still read
       // what an earlier one uploaded.
-      _records = _recordsRing.upload(_uploads++, records);
+      _records = _recordsRing.uploadAll(_uploads++, parts);
       _uploaded = parts;
     }
     _compute!.encodeSkinned(pass, _scene, scene.skinned, transients);

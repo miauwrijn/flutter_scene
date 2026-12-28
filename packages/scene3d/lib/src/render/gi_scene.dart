@@ -83,6 +83,11 @@ class GiScene {
   // A sorted tree that waits to replace it, and whether one is being sorted.
   ({List<_InstanceGroup> groups, GiBvhNodes tree})? _sorted;
   bool _isSorting = false;
+  List<(RenderItem, _BlasEntry)> _lastStatics = const [];
+  List<_InstanceGroup> _lastGroups = const [];
+
+  // What the joined groups are written to.
+  final GiFloatRoom _nodeRoom = GiFloatRoom(), _instanceRoom = GiFloatRoom();
   int _lastChange = 0;
   static const int _settleAtMost = 600;
 
@@ -126,20 +131,31 @@ class GiScene {
               !identical(item.preSkinnedSource, geometry))) {
         continue;
       }
-      final entry = _entryFor(geometry);
+      // Most stand where they did, and there are thousands.
+      final last = !isSkinned && statics.length < _lastStatics.length
+          ? _lastStatics[statics.length]
+          : null;
+      final entry = _entryFor(geometry, last?.$2);
       if (entry == null) continue;
-      (isSkinned ? skinned : statics).add((item, entry));
+      (isSkinned ? skinned : statics).add(
+        last != null && identical(last.$1, item) && identical(last.$2, entry)
+            ? last
+            : (item, entry),
+      );
     }
+    _lastStatics = statics;
     _place(statics, skinned);
 
     final materials = _GiMaterialTable(atlas, emissiveBoost);
     // Those of the last frame keep their order, so the records that name them
     // do not change when an item comes or goes.
-    final used = Set<Material>.identity()
-      ..addAll([
-        for (final (item, _) in statics) item.material,
-        for (final (item, _) in skinned) item.material,
-      ]);
+    final used = Set<Material>.identity();
+    for (var i = 0; i < statics.length; i++) {
+      used.add(statics[i].$1.material);
+    }
+    for (var i = 0; i < skinned.length; i++) {
+      used.add(skinned[i].$1.material);
+    }
     for (final material in _materials) {
       if (used.contains(material)) materials.indexOf(material);
     }
@@ -147,8 +163,12 @@ class GiScene {
     for (final (item, entry) in statics) {
       if (item.instanceTransforms?.isEmpty ?? false) continue;
       final material = materials.indexOf(item.material);
-      groups.add(_groupFor(item, entry, material));
+      final last = groups.length < _lastGroups.length
+          ? _lastGroups[groups.length]
+          : null;
+      groups.add(_groupFor(item, entry, material, last));
     }
+    _lastGroups = groups;
     _dropUnusedGroups(statics);
     final bounded = _joinGroups(groups);
 
@@ -197,7 +217,12 @@ class GiScene {
       }
     }
 
-    for (final group in groups) {
+    // Apart, since the loop below makes a closure for each.
+    final lit = [
+      for (final group in groups)
+        if (materials.isEmissive(group.material)) group,
+    ];
+    for (final group in lit) {
       addEmissive(
         (i) => bounded.recordOf(group, i),
         group.material,
@@ -240,8 +265,15 @@ class GiScene {
   }
 
   // The item's instances, kept from the last frame while they stand still.
-  _InstanceGroup _groupFor(RenderItem item, _BlasEntry entry, int material) {
-    var group = _groups[item];
+  _InstanceGroup _groupFor(
+    RenderItem item,
+    _BlasEntry entry,
+    int material,
+    _InstanceGroup? last,
+  ) {
+    var group = last != null && identical(last.item, item)
+        ? last
+        : _groups[item];
     if (group == null || !group.holds(item, entry)) {
       group = _groups[item] = _InstanceGroup(item, entry, _frame);
     }
@@ -341,12 +373,14 @@ class GiScene {
     final tree = joinGiBvhs([
       if (hasSettled) settled.tree.tree,
       for (final group in loose) group.tree,
-    ]);
+    ], room: _nodeRoom);
     var count = hasSettled ? settled.tree.length : 0;
     for (final group in loose) {
       count += group.count;
     }
-    final instances = Float32List(math.max(1, count) * kGiInstanceStride);
+    final length = math.max(1, count) * kGiInstanceStride;
+    final instances = _instanceRoom.atLeast(length);
+    if (count == 0) instances.fillRange(0, length, 0.0);
     var next = 0;
     var settledBase = 0;
     if (hasSettled) {
@@ -355,7 +389,7 @@ class GiScene {
     }
     final joined = _joined = _JoinedGroups(
       tree.nodes,
-      instances,
+      Float32List.sublistView(instances, 0, length),
       count,
       settled,
       settledBase,
@@ -391,12 +425,16 @@ class GiScene {
     return (lights, count);
   }
 
-  _BlasEntry? _entryFor(Geometry geometry) {
+  // [last] is what the last frame had in its place, which mostly is the same
+  // and spares a lookup.
+  _BlasEntry? _entryFor(Geometry geometry, _BlasEntry? last) {
     final version = geometry.localBoundsVersion;
-    var entry = _blases[geometry];
+    var entry = last != null && identical(last.geometry, geometry)
+        ? last
+        : _blases[geometry];
     if (entry == null || entry.version != version) {
       if (entry != null) _unplace(entry);
-      entry = _blases[geometry] = _BlasEntry(version);
+      entry = _blases[geometry] = _BlasEntry(geometry, version);
       if (giBuildOnIsolate) {
         _waiting.add((geometry, entry));
         _buildNext();
@@ -568,7 +606,8 @@ class GiSceneFrame {
 }
 
 class _BlasEntry {
-  _BlasEntry(this.version);
+  _BlasEntry(this.geometry, this.version);
+  final Geometry geometry;
   final int version;
 
   GiBlas? get blas => _blas;
@@ -642,7 +681,9 @@ class _InstanceGroup {
     this.instances,
     this._worlds,
     this.firstFrame,
-  );
+  ) : _transformRevision = item.transformRevision;
+
+  int _transformRevision;
 
   /// The most instances that are worth cutting into pieces. Many copies of one
   /// mesh are small and spread out already.
@@ -686,7 +727,15 @@ class _InstanceGroup {
       identical(item.instanceTransforms, _transforms) &&
       item.instanceRevision == _revision &&
       (item.instanceTransforms?.length ?? 1) == count &&
-      item.worldTransform == _world;
+      _stands(item);
+
+  // Written again is not moved.
+  bool _stands(RenderItem item) {
+    if (item.transformRevision == _transformRevision) return true;
+    if (item.worldTransform != _world) return false;
+    _transformRevision = item.transformRevision;
+    return true;
+  }
 
   // Points the records at the packed mesh and the material, and returns
   // whether that changed them.
@@ -832,10 +881,12 @@ class _GiMaterialTable {
   final Map<Material, int> _indices = Map.identity();
   final List<double> _data = [];
 
-  int indexOf(Material material) => _indices.putIfAbsent(material, () {
+  int indexOf(Material material) => _indices[material] ?? _add(material);
+
+  int _add(Material material) {
     _data.addAll(_entry(material));
-    return _indices.length;
-  });
+    return _indices[material] = _indices.length;
+  }
 
   int get count => _indices.length;
 
