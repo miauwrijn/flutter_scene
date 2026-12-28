@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:scene3d/src/off_heap.dart';
+
 /// Floats per BVH node: `min.xyz, miss, max.xyz, leaf`.
 ///
 /// Nodes are stored in depth-first preorder, so a hit inner node continues to
@@ -175,6 +177,18 @@ class GiBlas {
   /// Where each depth group starts in [refitOrder], plus a final entry equal
   /// to its length.
   final Int32List levelStarts;
+
+  /// This tree with its large arrays outside the Dart heap, for the isolate that
+  /// keeps it.
+  GiBlas offHeap() => GiBlas._(
+    nodes: float32OffHeap(nodes),
+    triangles: float32OffHeap(triangles),
+    corners: int32OffHeap(corners),
+    nodeCount: nodeCount,
+    triangleCount: triangleCount,
+    refitOrder: int32OffHeap(refitOrder),
+    levelStarts: levelStarts,
+  );
 }
 
 /// Builds the BLAS for [input]. Top level so `compute` can run it on another
