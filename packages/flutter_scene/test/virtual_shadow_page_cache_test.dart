@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_scene/scene.dart'
@@ -119,6 +120,54 @@ void main() {
       entryAt(cache, table, wrapped),
       greaterThan(VirtualShadowPageCache.entryLevelScale),
     );
+  });
+
+  test('every table entry names the finest drawn page over it', () {
+    final clipmap = clipmapAt(Vector3.zero());
+    final cache = VirtualShadowPageCache(clipmap, capacity: 400);
+    final random = math.Random(7);
+    for (var frame = 0; frame < 6; frame++) {
+      // Far enough for windows on both sides of zero.
+      clipmap.place(
+        Vector3(random.nextDouble() * 90 - 45, 0, random.nextDouble() * 90),
+        down,
+      );
+      for (var i = 0; i < 40; i++) {
+        final level = random.nextInt(clipmap.levelCount);
+        final (x, y) = clipmap.windowOrigin(level);
+        cache.request(
+          VirtualShadowPage(
+            level,
+            x + random.nextInt(kVirtualShadowPagesPerSide),
+            y + random.nextInt(kVirtualShadowPagesPerSide),
+          ),
+        );
+      }
+      cache.update(budget: 60, lifetime: 3);
+      final table = cache.takeTable()!;
+      for (var level = 0; level < clipmap.levelCount; level++) {
+        final (firstX, firstY) = clipmap.windowOrigin(level);
+        for (var i = 0; i < kVirtualShadowPagesPerSide; i++) {
+          for (var j = 0; j < kVirtualShadowPagesPerSide; j++) {
+            final page = VirtualShadowPage(level, firstX + i, firstY + j);
+            var over = page;
+            while (clipmap.contains(over) &&
+                !(cache.slots[over]?.isDrawn ?? false)) {
+              over = over.parent;
+            }
+            final slot = clipmap.contains(over) ? cache.slots[over] : null;
+            final entry = slot == null
+                ? 0
+                : 1 +
+                      slot.index +
+                      over.level * VirtualShadowPageCache.entryLevelScale;
+            if (entryAt(cache, table, page) != entry) {
+              fail('$page reads ${entryAt(cache, table, page)}, not $entry');
+            }
+          }
+        }
+      }
+    }
   });
 
   test('draws at most the budget, and never a page twice', () {

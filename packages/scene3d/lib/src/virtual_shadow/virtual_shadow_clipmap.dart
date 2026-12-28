@@ -67,6 +67,11 @@ class VirtualShadowClipmap extends VirtualShadowSpace {
 
   /// The side of a page of [level], in world units.
   double pageSize(int level) =>
+      level >= 0 && level < levelCount ? _pageSizes[level] : _pageSizeOf(level);
+
+  late final List<double> _pageSizes = List.generate(levelCount, _pageSizeOf);
+
+  double _pageSizeOf(int level) =>
       texelSize * kVirtualShadowPageTexels * math.pow(2.0, level);
 
   /// Moves the clipmap to [eye] under a light travelling along [direction].

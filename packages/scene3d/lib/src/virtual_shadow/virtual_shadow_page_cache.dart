@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:vector_math/vector_math.dart';
@@ -85,6 +86,8 @@ class VirtualShadowPageCache {
 
   final Map<VirtualShadowPage, int> _requests = {};
   final Map<VirtualShadowPage, VirtualShadowSlot> _slots = {};
+  // The slots of each map, or null when that has to be worked out again.
+  Map<int, List<VirtualShadowSlot>>? _slotsByMap;
   final List<int> _free = [];
   int _used = 0;
   int _frame = 0;
@@ -99,6 +102,15 @@ class VirtualShadowPageCache {
 
   /// The pages held, by page.
   Map<VirtualShadowPage, VirtualShadowSlot> get slots => _slots;
+
+  Map<int, List<VirtualShadowSlot>> get _mapSlots {
+    if (_slotsByMap case final known?) return known;
+    final slots = _slotsByMap = {};
+    for (final slot in _slots.values) {
+      (slots[slot.page.map] ??= []).add(slot);
+    }
+    return slots;
+  }
 
   /// The pages asked for within their lifetime.
   int get requestCount => _requests.length;
@@ -194,23 +206,16 @@ class VirtualShadowPageCache {
       if (!keepStatic) slot.hasStatic = false;
     }
 
-    if (bounds == null) {
-      for (final slot in _slots.values) {
-        if (map == null || slot.page.map == map) mark(slot);
+    _mapSlots.forEach((slotMap, slots) {
+      if (map != null && slotMap != map) return;
+      if (bounds == null) return slots.forEach(mark);
+      final test = spaceOf(slotMap)?.overlapTest(bounds);
+      if (test == null) return;
+      for (final slot in slots) {
+        if (slot.isStale && (keepStatic || !slot.hasStatic)) continue;
+        if (test(slot.page)) mark(slot);
       }
-      return;
-    }
-    final tests = <int, bool Function(VirtualShadowPage)?>{};
-    for (final slot in _slots.values) {
-      if (slot.isStale && (keepStatic || !slot.hasStatic)) continue;
-      final page = slot.page;
-      if (map != null && page.map != map) continue;
-      final test = tests.putIfAbsent(
-        page.map,
-        () => spaceOf(page.map)?.overlapTest(bounds),
-      );
-      if (test != null && test(page)) mark(slot);
-    }
+    });
   }
 
   /// Carries the requests over to a new layout of the clipmap with index [map]
@@ -230,6 +235,7 @@ class VirtualShadowPageCache {
   /// Drops every page.
   void clear() {
     _slots.clear();
+    _slotsByMap = null;
     _free.clear();
     _used = 0;
     _changedTables
@@ -241,6 +247,7 @@ class VirtualShadowPageCache {
   void _dropSlots(bool Function(VirtualShadowPage) keeps) {
     _slots.removeWhere((page, slot) {
       if (keeps(page)) return false;
+      _slotsByMap = null;
       _free.add(slot.index);
       _changedTables.add(page.map);
       return true;
@@ -361,6 +368,7 @@ class VirtualShadowPageCache {
       _changedTables.add(oldest.page.map);
       index = oldest.index;
     }
+    _slotsByMap = null;
     return _slots[page] = VirtualShadowSlot._(index, page)
       .._wantedFrame = _frame;
   }
@@ -384,39 +392,37 @@ class VirtualShadowPageCache {
     if (!isChanged && eye == _tableEyes[map]) return null;
     _tableEyes[map] = eye;
     const side = kVirtualShadowPagesPerSide;
+    // The side is a power of two, so this is the remainder.
+    const last = side - 1;
     final levels = clipmap.levelCount;
     final width = side * levels;
     final table = Float32List(width * side);
+    final drawn = List.generate(levels, (_) => <VirtualShadowSlot>[]);
+    for (final slot in _mapSlots[map] ?? const <VirtualShadowSlot>[]) {
+      if (slot.isDrawn) drawn[slot.page.level].add(slot);
+    }
     for (var level = levels - 1; level >= 0; level--) {
-      final (firstX, firstY) = clipmap.windowOrigin(level);
-      final hasParent = level + 1 < levels;
-      final (parentFirstX, parentFirstY) = hasParent
-          ? clipmap.windowOrigin(level + 1)
-          : (0, 0);
-      for (var y = firstY; y < firstY + side; y++) {
-        final row = (y % side) * width;
-        final parentY = (y / 2).floor();
-        final parentRow = (parentY % side) * width + (level + 1) * side;
-        final rowInParent =
-            hasParent &&
-            parentY >= parentFirstY &&
-            parentY < parentFirstY + side;
-        for (var x = firstX; x < firstX + side; x++) {
-          if (!rowInParent) continue;
-          final parentX = (x / 2).floor();
-          if (parentX < parentFirstX || parentX >= parentFirstX + side) {
-            continue;
+      if (level + 1 < levels) {
+        final (firstX, firstY) = clipmap.windowOrigin(level);
+        final (parentX, parentY) = clipmap.windowOrigin(level + 1);
+        // The part of the window that the coarser one covers.
+        final startX = math.max(firstX, parentX * 2);
+        final startY = math.max(firstY, parentY * 2);
+        final endX = math.min(firstX + side, (parentX + side) * 2);
+        final endY = math.min(firstY + side, (parentY + side) * 2);
+        for (var y = startY; y < endY; y++) {
+          final row = (y & last) * width + level * side;
+          final parentRow =
+              (((y - (y & 1)) ~/ 2) & last) * width + (level + 1) * side;
+          for (var x = startX; x < endX; x++) {
+            table[row + (x & last)] =
+                table[parentRow + (((x - (x & 1)) ~/ 2) & last)];
           }
-          table[row + level * side + x % side] =
-              table[parentRow + parentX % side];
         }
       }
-      for (final slot in _slots.values) {
+      for (final slot in drawn[level]) {
         final page = slot.page;
-        if (page.map != map || page.level != level || !slot.isDrawn) {
-          continue;
-        }
-        table[(page.y % side) * width + level * side + page.x % side] =
+        table[(page.y & last) * width + level * side + (page.x & last)] =
             1.0 + slot.index + level * entryLevelScale;
       }
     }

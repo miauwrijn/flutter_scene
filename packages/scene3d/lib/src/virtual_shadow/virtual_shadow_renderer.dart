@@ -122,18 +122,23 @@ class VirtualShadowUpdate {
   /// level of detail.
   double lodScaleOf(gpu.Viewport viewport) => viewport.height / _lodTexels;
 
-  /// Tells the items to draw for [casters], or null for all.
-  bool Function(RenderItem)? itemsOf(VirtualShadowCasterSet casters) {
-    bool isLeft(RenderItem item) =>
-        !pageCasters.any((caster) => caster.draws(item));
-    return switch (casters) {
-      VirtualShadowCasterSet.all => pageCasters.isEmpty ? null : isLeft,
-      VirtualShadowCasterSet.still =>
-        (item) => !isDynamic(item) && isLeft(item),
-      VirtualShadowCasterSet.moving =>
-        (item) => isDynamic(item) && isLeft(item),
-    };
-  }
+  /// The [items] that no page caster draws itself, or null without any page
+  /// caster. A page caster that failed leaves its items, so ask again after
+  /// preparing them.
+  List<RenderItem>? itemsLeft(Iterable<RenderItem> items) => pageCasters.isEmpty
+      ? null
+      : [
+          for (final item in items)
+            if (!pageCasters.any((caster) => caster.draws(item))) item,
+        ];
+
+  /// Whether [item] is one of [casters].
+  bool isIn(VirtualShadowCasterSet casters, RenderItem item) =>
+      switch (casters) {
+        VirtualShadowCasterSet.all => true,
+        VirtualShadowCasterSet.still => !isDynamic(item),
+        VirtualShadowCasterSet.moving => isDynamic(item),
+      };
 
   /// The draws that fill the static pool.
   List<VirtualShadowPageDraw> get staticPages => [

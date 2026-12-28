@@ -464,6 +464,7 @@ class ShadowPass extends RenderGraphPass {
       final grouped = {
         for (final group in virtualShadow.groups) ...group.pages,
       };
+      final left = virtualShadow.itemsLeft(_renderScene.items);
       for (var i = 0; i < virtualShadow.slots.length; i++) {
         final page = virtualShadow.pages[i];
         final tile = page.viewport;
@@ -491,13 +492,7 @@ class ShadowPass extends RenderGraphPass {
           _encodeCopy(renderPass, tile, white);
         }
         if (!grouped.contains(i)) {
-          _encodeVirtualPage(
-            renderPass,
-            context,
-            page,
-            virtualShadow.itemsOf(page.casters),
-            virtualShadow.lodScaleOf(tile),
-          );
+          _encodeVirtualPage(renderPass, context, page, virtualShadow, left);
         }
         // TODO(virtual-shadow-canvas): track canvas casters like meshes, so
         // the pages under a changed one are drawn again.
@@ -1043,13 +1038,13 @@ class ShadowPass extends RenderGraphPass {
     gpu.Texture source,
   ) => _encodeCopy(pass, _viewport(tile), source);
 
-  // Draws the casters [wanted] accepts, or all, into a virtual shadow page.
+  // Draws the casters of [page] into it, out of [left] or else the whole scene.
   void _encodeVirtualPage(
     gpu.RenderPass pass,
     RenderGraphContext context,
     VirtualShadowPageDraw page,
-    bool Function(RenderItem)? wanted,
-    double? lodScale,
+    VirtualShadowUpdate update,
+    List<RenderItem>? left,
   ) {
     pass.setViewport(page.viewport);
     final encoder = ShadowEncoder(
@@ -1059,16 +1054,18 @@ class ShadowPass extends RenderGraphPass {
       _casterCameraPosition,
       page.casterFaces,
       casterChannelMask: page.casterChannelMask,
-      lodScale: lodScale,
+      lodScale: update.lodScaleOf(page.viewport),
     );
-    _renderScene.cull(
-      encoder.frustum,
-      wanted == null
-          ? encoder.submitCulled
-          : (item) {
-              if (wanted(item)) encoder.submitCulled(item);
-            },
-    );
+    if (left == null) {
+      _renderScene.cull(encoder.frustum, (item) {
+        if (update.isIn(page.casters, item)) encoder.submitCulled(item);
+      });
+    } else {
+      // Often few, so testing each is faster than searching the whole scene.
+      for (final item in left) {
+        if (update.isIn(page.casters, item)) encoder.submit(item);
+      }
+    }
     encoder.flush();
   }
 
@@ -1099,15 +1096,10 @@ class ShadowPass extends RenderGraphPass {
     );
     final white = Material.getWhitePlaceholderTexture();
     if (update.isStaticNew) _encodeCopy(pass, update.poolTile, white);
+    final left = update.itemsLeft(_renderScene.items);
     for (final page in pages) {
       if (!update.isStaticNew) _encodeCopy(pass, page.viewport, white);
-      _encodeVirtualPage(
-        pass,
-        context,
-        page,
-        update.itemsOf(page.casters),
-        update.lodScaleOf(page.viewport),
-      );
+      _encodeVirtualPage(pass, context, page, update, left);
     }
     for (final caster in update.pageCasters) {
       caster.draw(pass, context, pages);
@@ -1151,14 +1143,9 @@ class ShadowPass extends RenderGraphPass {
         ),
       ),
     );
+    final left = update.itemsLeft(_renderScene.items);
     for (final group in update.groups) {
-      _encodeVirtualPage(
-        pass,
-        context,
-        group.draw,
-        update.itemsOf(group.draw.casters),
-        update.lodScaleOf(group.draw.viewport),
-      );
+      _encodeVirtualPage(pass, context, group.draw, update, left);
     }
     context.finishCommandBuffer(commandBuffer);
     return target;
