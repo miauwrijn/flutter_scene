@@ -154,7 +154,8 @@ uniform FragInfo {
   // basis vectors), for scaling local-space lengths like the transmission
   // thickness into world units. Replaces the old v_model_scale varying; an
   // instanced draw carries its node's scale (not per-instance), and a skinned
-  // draw its node's (not per-joint). w unused.
+  // draw its node's (not per-joint). w: how faint a lamp's light is where its
+  // virtual shadow has faded out, 0 to keep them all.
   highp vec4 model_scale;
   // xyz: the dielectric specular reflectance at normal incidence for the
   // standard (non-physical) shader path, clamp(((ior - 1) / (ior + 1))^2 *

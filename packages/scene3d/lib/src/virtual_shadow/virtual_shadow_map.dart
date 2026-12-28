@@ -122,6 +122,7 @@ class VirtualShadowMap {
     this.casterLodBias = 0.0,
     this.separatesStaticCasters = true,
     this.sunPerPixel = true,
+    double faintestLight = 0.0,
     this.debugView = VirtualShadowDebugView.none,
     this.debugLight,
     this.debugSplit,
@@ -139,6 +140,7 @@ class VirtualShadowMap {
     this.maxPointShadows = maxPointShadows;
     this.detailedSpotShadows = detailedSpotShadows;
     this.detailedPointShadows = detailedPointShadows;
+    this.faintestLight = faintestLight;
     markSceneEntryPoint(SceneEntryPoint.virtualShadowMap);
   }
 
@@ -372,6 +374,22 @@ class VirtualShadowMap {
   /// prepass writes normals (as screen-space reflections do); any other keeps
   /// the lookup in the materials.
   bool sunPerPixel;
+
+  /// How faint the light of a point or spot light is, as its intensity over the
+  /// distance falloff, where its shadow has faded out. The fade starts at twice
+  /// this.
+  ///
+  /// A shadow lookup costs far more than the rest of a light, and a shadow in
+  /// light that nobody sees beside the sun's is wasted. The value depends on
+  /// how bright the scene is, so 0, the default, keeps every shadow.
+  double get faintestLight => _faintestLight;
+  double _faintestLight = 0.0;
+  set faintestLight(double value) {
+    if (!(value >= 0.0) || !value.isFinite) {
+      throw ArgumentError.value(value, 'faintestLight', 'Must be 0 or more');
+    }
+    _faintestLight = value;
+  }
 
   /// The light [debugView] shows, a `DirectionalLightComponent`,
   /// `SpotLightComponent`, `PointLightComponent`, or `RectAreaLightComponent`.

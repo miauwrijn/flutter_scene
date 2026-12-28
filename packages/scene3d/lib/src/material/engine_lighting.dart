@@ -288,6 +288,8 @@ class EngineLightingUniforms {
         : lighting.ssaoContactShadows
         ? 1.0
         : 0.0;
+    // model_scale.w: where a lamp is too faint for a shadow.
+    fragInfo[171] = virtualShadow?.faintestLight ?? 0.0;
     // model_scale at [168..170] is patched per draw in packInto, and so is
     // the per-material contact-shadow opt-out on [167].
     // dielectric_f0 at [172..174]: the standard shader path's dielectric
