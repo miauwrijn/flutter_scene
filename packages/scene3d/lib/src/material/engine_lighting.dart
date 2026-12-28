@@ -76,6 +76,7 @@ class EngineLightingUniforms {
     bool receivesContactShadows = true,
     bool receivesShadows = true,
     bool isInDepthPrepass = false,
+    bool combinesLights = false,
   }) {
     // A node outside the light's channels gets no direct sun and no cast
     // shadow; the image-based ambient is untouched, so the shadow-ambient
@@ -142,6 +143,11 @@ class EngineLightingUniforms {
     // The sun's shadow mask is of what the prepass drew, so anything else
     // looks its own shadow up.
     if (!isInDepthPrepass && fragInfo[167] > 1.5) fragInfo[167] = 0.0;
+    if (combinesLights) {
+      final lights = lighting.combinedLights!;
+      fragInfo[9] = -lights.width.toDouble();
+      fragInfo[10] = lights.height.toDouble();
+    }
     if (!receivesShadows) clearShadowReceiving(fragInfo);
   }
 
@@ -705,7 +711,8 @@ class EngineLightingUniforms {
   // whenever it clears the pass's bindings (on pipeline changes), keeping the
   // skip exactly as safe as re-binding.
   static gpu.RenderPass? _memoPass;
-  static final Map<gpu.Shader, (Lighting, EnvironmentMap)> _texturesMemo = {};
+  static final Map<gpu.Shader, (Lighting, EnvironmentMap, bool)> _texturesMemo =
+      {};
   static final Map<gpu.Shader, Lighting> _fogMemo = {};
   static final Map<gpu.Shader, Lighting> _viewInfoMemo = {};
 
@@ -738,17 +745,19 @@ class EngineLightingUniforms {
     bool bindShadows = true,
     bool bindDiffuseSh = true,
     bool bindEnvironment = true,
+    bool combinesLights = false,
     bool? cubeShader,
   }) {
     if (_memoPassIs(pass)) {
       final previous = _texturesMemo[shader];
       if (previous != null &&
           identical(previous.$1, lighting) &&
-          identical(previous.$2, env)) {
+          identical(previous.$2, env) &&
+          previous.$3 == combinesLights) {
         return;
       }
     }
-    _texturesMemo[shader] = (lighting, env);
+    _texturesMemo[shader] = (lighting, env, combinesLights);
     if (bindEnvironment) {
       bindPrefilteredRadiance(pass, shader, env, cubeShader: cubeShader);
       pass.bindTexture(
@@ -809,7 +818,11 @@ class EngineLightingUniforms {
     );
     pass.bindTexture(
       shader.cachedUniformSlot('punctual_index'),
-      Material.whitePlaceholder(lighting.punctualIndexTexture),
+      Material.whitePlaceholder(
+        combinesLights
+            ? lighting.combinedLights
+            : lighting.punctualIndexTexture,
+      ),
       sampler: _nearestClampSampler,
     );
     // Screen-space ambient occlusion. Bilinear so a half-resolution

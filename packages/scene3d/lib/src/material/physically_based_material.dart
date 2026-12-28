@@ -2186,6 +2186,7 @@ class PhysicallyBasedMaterial extends Material {
       receivesContactShadows: receivesContactShadows,
       receivesShadows: drawReceivesShadows,
       isInDepthPrepass: depthPrepassParticipates,
+      combinesLights: drawsCombinedLights(lighting),
     );
     fragInfo[0] = baseColorFactor.r;
     fragInfo[1] = baseColorFactor.g;
@@ -2272,6 +2273,7 @@ class PhysicallyBasedMaterial extends Material {
       // The text variants leave out SSAO and have no lightmap twin.
       bindSsao: !text,
       bindDiffuseSh: !_usesLightmapVariant || text,
+      combinesLights: drawsCombinedLights(lighting),
       cubeShader: usesRadianceCubeVariant(lighting),
     );
     // The same condition picked `shader`, so the lightmap goes to a shader

@@ -67,6 +67,7 @@
 #endif
 
 #include <material_shadow_sampling.glsl>
+#include <combined_light.glsl>
 
 // Optional material lighting hooks. A `.fmat` that defines `Light()`,
 // `Ambient()`, or `Composite()` in its fragment source gets the matching
@@ -937,7 +938,23 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
 #endif
   }
 #else
+<<<<<<< HEAD
   vec2 punctual_slice = PunctualLightSlice();
+=======
+  // Offsets pass 2048, where fp16 skips odd integers.
+  bool combined = frag_info.punctual_dims.y < 0.0;
+  highp vec4 combined_light = vec4(0.0);
+  highp vec2 punctual_slice = vec2(0.0);
+  if (combined) {
+    combined_light = ReadCombinedLight(
+        punctual_index,
+        ivec2(vec2(-frag_info.punctual_dims.y, frag_info.punctual_dims.z) + 0.5),
+        gl_FragCoord.xy, GetFragmentViewDepth());
+    punctual_slice.y = combined_light.w >= 0.0 ? 1.0 : 0.0;
+  } else {
+    punctual_slice = PunctualLightSlice();
+  }
+>>>>>>> 956029da (Sum the point and spot lights once for each pixel)
   int punctual_offset = int(punctual_slice.x + 0.5);
   int punctual_count = int(punctual_slice.y + 0.5);
   // A dynamically bounded loop: every shader dialect this compiles to is
@@ -955,17 +972,19 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
 #endif
   for (int i = 0; i < punctual_count; i++) {
     // Resolve this slot to a light row through the per-object index buffer.
-    int light_row = int(FetchPunctualIndex(punctual_offset + i) + 0.5);
+    int light_row = combined
+        ? int(combined_light.w + 0.5)
+        : int(FetchPunctualIndex(punctual_offset + i) + 0.5);
     highp vec4 l0 = FetchPunctualTexel(light_row, 0); // position.xyz, type
     highp vec4 l1 = FetchPunctualTexel(light_row, 1); // color.rgb, inverse range
     float type = l0.w;
-    highp vec3 radiance = l1.rgb;
+    highp vec3 radiance = combined ? combined_light.rgb : l1.rgb;
     // A sized point or spot light (radius in texel 3.w) widens the specular
     // lobe by its apparent half-angle, so a glossy surface reflects a bulb
     // rather than a point of unbounded radiance.
     float light_roughness = roughness;
     float shadow_weight = 1.0;
-    if (type > 0.5 && type < 2.5) {
+    if (type > 0.5 && type < 2.5 && !combined) {
       highp vec3 offset = l0.xyz - v_position;
       highp float offset_sq = dot(offset, offset);
 #ifndef FLUTTER_SCENE_LIGHTING_HOOKS
@@ -997,7 +1016,8 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
     float virtual_shadow = 1.0;
 #if !defined(FLUTTER_SCENE_SKIP_SHADOWS) && \
     !defined(FLUTTER_SCENE_NO_VIRTUAL_SHADOWS)
-    has_virtual_shadow = frag_info.shadow_atlas_params.x > 0.5 &&
+    has_virtual_shadow = !combined &&
+        frag_info.shadow_atlas_params.x > 0.5 &&
         FetchPunctualTexel(light_row, 8).x < -0.5;
     highp vec3 virtual_offset = l0.xyz - v_position;
     if (has_virtual_shadow && shadow_weight > 0.0 &&
@@ -1344,6 +1364,8 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
                         source_radius * 0.5 * inversesqrt(max(dist_sq, 1e-8));
         light_roughness = sqrt(min(widened, 1.0));
       }
+      // The combined light has all of this in it.
+      if (!combined) {
       radiance *= distance_attenuation;
 #ifdef FLUTTER_SCENE_LIGHTING_HOOKS
       light_context.distance_attenuation = distance_attenuation;
@@ -1404,6 +1426,7 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
 #endif
       }
 #endif
+      }
     }
 #ifdef FLUTTER_SCENE_LIGHTING_HOOKS
     light_context.light_vector = punctual_light_vector;

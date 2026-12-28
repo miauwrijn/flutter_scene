@@ -399,6 +399,44 @@ void main() {
     );
   });
 
+  test('summed lights look like the lights one by one', () async {
+    lightFromAbove(
+      PointLightComponent(PointLight(intensity: 60, castsShadow: true)),
+    );
+    scene
+      ..antiAliasingMode = AntiAliasingMode.none
+      ..screenSpaceReflections.enabled = true
+      ..add(
+        Node(localTransform: vm.Matrix4.translationValues(-3, 4, 2))
+          ..addComponent(
+            SpotLightComponent(
+              SpotLight(
+                intensity: 40,
+                direction: vm.Vector3(0.5, -1, -0.3),
+                castsShadow: true,
+              ),
+            ),
+          ),
+      )
+      ..add(
+        Node(localTransform: vm.Matrix4.translationValues(3, 3, -2))
+          ..addComponent(PointLightComponent(PointLight(intensity: 15))),
+      );
+    await expectLocalShadow();
+    for (var i = 0; i < 8; i++) {
+      await draw();
+    }
+    final oneByOne = await drawUntil(isWhole);
+    scene.combinesLights = true;
+    for (var i = 0; i < 4; i++) {
+      await draw();
+    }
+    final summed = await drawUntil(isWhole);
+    expect(listEquals(oneByOne, summed), isFalse);
+    final (largest, share) = difference(oneByOne, summed, 8);
+    expect(share, lessThan(0.03), reason: 'largest difference $largest');
+  });
+
   test('the sun and a spot light share the pool', () async {
     scene.add(
       Node(localTransform: vm.Matrix4.translationValues(0, 6, 0))..addComponent(
