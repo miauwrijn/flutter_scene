@@ -7,6 +7,13 @@
         "type": "compute",
         "file": "shaders/flutter_scene_virtual_geometry_placements.comp"
     },
+    "VirtualGeometryHeldPlacements": {
+        "type": "compute",
+        "file": "shaders/flutter_scene_virtual_geometry_placements.comp",
+        "defines": [
+            "VIRTUAL_GEOMETRY_SECOND_PASS"
+        ]
+    },
     "VirtualGeometryClusters": {
         "type": "compute",
         "file": "shaders/flutter_scene_virtual_geometry_clusters.comp"

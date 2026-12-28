@@ -688,6 +688,7 @@ class VirtualGeometryGpu {
   static const int _bigTriangles = 1 << 20;
   static const int _bigTiles = 1 << 18;
   static const int _occludedNodes = 1 << 20;
+  static const int _heldBranches = 1 << 18;
 
   /// Workgroups of the kernels that loop over a list until it is empty.
   static const int _listWorkgroups = 2048;
@@ -797,8 +798,12 @@ class VirtualGeometryGpu {
       'lists',
       (2 * maxSoftwareClusters + maxHardwareClusters) * 16,
     );
-    final jobs = buffer('jobs', math.max(1, scene.instanceCount) * 16);
-    final occludedNodes = buffer('occludedNodes', _occludedNodes * 8);
+    // What is held back, and then the jobs (virtual_geometry_counters.glsl).
+    final held = buffer(
+      'held',
+      _occludedNodes * 8 +
+          (_heldBranches + math.max<int>(1, scene.instanceCount)) * 16,
+    );
     final state = buffer(
       'state',
       (6 * maxSoftwareClusters + 4 * maxHardwareClusters + _bigTriangles) * 4,
@@ -902,26 +907,28 @@ class VirtualGeometryGpu {
           'Tables': tables,
           'Instances': instances,
           'Drawables': drawables,
-          'AssemblyJobs': jobs,
+          'AssemblyJobs': held,
           'Counters': counters,
         },
         uniforms: viewInfo,
       );
-    if (scene.assemblyCount > 0) {
+    void selectParts(String kernel, Float32List occlusion) {
+      if (scene.assemblyCount == 0) return;
       copyCounts();
       pass.dispatch(
-        'Placements',
+        kernel,
         _listWorkgroups,
         buffers: {
           'Tables': tables,
           'Instances': instances,
-          'AssemblyJobs': jobs,
+          'AssemblyJobs': held,
           'Drawables': drawables,
+          'Screen': screen,
           'Counters': counters,
           'ListCounts': counts,
           'PageRequests': _shared.pageRequests,
         },
-        uniforms: viewInfo,
+        uniforms: {...viewInfo, 'ClusterOcclusion': occlusion},
       );
     }
 
@@ -937,7 +944,7 @@ class VirtualGeometryGpu {
           'Screen': screen,
           'Counters': counters,
           'ListCounts': counts,
-          'OccludedNodes': occludedNodes,
+          'OccludedNodes': held,
           'PageRequests': _shared.pageRequests,
         },
         uniforms: {
@@ -1056,6 +1063,7 @@ class VirtualGeometryGpu {
 
     // What the last frame did not hide, and then what this frame's depth so
     // far does not hide either.
+    selectParts('Placements', before);
     selectClusters('Clusters', before);
     copyCounts(isFirstPass: true);
     rasterIds(5);
@@ -1078,6 +1086,7 @@ class VirtualGeometryGpu {
         },
         uniforms: {...viewInfo, 'ClusterOcclusion': now},
       );
+      selectParts('HeldPlacements', now);
       selectClusters('HeldClusters', now);
       copyCounts();
       rasterDepth(1, now);
