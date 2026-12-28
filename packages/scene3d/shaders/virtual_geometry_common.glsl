@@ -86,6 +86,14 @@ vec4 Grown(vec4 sphere, float reach) {
   return vec4(sphere.xyz, sphere.w + reach);
 }
 
+// How much of a height map shows, by the pixels between its lowest and highest
+// point. Under kLeastRelief it moves nothing a view can see, and the clusters
+// it would move are drawn as they are.
+const float kLeastRelief = 2.0;
+float ReliefShown(float pixels) {
+  return clamp(pixels / kLeastRelief - 1.0, 0.0, 1.0);
+}
+
 // The transform that applies b and then a.
 void Compose(vec4 a0, vec4 a1, vec4 a2, vec4 b0, vec4 b1, vec4 b2,
              out vec4 o0, out vec4 o1, out vec4 o2) {

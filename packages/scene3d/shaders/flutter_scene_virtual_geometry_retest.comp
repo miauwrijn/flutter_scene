@@ -5,6 +5,7 @@ layout(local_size_x = 64) in;
 #include <virtual_geometry_tables.glsl>
 layout(binding = 4) readonly buffer Screen { uint d[]; } screen;
 #include <virtual_geometry_occlusion.glsl>
+#include <virtual_geometry_sway.glsl>
 
 layout(binding = 2) readonly buffer Drawables { vec4 t[]; } drawables;
 layout(binding = 3) buffer ClusterLists { vec4 t[]; } lists;
@@ -23,8 +24,13 @@ void main() {
     vec4 c = ClusterTexel(cluster * kClusterTexels + 3);
     vec4 still = SphereThrough(r0, r1, r2, scale,
                                ClusterTexel(cluster * kClusterTexels));
-    float reach = drawables.t[o + 4].w;
-    vec4 b = Grown(still, reach);
+    vec4 anchor = drawables.t[o + 4];
+    vec4 b = still;
+    if (anchor.w > 0.0) {
+      b = Swayed(still, anchor,
+                 SwayOfMesh(int(drawables.t[o + 3].z + 0.5),
+                            drawables.t[o + 5]));
+    }
     if (Occluded(b)) {
       atomicAdd(counters.n[kCountOccluded], 1u);
       continue;
@@ -33,7 +39,7 @@ void main() {
     if (!bricks) triangles += uint(c.w + 0.5);
     bool is_displaced = e.z > 0.5;
     if (is_displaced ||
-        (bricks ? PastNear(b) : IsSoftware(still, reach, c.w))) {
+        (bricks ? PastNear(b) : IsSoftware(still, anchor.w, c.w))) {
       uint slot = atomicAdd(counters.n[kCountSoftware], 1u);
       if (float(slot) < view.counts.z) {
         lists.t[int(slot)] = e;

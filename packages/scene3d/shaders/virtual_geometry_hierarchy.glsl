@@ -4,8 +4,11 @@
 //
 // Include virtual_geometry_common.glsl first, and define VisitItem after.
 
-// Set to the reach of what is walked.
-float reach = 0.0;
+#include <virtual_geometry_sway.glsl>
+
+// Set to where what is walked is anchored, its reach, and how it sways.
+vec4 anchor = vec4(0.0);
+SwayOf sway;
 
 void VisitItem(int item, int context, vec4 r0, vec4 r1, vec4 r2, float scale);
 
@@ -36,7 +39,8 @@ int TreeLevels(int node) {
 
 bool OpenNode(int node, int context, vec4 r0, vec4 r1, vec4 r2, float scale) {
   int o = node * kNodeTexels;
-  vec4 bounds = Grown(SphereThrough(r0, r1, r2, scale, NodeTexel(o)), reach);
+  vec4 bounds = 
+      Swayed(SphereThrough(r0, r1, r2, scale, NodeTexel(o)), anchor, sway);
   if (Outside(bounds)) return false;
 #ifdef VIRTUAL_GEOMETRY_NODE_OCCLUSION
   if (NodeOccluded(node, context, bounds)) return false;

@@ -117,7 +117,7 @@ void main() {
   }
   int k, t;
   float cluster = 0.0;
-  bool is_software = true, is_brick = false;
+  bool is_software = true, is_brick = false, is_displaced = false;
   vec3 brick_hit = vec3(0.0);
   if ((id & 0xE0000000u) == kIdBrick) {
     // Trace the brick again, for its voxel.
@@ -144,6 +144,7 @@ void main() {
     vec4 e = lists.t[int(id >> 7)];
     k = int(e.x + 0.5);
     cluster = e.y;
+    is_displaced = e.z > 0.5;
     t = UnpackIndex(ClusterTexel(int(e.y + 0.5) * kClusterTexels + 3).z) +
         int(id & 127u);
   } else {
@@ -195,10 +196,12 @@ void main() {
   int mesh = int(info.z + 0.5);
   int height_map = HeightMapOf(mesh);
   if (height_map >= 0) {
+    LoadSplit(k, t, mesh, height_map, resolve.displacement.x);
+  }
+  if (is_displaced) {
     // The depth says where the moved surface is.
     float dist = uintBitsToFloat(screen.d[DepthWord(i)]);
     hit = eye + dir * (dist / (view.view_projection * vec4(dir, 0.0)).w);
-    LoadSplit(k, t, mesh, height_map, resolve.displacement.x);
     vec3 still = hit - SwayAt(k, hit, view.target.w);
     b = SplitOrigin(inverse(mat3(r0.x, r1.x, r2.x, r0.y, r1.y, r2.y, r0.z,
                                  r1.z, r2.z)) *
