@@ -52,6 +52,9 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
   final Set<VirtualShadowPage> _incomplete = {};
   int _maxPages = _allPages;
   static const int _allPages = 1 << 12;
+  // Fewer would have shadows trail too far behind a view that moves.
+  static const int _leastPages = 8;
+  int _maxTriangles = 1 << 26;
 
   /// Takes over the shadows of [items], which have [count] rows from [first] on
   /// in an instance table of [rows].
@@ -111,6 +114,7 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
       ..maxClusters = settings.maxShadowClusters
       ..displacementTexels = settings.displacementPixels
       ..maxPieces = settings.maxDisplacedPieces;
+    _maxTriangles = settings.maxShadowTriangles;
   }
 
   /// Reads the last pages' work into [into].
@@ -142,7 +146,18 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
     _dropped = work.droppedOf(counters);
     final load = work.loadOf(counters);
     if (_dropped == 0) {
-      if (_maxPages < _allPages && load < 0.5 && pages.length * 2 > _maxPages) {
+      // A page of trees takes a hundred times the work of one of lawn, so the
+      // next frame takes as many as this work would have allowed.
+      final work = counters.triangles / _maxTriangles;
+      if (work > 1.0) {
+        _maxPages = math.min(
+          _maxPages,
+          math.max(_leastPages, (pages.length / work).floor()),
+        );
+      } else if (_maxPages < _allPages &&
+          load < 0.5 &&
+          work < 0.5 &&
+          pages.length * 2 > _maxPages) {
         _maxPages = math.min(_maxPages * 2, _allPages);
       }
       return;

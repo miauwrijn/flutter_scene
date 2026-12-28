@@ -197,6 +197,15 @@ class VirtualGeometrySettings {
     _maxShadowInstances = value;
   }
 
+  /// About how many triangles to draw into shadow pages in a frame, counted once
+  /// for each page. Pages beyond it wait for a next frame.
+  int get maxShadowTriangles => _maxShadowTriangles;
+  int _maxShadowTriangles = 1 << 26;
+  set maxShadowTriangles(int value) {
+    RangeError.checkValueInInterval(value, 1, 1 << 30, 'maxShadowTriangles');
+    _maxShadowTriangles = value;
+  }
+
   /// The most clusters drawn into shadow pages in a frame, counted once for
   /// each page. The buffer takes 16 bytes each.
   int get maxShadowClusters => _maxShadowClusters;
