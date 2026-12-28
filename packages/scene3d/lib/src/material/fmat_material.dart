@@ -710,6 +710,8 @@ class FmatMaterial extends Material implements HotReloadableFmat {
     pass.bindUniform(slot, transientsBuffer.emplace(_passDepthBytes));
   }
 
+  static final Map<int, ByteData> _cameraBlocks = {};
+
   static void _bindCameraBlock(
     gpu.RenderPass pass,
     gpu.Shader shader,
@@ -722,7 +724,9 @@ class FmatMaterial extends Material implements HotReloadableFmat {
     final slot = shader.cachedUniformSlot(name);
     final size = slot.sizeInBytes;
     if (size == null || size == 0) return;
-    final data = ByteData(size);
+    // Copied by emplace, so every draw can use the same bytes.
+    final data = _cameraBlocks[size] ??= ByteData(size);
+    Uint8List.sublistView(data).fillRange(0, size, 0);
     void put(String member, Vector3 v) {
       final offset = slot.getMemberOffsetInBytes(member);
       if (offset == null || offset + 12 > size) return;
