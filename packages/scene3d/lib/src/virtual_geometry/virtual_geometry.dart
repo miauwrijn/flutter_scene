@@ -135,10 +135,10 @@ class VirtualGeometry extends MeshGeometry implements ClusterGeometry {
     PackedClusterMesh? packedPart,
     this.stream,
     bool isFoliage = false,
-  }) : _clusterMesh = clusterMesh,
+  }) : _clusterMesh = clusterMesh?.offHeap(),
        _foliageFallback = isFoliage ? fallback : null,
-       _packed = packed,
-       _packedPart = packedPart,
+       _packed = packed?.offHeap(),
+       _packedPart = packedPart?.offHeap(),
        super.fromArrays(
          positions: fallback.positions,
          normals: fallback.normals,
@@ -606,13 +606,13 @@ class VirtualGeometry extends MeshGeometry implements ClusterGeometry {
   @internal
   @override
   PackedClusterMesh get packed =>
-      _packed ??= PackedClusterMesh.pack(_clusterMesh!);
+      _packed ??= PackedClusterMesh.pack(_clusterMesh!).offHeap();
 
   /// As [packed], for the part of an [assembly].
   @internal
   @override
   PackedClusterMesh get packedPart =>
-      _packedPart ??= PackedClusterMesh.pack(assembly!.part);
+      _packedPart ??= PackedClusterMesh.pack(assembly!.part).offHeap();
 
   @internal
   @override
