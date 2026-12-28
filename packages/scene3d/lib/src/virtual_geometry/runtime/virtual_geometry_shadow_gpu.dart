@@ -42,7 +42,7 @@ class VirtualGeometryShadowGpu {
 
   final VirtualGeometryKernels _kernels;
   final VirtualGeometryBuffers _shared;
-  StorageBuffer? _instanceFlags, _pages, _counters;
+  StorageBuffer? _instanceFlags, _pages;
 
   /// The depths of the pages drawn last, as in a shadow map.
   gpu.Texture? get texture => _texture;
@@ -76,8 +76,9 @@ class VirtualGeometryShadowGpu {
     );
   }
 
-  /// Draws [pages] into [texture].
-  void encode(
+  /// Draws [pages] into [texture]. Returns the counters of these pages, which
+  /// the caller disposes of, and what there was room for.
+  VirtualGeometryShadowWork encode(
     gpu.CommandBuffer commandBuffer,
     TransientWriter transients,
     List<VirtualShadowPageDraw> pages,
@@ -98,7 +99,7 @@ class VirtualGeometryShadowGpu {
       _packPages(pages),
       elementStride: 16,
     );
-    final counters = _counters = _kernels.buffer(
+    final counters = _kernels.buffer(
       'counters',
       VirtualGeometryGpu.counterWords * 4,
     );
@@ -236,7 +237,20 @@ class VirtualGeometryShadowGpu {
         uniforms: {...uniforms, 'GeometryPieces': info},
       );
     }
-    pass.end();
+    // The next pages count from 0 again, maybe before these are read.
+    final kept = StorageBuffer.allocate(
+      byteLength: VirtualGeometryGpu.counterWords * 4,
+      hostVisible: false,
+    );
+    pass
+      ..copy(
+        counters,
+        kept,
+        first: 0,
+        at: 0,
+        count: VirtualGeometryGpu.counterWords,
+      )
+      ..end();
 
     var texture = _texture;
     if (texture == null || texture.height < height) {
@@ -250,6 +264,12 @@ class VirtualGeometryShadowGpu {
     commandBuffer.copyBufferToTexture(
       depth.asBufferView(lengthInBytes: width * height * 4),
       gpu.TextureRegion(texture, width: width, height: height),
+    );
+    return VirtualGeometryShadowWork(
+      kept,
+      drawableRoom: drawableRoom,
+      clusterRoom: clusterRoom,
+      pieceRoom: maxPieces,
     );
   }
 
@@ -307,17 +327,46 @@ class VirtualGeometryShadowGpu {
     return (bc * a.w + ca * b.w + ab * c.w) * (-1.0 / a.xyz.dot(bc));
   }
 
-  /// The counters of the last pages drawn, or null before the first.
-  Future<VirtualGeometryCounters>? readCounters() {
-    final counters = _counters;
-    return counters == null ? null : VirtualGeometryCounters.read(counters);
-  }
-
   void dispose() {
     _kernels.dispose();
     _instanceFlags?.dispose();
     _pages?.dispose();
-    _instanceFlags = _pages = _counters = null;
+    _instanceFlags = _pages = null;
     _texture = null;
   }
+}
+
+/// What the GPU will have counted for some pages, against what there was room
+/// for.
+class VirtualGeometryShadowWork {
+  VirtualGeometryShadowWork(
+    this._buffer, {
+    required this.drawableRoom,
+    required this.clusterRoom,
+    required this.pieceRoom,
+  });
+
+  final StorageBuffer _buffer;
+  final int drawableRoom, clusterRoom, pieceRoom;
+
+  /// Reads the counters, once the frame has been submitted.
+  Future<VirtualGeometryCounters> read() async {
+    try {
+      return await VirtualGeometryCounters.read(_buffer);
+    } finally {
+      _buffer.dispose();
+    }
+  }
+
+  /// How full the fullest list was. Above 1 something was left out.
+  double loadOf(VirtualGeometryCounters counters) => [
+    counters.drawables / drawableRoom,
+    counters.assemblies / drawableRoom,
+    counters.softwareClusters / clusterRoom,
+    counters.pieces / pieceRoom,
+  ].reduce(math.max);
+
+  /// What did not fit, and so casts no shadow.
+  int droppedOf(VirtualGeometryCounters counters) =>
+      counters.dropped + math.max(0, counters.pieces - pieceRoom);
 }

@@ -47,7 +47,7 @@ class VirtualShadowSlot {
   bool isStale = false;
 
   /// Whether a caster in the page has more detail than it was drawn with. The
-  /// page is right without it, so others go first.
+  /// page is close without it, so others go first.
   bool isCoarse = false;
 
   /// Whether the static pool holds the page's still casters.
@@ -246,6 +246,16 @@ class VirtualShadowPageCache {
     });
   }
 
+  /// Marks those of [pages] that are still held to be drawn again whole, since
+  /// something was left out of them.
+  void redraw(Iterable<VirtualShadowPage> pages) {
+    for (final page in pages) {
+      _slots[page]
+        ?..isStale = true
+        ..hasStatic = false;
+    }
+  }
+
   /// Carries the requests over to a new layout of the clipmap with index [map]
   /// and drops its pages, since none was drawn for it.
   void relocate(
@@ -390,7 +400,8 @@ class VirtualShadowPageCache {
       slot
         ..isDrawn = true
         ..isStale = false
-        ..isCoarse = false
+        // Only its moving casters are drawn again over what the static pool has.
+        ..isCoarse = slot.isCoarse && slot.hasStatic
         .._waitingSince = 0
         ..state = VirtualShadowPageState.drawn;
     }

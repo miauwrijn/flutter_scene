@@ -56,6 +56,9 @@ abstract class VirtualShadowPageCaster {
   /// are still tracked with those of the other items.
   bool draws(RenderItem item) => false;
 
+  /// The most pages to draw in a frame, where more would not fit.
+  int get maxPages => 1 << 12;
+
   /// Marks the pages under casters that changed since the last frame in
   /// [cache], with its `invalidate`.
   void invalidate(VirtualShadowPageCache cache);

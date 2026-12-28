@@ -252,6 +252,51 @@ void main() {
     expect(streaming.takeRefined(), isEmpty);
   });
 
+  test('a shadow drawn before a view loaded the detail gets it', () async {
+    final stream = open();
+    final first = streaming.add(stream);
+    tables.addStreamedMesh(stream.mesh, firstPage: first);
+    final pages = [for (var p = 1; p < 9; p++) first + p];
+    await run(20, pages);
+    expect(streaming.residentPages, greaterThanOrEqualTo(9));
+    expect(streaming.takeRefined(), isEmpty);
+    // Read back late: by now all of them are there.
+    await run(1, pages, isForShadows: true);
+    expect(streaming.takeRefined(), {stream});
+    await run(5, const []);
+    expect(streaming.takeRefined(), isEmpty);
+  });
+
+  test('clusters keep their pages whatever was uploaded before them', () {
+    final streams = [for (var i = 0; i < 4; i++) open(_bake(40 + i * 17))];
+    var odd = 0;
+    final meshes = <(VirtualGeometryStream, int, int)>[];
+    for (final stream in streams) {
+      if (stream.mesh.packed.clusterCount.isOdd) odd++;
+      final first = streaming.add(stream);
+      meshes.add((
+        stream,
+        first,
+        tables.addStreamedMesh(stream.mesh, firstPage: first),
+      ));
+      // As an upload reads it, in whole texels.
+      expect(tables.clusterPages.length % 4, 0);
+    }
+    expect(odd, greaterThan(0));
+    for (final (stream, first, id) in meshes) {
+      final at = tables.meshes[id * VirtualGeometryTables.meshTexels * 4]
+          .round();
+      final mesh = stream.mesh;
+      for (var c = 0; c < mesh.packed.clusterCount; c++) {
+        final own = mesh.pageOf[c], finer = mesh.finerPageOf[c];
+        expect(tables.clusterPages.sublist((at + c) * 2, (at + c) * 2 + 2), [
+          own == 0 ? 0 : first + own,
+          finer == 0 ? 0 : first + finer,
+        ]);
+      }
+    }
+  });
+
   test('a removed mesh gives its memory and its numbers back', () async {
     final one = open(), two = open();
     final first = streaming.add(one);

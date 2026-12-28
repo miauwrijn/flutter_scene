@@ -986,6 +986,27 @@ void main() {
           shadowCasterFaces: faces,
         );
 
+    test('pages that hold too much at once are drawn again', () async {
+      addSun();
+      final whole = await settled(above);
+      scene.virtualGeometry.maxShadowClusters = 150;
+      // Every page goes at once, which is more than fits.
+      scene.virtualShadowMap!.pageBudget = 256;
+      scene.virtualGeometry.shadowTexelError = 0.249;
+      var dropped = 0;
+      for (var i = 0; i < 60; i++) {
+        await draw(above);
+        dropped = math.max(
+          dropped,
+          scene.virtualGeometry.statistics.shadowDropped,
+        );
+      }
+      expect(dropped, greaterThan(0));
+      expect(scene.virtualGeometry.statistics.shadowDropped, 0);
+      final off = _difference(await settled(above), whole);
+      expect(off.share, lessThan(0.001));
+    });
+
     // Held against the same shadow cast by the simplified mesh, which is the
     // full mesh here.
     Future<void> expectSameShadow({double share = 0.01}) async {

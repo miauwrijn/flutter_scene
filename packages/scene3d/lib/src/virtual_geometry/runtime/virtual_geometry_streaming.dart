@@ -229,8 +229,13 @@ class VirtualGeometryStreaming {
       final page = _pages[n];
       if (value == 0 || page == null) continue;
       page.lastUsed = _frame;
-      if (value > 1 && !_resident.contains(page)) {
+      if (value <= 1) continue;
+      if (!_resident.contains(page)) {
         _want(page, value.toDouble(), isForShadows);
+      } else if (isForShadows && page.placedAt >= _frame - _useLifetime) {
+        // It came for a view after the shadow was drawn without it.
+        _refined.add(page.stream);
+        onNews();
       }
     }
     if (_wanted.length > before) onNews();
@@ -408,6 +413,7 @@ class VirtualGeometryStreaming {
           parent.children++;
         }
         _resident.add(page);
+        page.placedAt = _frame;
         _residentBytes += _bytesOf(page.source);
         if (!page.source.isEmpty) _residentPages++;
         return true;
@@ -593,7 +599,7 @@ class _Page {
 
   /// The pages in memory that refine it.
   int children = 0;
-  int lastUsed = -1, lastWanted = -1, retryAt = 0;
+  int lastUsed = -1, lastWanted = -1, retryAt = 0, placedAt = 0;
   double priority = 0;
   DateTime? retryTime;
   bool isLoading = false, isForShadows = false, isGone = false;

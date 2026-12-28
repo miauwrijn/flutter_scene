@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -43,7 +44,14 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
   Uint32List _flags = Uint32List(0);
   bool _hasNewFlags = false;
   (double, double)? _detail;
-  bool _isReading = false;
+
+  // What the pages drawn last counted.
+  int _triangles = 0, _dropped = 0;
+
+  // The pages that something was left out of.
+  final Set<VirtualShadowPage> _incomplete = {};
+  int _maxPages = _allPages;
+  static const int _allPages = 1 << 12;
 
   /// Takes over the shadows of [items], which have [count] rows from [first] on
   /// in an instance table of [rows].
@@ -107,19 +115,46 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
 
   /// Reads the last pages' work into [into].
   void readStatistics(VirtualGeometryStatistics into) {
-    if (_isReading) return;
-    final reading = _passes.readCounters();
-    if (reading == null) return;
-    _isReading = true;
-    reading
-        .then((counters) {
-          into
-            ..shadowTriangles = counters.triangles
-            ..shadowDropped =
-                counters.dropped +
-                math.max(0, counters.pieces - _passes.maxPieces);
-        }, onError: (Object _) {})
-        .whenComplete(() => _isReading = false);
+    into
+      ..shadowTriangles = _triangles
+      ..shadowDropped = _dropped;
+  }
+
+  /// As many pages as the lists had room for lately.
+  @override
+  int get maxPages => _maxPages;
+
+  // A page is drawn once and then kept, so what did not fit would be missing for
+  // as long as it is in view. Pages it happened to are drawn again, fewer at a
+  // time.
+  Future<void> _check(
+    VirtualGeometryShadowWork work,
+    List<VirtualShadowPage> pages,
+  ) async {
+    final VirtualGeometryCounters counters;
+    try {
+      counters = await work.read();
+    } catch (_) {
+      // Without counters there is nothing to go by.
+      return;
+    }
+    _triangles = counters.triangles;
+    _dropped = work.droppedOf(counters);
+    final load = work.loadOf(counters);
+    if (_dropped == 0) {
+      if (_maxPages < _allPages && load < 0.5 && pages.length * 2 > _maxPages) {
+        _maxPages = math.min(_maxPages * 2, _allPages);
+      }
+      return;
+    }
+    // What does not fit on its own never will.
+    if (pages.length == 1) return;
+    _maxPages = math.max(
+      1,
+      math.min(pages.length ~/ 2, (pages.length * 0.8 / load).floor()),
+    );
+    _incomplete.addAll(pages);
+    onNews();
   }
 
   @override
@@ -129,6 +164,8 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
   // themselves change is left to report.
   @override
   void invalidate(VirtualShadowPageCache cache) {
+    cache.redraw(_incomplete);
+    _incomplete.clear();
     _sinceRefined++;
     if (cache.hasCoarsePages) onNews();
     if (_refined.isNotEmpty && _isMoreToCome && _sinceRefined < _refineEvery) {
@@ -170,7 +207,10 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
     final commandBuffer = context.beginCommandBuffer();
     try {
       _updateFlags(isMoving);
-      _passes.encode(commandBuffer, uniformTransients, pages);
+      final work = _passes.encode(commandBuffer, uniformTransients, pages);
+      final drawn = [for (final page in pages) page.page];
+      // Once the frame has been recorded.
+      scheduleMicrotask(() => _check(work, drawn));
     } catch (error, stack) {
       _items = Map.identity();
       onError(error, stack);

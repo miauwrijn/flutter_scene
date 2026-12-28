@@ -37,6 +37,9 @@ class VirtualGeometryCounters {
   /// Instances and assembly parts that passed culling.
   int get drawables => words[0];
 
+  /// Assemblies whose parts were looked at.
+  int get assemblies => words[1];
+
   int get softwareClusters => words[2];
   int get hardwareClusters => words[3];
 
@@ -279,6 +282,11 @@ class VirtualGeometryBuffers {
   /// shadow maps, asked for. Null while no mesh is streamed.
   StorageBuffer? _pageRequests, _shadowPageRequests;
 
+  // Takes the shadows' requests while the others are read. A view asks again
+  // the next frame, but a page of a shadow map is drawn once and then kept.
+  StorageBuffer? _spareShadowRequests;
+  bool _hasSwapped = false;
+
   /// The buffer the selection notes pages in.
   StorageBuffer pageRequests({required bool isForShadows}) =>
       (isForShadows ? _shadowPageRequests : _pageRequests) ??
@@ -301,30 +309,50 @@ class VirtualGeometryBuffers {
     if (!isStreaming) {
       _pageRequests?.dispose();
       _shadowPageRequests?.dispose();
-      _pageRequests = _shadowPageRequests = null;
+      _spareShadowRequests?.dispose();
+      _pageRequests = _shadowPageRequests = _spareShadowRequests = null;
+      _hasSwapped = false;
     }
     final fills = <StorageBuffer>[];
     if (isStreaming) {
       final bytes = math.max(16, streaming.pageLimit * 4);
-      StorageBuffer sized(StorageBuffer? current) {
+      StorageBuffer sized(StorageBuffer? current, {bool isKept = false}) {
         if (current != null && current.byteLength >= bytes) return current;
-        current?.dispose();
         final buffer = StorageBuffer.allocate(
           byteLength: bytes + bytes ~/ 2 + 3 & ~3,
           hostVisible: false,
         );
         fills.add(buffer);
+        if (current != null && isKept) {
+          _copies.add(_Copy(current, buffer, 0, 0, current.byteLength ~/ 4));
+          _retired.add(current);
+        } else {
+          current?.dispose();
+        }
         return buffer;
       }
 
       _pageRequests = sized(_pageRequests);
-      _shadowPageRequests = sized(_shadowPageRequests);
       if (_isReadingRequests) {
         _hasUnread = true;
+        if (!_hasSwapped) {
+          _hasSwapped = true;
+          final spare = sized(_spareShadowRequests);
+          if (!fills.contains(spare)) fills.add(spare);
+          _spareShadowRequests = _shadowPageRequests;
+          _shadowPageRequests = spare;
+        } else {
+          _shadowPageRequests = sized(_shadowPageRequests, isKept: true);
+        }
       } else {
-        for (final buffer in [_pageRequests!, _shadowPageRequests!]) {
+        _shadowPageRequests = sized(_shadowPageRequests, isKept: _hasSwapped);
+        for (final buffer in [
+          _pageRequests!,
+          if (!_hasSwapped) _shadowPageRequests!,
+        ]) {
           if (!fills.contains(buffer)) fills.add(buffer);
         }
+        _hasSwapped = false;
         _isReadingRequests = true;
         // Once the frame has been recorded.
         scheduleMicrotask(() => _readRequests(streaming));
@@ -648,10 +676,12 @@ class VirtualGeometryBuffers {
     _instances?.dispose();
     _pageRequests?.dispose();
     _shadowPageRequests?.dispose();
+    _spareShadowRequests?.dispose();
     _noRequests?.dispose();
     _retire();
     _tableBuffer = _geometry = _instances = null;
-    _pageRequests = _shadowPageRequests = _noRequests = null;
+    _pageRequests = _shadowPageRequests = null;
+    _spareShadowRequests = _noRequests = null;
     _tables = null;
   }
 }
