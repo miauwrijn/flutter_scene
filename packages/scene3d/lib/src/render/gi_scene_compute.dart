@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:scene_core/src/gpu/frame_traffic.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:scene3d/src/material/material.dart';
 import 'package:scene3d/src/render/frame_transients.dart';
@@ -37,21 +38,29 @@ gpu.BufferView wholeBuffer(gpu.DeviceBuffer buffer) =>
 final class ComputeUploadRing {
   final List<gpu.DeviceBuffer?> _buffers = List.filled(_ringSize, null);
 
-  gpu.BufferView upload(int frame, TypedData data) {
+  gpu.BufferView upload(int frame, TypedData data) => uploadAll(frame, [data]);
+
+  /// Uploads [parts] one after another.
+  gpu.BufferView uploadAll(int frame, List<TypedData> parts) {
+    final length = parts.fold(0, (sum, part) => sum + part.lengthInBytes);
     final slot = frame % _ringSize;
     var buffer = _buffers[slot];
-    if (buffer == null || buffer.sizeInBytes < data.lengthInBytes) {
+    if (buffer == null || buffer.sizeInBytes < length) {
       buffer = _buffers[slot] = gpu.gpuContext.createDeviceBuffer(
         gpu.StorageMode.hostVisible,
-        math.max(256, data.lengthInBytes * 2),
+        math.max(256, length * 2),
       );
     }
-    buffer.overwrite(ByteData.sublistView(data));
-    return gpu.BufferView(
-      buffer,
-      offsetInBytes: 0,
-      lengthInBytes: data.lengthInBytes,
-    );
+    debugCountTraffic('upload traced light', length);
+    var at = 0;
+    for (final part in parts) {
+      buffer.overwrite(
+        ByteData.sublistView(part),
+        destinationOffsetInBytes: at,
+      );
+      at += part.lengthInBytes;
+    }
+    return gpu.BufferView(buffer, offsetInBytes: 0, lengthInBytes: length);
   }
 }
 

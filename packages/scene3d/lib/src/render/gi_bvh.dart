@@ -39,13 +39,16 @@ class GiBvhNodes {
   /// Each node's depth below the root.
   final Int32List depths;
 
-  /// Builds over [boxes], 6 floats (`min.xyz, max.xyz`) per primitive.
+  /// Builds over [input], 6 floats (`min.xyz, max.xyz`) per primitive.
   ///
   /// Splits by binned surface area heuristic on the longest centroid axis,
   /// falling back to the median when every centroid shares a bin.
-  factory GiBvhNodes.build(Float32List boxes, {int maxLeaf = kGiBvhMaxLeaf}) {
+  factory GiBvhNodes.build(Float32List input, {int maxLeaf = kGiBvhMaxLeaf}) {
     assert(maxLeaf >= 1 && maxLeaf <= 7);
-    final count = boxes.length ~/ 6;
+    final count = input.length ~/ 6;
+    // A list made here, since the build reads it over and over: of one that may
+    // be a view or outside the heap, every number read becomes an object.
+    final boxes = Float32List(count * 6)..setRange(0, count * 6, input);
     final centroids = Float32List(count * 3);
     for (var p = 0; p < count; p++) {
       for (var axis = 0; axis < 3; axis++) {
@@ -61,7 +64,7 @@ class GiBvhNodes {
     if (count > 0) builder.split(0, count, 0);
 
     final nodeCount = builder.nodes.length ~/ kGiBvhNodeStride;
-    final nodes = Float32List.fromList(builder.nodes);
+    final nodes = builder.nodes.take();
     // A subtree's preorder span ends where its miss link points.
     for (var n = 0; n < nodeCount; n++) {
       final end = builder.subtreeEnds[n];
@@ -81,9 +84,12 @@ class GiBvhNodes {
 /// Joins [trees] under one top tree over their root boxes, without sorting
 /// their contents again. Leaves of tree `t` address the primitives from
 /// `primitiveBases[t]` on. No tree may be empty.
+///
+/// The nodes are written to [room], if given, until its next use.
 ({Float32List nodes, Int32List primitiveBases}) joinGiBvhs(
-  List<GiBvhNodes> trees,
-) {
+  List<GiBvhNodes> trees, {
+  GiFloatRoom? room,
+}) {
   const stride = kGiBvhNodeStride;
   final boxes = Float32List(trees.length * 6);
   for (var t = 0; t < trees.length; t++) {
@@ -105,7 +111,8 @@ class GiBvhNodes {
   for (var n = 0; n < top.nodeCount; n++) {
     starts[n + 1] = starts[n] + (treeAt(n)?.nodeCount ?? 1);
   }
-  final nodes = Float32List(starts[top.nodeCount] * stride);
+  final length = starts[top.nodeCount] * stride;
+  final nodes = (room ?? GiFloatRoom()).atLeast(length);
   final primitiveBases = Int32List(trees.length);
   var primitiveBase = 0;
   for (var n = 0; n < top.nodeCount; n++) {
@@ -128,7 +135,27 @@ class GiBvhNodes {
     primitiveBases[index] = primitiveBase;
     primitiveBase += tree.order.length;
   }
-  return (nodes: nodes, primitiveBases: primitiveBases);
+  return (
+    nodes: nodes.length == length
+        ? nodes
+        : Float32List.sublistView(nodes, 0, length),
+    primitiveBases: primitiveBases,
+  );
+}
+
+/// A list that is filled again and again. The Dart heap has to be marked for
+/// every byte that is asked of it, so a new long list holds a frame up by far
+/// more than filling it takes.
+class GiFloatRoom {
+  Float32List _floats = Float32List(0);
+
+  /// A list of [length] or longer, with whatever it held before.
+  Float32List atLeast(int length) {
+    if (_floats.length < length) {
+      _floats = Float32List(_floats.isEmpty ? length : length + length ~/ 4);
+    }
+    return _floats;
+  }
 }
 
 /// The input to [buildGiBlas], sendable to an isolate.
@@ -274,6 +301,31 @@ GiBlas buildGiBlas(GiBlasInput input) {
   );
 }
 
+// The nodes of a tree while it is built.
+class _FloatRows {
+  Float32List _rows = Float32List(64 * kGiBvhNodeStride);
+  int length = 0;
+
+  /// Adds an inner node with [box], `min.xyz, max.xyz`.
+  void add(Float64List box) {
+    if (length == _rows.length) {
+      _rows = Float32List(length * 2)..setRange(0, length, _rows);
+    }
+    final rows = _rows, at = length;
+    for (var axis = 0; axis < 3; axis++) {
+      rows[at + axis] = box[axis];
+      rows[at + 4 + axis] = box[3 + axis];
+    }
+    rows[at + 7] = -1.0;
+    length += kGiBvhNodeStride;
+  }
+
+  void setLeaf(int node, int leaf) =>
+      _rows[node * kGiBvhNodeStride + 7] = leaf.toDouble();
+
+  Float32List take() => Float32List(length)..setRange(0, length, _rows);
+}
+
 class _Builder {
   _Builder(this.centroids, this.boxes, this.order, this.maxLeaf);
 
@@ -281,7 +333,7 @@ class _Builder {
   final Float32List boxes;
   final Int32List order;
   final int maxLeaf;
-  final List<double> nodes = [];
+  final _FloatRows nodes = _FloatRows();
   final List<int> subtreeEnds = [];
   final List<int> depths = [];
 
@@ -300,22 +352,14 @@ class _Builder {
     for (var i = start; i < end; i++) {
       _grow(_box, 0, boxes, order[i] * 6);
     }
-    nodes
-      ..add(_box[0])
-      ..add(_box[1])
-      ..add(_box[2])
-      ..add(0)
-      ..add(_box[3])
-      ..add(_box[4])
-      ..add(_box[5])
-      ..add(-1);
+    nodes.add(_box);
     subtreeEnds.add(0);
     depths.add(depth);
 
     final count = end - start;
     final mid = count <= maxLeaf ? -1 : _partition(start, end);
     if (mid < 0) {
-      nodes[node * kGiBvhNodeStride + 7] = (start * 8 + count).toDouble();
+      nodes.setLeaf(node, start * 8 + count);
       subtreeEnds[node] = node + 1;
       return;
     }
@@ -370,7 +414,7 @@ class _Builder {
     _clear(_box, 0);
     var rightCount = 0;
     for (var b = _bins - 1; b > 0; b--) {
-      _grow(_box, 0, _binBoxes, b * 6);
+      _join(_box, _binBoxes, b * 6);
       rightCount += _binCounts[b];
       _rightCosts[b] = rightCount == 0
           ? double.infinity
@@ -381,7 +425,7 @@ class _Builder {
     var bestCost = double.infinity;
     var bestBin = -1;
     for (var boundary = 1; boundary < _bins; boundary++) {
-      _grow(_box, 0, _binBoxes, (boundary - 1) * 6);
+      _join(_box, _binBoxes, (boundary - 1) * 6);
       leftCount += _binCounts[boundary - 1];
       if (leftCount == 0) continue;
       final cost = _area(_box) * leftCount + _rightCosts[boundary];
@@ -416,8 +460,18 @@ class _Builder {
     }
   }
 
+  // Grows [box] to hold the one of [from] at [other].
+  static void _join(Float64List box, Float64List from, int other) {
+    for (var axis = 0; axis < 3; axis++) {
+      final low = from[other + axis];
+      final high = from[other + 3 + axis];
+      if (low < box[axis]) box[axis] = low;
+      if (high > box[3 + axis]) box[3 + axis] = high;
+    }
+  }
+
   // Grows the box at [at] to hold the box of [from] at [other].
-  static void _grow(Float64List box, int at, List<double> from, int other) {
+  static void _grow(Float64List box, int at, Float32List from, int other) {
     for (var axis = 0; axis < 3; axis++) {
       final low = from[other + axis];
       final high = from[other + 3 + axis];
