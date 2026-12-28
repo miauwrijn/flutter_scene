@@ -1,11 +1,19 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:scene_core/src/base/foundation.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:scene_core/src/gpu/storage_buffer.dart';
 
 import 'package:scene3d/src/render/frame_transients.dart';
 import 'package:scene3d/src/render/uniform_slots.dart';
+
+/// How often a kernel runs in place of once, by its name, to find what it costs
+/// from the difference. `RasterDepth` and `RasterIds` end in their round or mode,
+/// and `SurfaceCopy` is the copies to textures. A kernel that adds to a list
+/// draws a wrong picture then.
+@visibleForTesting
+Map<String, int> debugVirtualGeometryRepeats = {};
 
 /// The compute shaders of virtual geometry, and the buffers they share.
 class VirtualGeometryKernels {
@@ -76,6 +84,7 @@ class VirtualGeometryPass {
     Map<String, StorageBuffer> buffers = const {},
     Map<String, TypedData> uniforms = const {},
     Map<String, gpu.Texture> textures = const {},
+    String? label,
   }) {
     final k = _kernels._kernel(kernel);
     _pass
@@ -98,7 +107,10 @@ class VirtualGeometryPass {
         sampler: _nearest,
       ),
     );
-    _pass.dispatch(workgroups, workgroupsY);
+    final repeats = debugVirtualGeometryRepeats[label ?? kernel] ?? 1;
+    for (var i = 0; i < repeats; i++) {
+      _pass.dispatch(workgroups, workgroupsY);
+    }
   }
 
   /// Copies [count] words of [from], from word [first] on, to word [at] of [to].
