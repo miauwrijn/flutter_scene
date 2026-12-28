@@ -32,6 +32,19 @@ void main() {
     expect(detail.update(scale: detail.scale, share: share()), isFalse);
   });
 
+  test('stops at a view whose coarsest clusters do not fit', () {
+    final detail = DetailBudget();
+    for (var i = 0; i < 1000; i++) {
+      detail.update(scale: detail.scale, share: 2);
+    }
+    expect(detail.scale, lessThan(100));
+    // The next view fits, and is sharp again within two seconds.
+    for (var i = 0; i < 120; i++) {
+      detail.update(scale: detail.scale, share: 0.1);
+    }
+    expect(detail.scale, 1);
+  });
+
   test('gives the detail back once there is room', () {
     final detail = DetailBudget()..update(scale: 1, share: 3);
     expect(detail.scale, greaterThan(1.5));

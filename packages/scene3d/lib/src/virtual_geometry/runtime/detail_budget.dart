@@ -5,6 +5,10 @@ import 'dart:math' as math;
 class DetailBudget {
   static const double _full = 0.95, _aim = 0.8, _spare = 0.7;
 
+  // Even the coarsest clusters of a scene may not fit. Without an end the scale
+  // would grow for as long as the view lasts, and take as long to come back.
+  static const double _most = 32.0;
+
   /// What the allowed error is multiplied by, at least 1.
   double get scale => _scale;
   double _scale = 1.0;
@@ -18,7 +22,7 @@ class DetailBudget {
   /// ends well short of [_full].
   bool update({required double scale, required double share}) {
     final wanted = share > _full
-        ? scale * math.min(math.sqrt(share / _aim), 2.0)
+        ? math.min(scale * math.min(math.sqrt(share / _aim), 2.0), _most)
         : share < _spare
         ? math.max(1.0, scale * 0.95)
         : scale;
