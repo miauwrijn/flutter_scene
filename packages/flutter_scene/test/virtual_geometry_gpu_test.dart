@@ -61,21 +61,35 @@ Future<void> _check(
   final result = await geometry.debugRead();
   final expected = VirtualGeometryReference(scene).run(view);
   expect(result.counters.dropped, 0);
+  geometry.usesOcclusion = false;
+  final commandBuffer = gpu.gpuContext.createCommandBuffer();
+  geometry.encode(commandBuffer, transients, view);
+  final done = Completer<void>();
+  commandBuffer.submit(completionCallback: (_) => done.complete());
+  await done.future;
+  final all = await geometry.debugRead();
 
   const rowFloats = VirtualGeometryGpu.drawableBytes ~/ 4;
-  final drawables = <(int, int, int)>[
-    for (var i = 0; i < result.drawables.length; i += rowFloats)
+  List<(int, int, int)> placed(Float32List drawables) => [
+    for (var i = 0; i < drawables.length; i += rowFloats)
       (
-        result.drawables[i + 12].round(),
-        result.drawables[i + 13].round(),
-        result.drawables[i + 14].round(),
+        drawables[i + 12].round(),
+        drawables[i + 13].round(),
+        drawables[i + 14].round(),
       ),
   ];
-  _expectSame(drawables.toSet(), {
+  final expectedDrawables = <Object>{
     for (final d in expected.drawables) (d.instance, d.placement, d.mesh),
-  }, 'drawables');
+  };
+  _expectSame(placed(all.drawables).toSet(), expectedDrawables, 'drawables');
+  final drawables = placed(result.drawables);
+  expect(drawables.toSet(), hasLength(drawables.length));
+  expect(
+    drawables.toSet().difference(expectedDrawables).length,
+    lessThanOrEqualTo(2 + expectedDrawables.length * 0.0005),
+  );
 
-  // Occlusion only leaves clusters out, so the pixels have to agree too.
+  // Occlusion only leaves geometry out, so the pixels have to agree too.
   Set<Object> clusters(List<double> list) => {
     for (var i = 0; i < list.length; i += 4)
       (

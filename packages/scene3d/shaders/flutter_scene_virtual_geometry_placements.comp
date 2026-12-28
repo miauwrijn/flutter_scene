@@ -1,18 +1,51 @@
 // Culls the parts of each assembly, a workgroup to a job. A part is drawn
 // where the far mesh is too coarse to stand for it.
+//
+// A branch that the last frame hides is held back as a whole, and tested against
+// the depth of this frame in the second pass. That one is compiled with
+// VIRTUAL_GEOMETRY_SECOND_PASS, and hands what it finds on to the second pass
+// over the clusters.
 layout(local_size_x = 64) in;
 #include <virtual_geometry_common.glsl>
 #include <virtual_geometry_tables.glsl>
 #include <surface_sway.glsl>
 
 layout(binding = 10) readonly buffer Instances { vec4 t[]; } instances;
-layout(binding = 9) readonly buffer AssemblyJobs { vec4 t[]; } jobs;
+layout(binding = 9) buffer AssemblyJobs { uint n[]; } jobs;
 layout(binding = 2) writeonly buffer Drawables { vec4 t[]; } drawables;
 layout(binding = 5) buffer Counters { uint n[]; } counters;
 layout(binding = 6) readonly buffer ListCounts { uint n[]; } counts;
 layout(binding = 8) buffer PageRequests { uint n[]; } page_requests;
 
+#ifndef VIRTUAL_GEOMETRY_PAGES
+#define VIRTUAL_GEOMETRY_NODE_OCCLUSION
+layout(binding = 4) readonly buffer Screen { uint d[]; } screen;
+#include <virtual_geometry_occlusion.glsl>
+#endif
+
 #include <virtual_geometry_hierarchy.glsl>
+
+#ifdef VIRTUAL_GEOMETRY_SECOND_PASS
+const int kFirstEntry = kFirstHeldBranch;
+#else
+const int kFirstEntry = kFirstJob;
+#endif
+
+#ifndef VIRTUAL_GEOMETRY_PAGES
+bool NodeOccluded(int node, int job, vec4 bounds) {
+  if (!Occluded(bounds)) return false;
+#ifndef VIRTUAL_GEOMETRY_SECOND_PASS
+  uint slot = atomicAdd(counters.n[kCountHeldBranches], 1u);
+  if (int(slot) >= kHeldBranchCapacity) return false;
+  int from = kFirstJob + job * 4, to = kFirstHeldBranch + int(slot) * 4;
+  jobs.n[to] = jobs.n[from];
+  jobs.n[to + 1] = jobs.n[from + 1];
+  jobs.n[to + 2] = jobs.n[from + 2];
+  jobs.n[to + 3] = uint(node);
+#endif
+  return true;
+}
+#endif
 
 shared int job_instance;
 shared int job_part;
@@ -50,18 +83,32 @@ void VisitItem(int placement, int context, vec4 m0, vec4 m1, vec4 m2,
   drawables.t[d + 5] = SurfaceSwayUp(
       mat3(m0.x, m1.x, m2.x, m0.y, m1.y, m2.y, m0.z, m1.z, m2.z),
       MaterialTexel(material * kMaterialTexels + 3));
+#ifdef VIRTUAL_GEOMETRY_SECOND_PASS
+  uint held = atomicAdd(counters.n[kCountOccludedNodes], 1u);
+  if (int(held) >= kHeldNodeCapacity) {
+    atomicAdd(counters.n[kCountDrawablesDropped], 1u);
+    return;
+  }
+  jobs.n[int(held) * 2] = slot;
+  jobs.n[int(held) * 2 + 1] =
+      uint(MeshTexel(job_part * kMeshTexels + 1).w + 0.5);
+#endif
 }
 
 void main() {
   int lane = int(gl_LocalInvocationID.x);
   int groups = int(gl_NumWorkGroups.x);
+#ifdef VIRTUAL_GEOMETRY_SECOND_PASS
+  int count = min(int(counts.n[kCountHeldBranches]), kHeldBranchCapacity);
+#else
   int count = min(int(counts.n[kCountAssemblyJobs]), int(view.counts.y));
+#endif
   for (int k = int(gl_WorkGroupID.x); k < count; k += groups) {
-    vec4 job = jobs.t[k];
-    int instance = int(job.x + 0.5);
-    SetPage(job.z);
+    int job = kFirstEntry + k * 4;
+    int instance = int(jobs.n[job]);
+    SetPage(uintBitsToFloat(jobs.n[job + 2]));
     int o = instance * kInstanceTexels;
-    int a = int(job.y + 0.5) * kAssemblyTexels;
+    int a = int(jobs.n[job + 1]) * kAssemblyTexels;
     vec4 m0 = instances.t[o], m1 = instances.t[o + 1], m2 = instances.t[o + 2];
     reach = instances.t[o + 3].z;
     barrier();
@@ -70,7 +117,7 @@ void main() {
       job_part = int(AssemblyTexel(a).x + 0.5);
     }
     barrier();
-    Descend(int(AssemblyTexel(a + 1).y + 0.5), k, m0, m1, m2,
+    Descend(int(jobs.n[job + 3]), k, m0, m1, m2,
             ScaleOf(m0, m1, m2), lane);
   }
 }

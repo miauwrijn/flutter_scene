@@ -8,7 +8,7 @@ layout(local_size_x = 64) in;
 
 layout(binding = 10) readonly buffer Instances { vec4 t[]; } instances;
 layout(binding = 2) writeonly buffer Drawables { vec4 t[]; } drawables;
-layout(binding = 9) writeonly buffer AssemblyJobs { vec4 t[]; } jobs;
+layout(binding = 9) writeonly buffer AssemblyJobs { uint n[]; } jobs;
 layout(binding = 5) buffer Counters { uint n[]; } counters;
 
 #ifdef VIRTUAL_GEOMETRY_PAGES
@@ -97,7 +97,11 @@ void Place(int i) {
     atomicAdd(counters.n[kCountDrawablesDropped], 1u);
     return;
   }
-  jobs.t[int(job)] = vec4(float(i), float(id), PageTag(), 0.0);
+  int at = kFirstJob + int(job) * 4;
+  jobs.n[at] = uint(i);
+  jobs.n[at + 1] = uint(id);
+  jobs.n[at + 2] = floatBitsToUint(PageTag());
+  jobs.n[at + 3] = uint(AssemblyTexel(id * kAssemblyTexels + 1).y + 0.5);
 }
 
 void main() {

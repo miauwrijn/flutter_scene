@@ -27,7 +27,22 @@ const int kCountPiecesFirst = 19;
 const int kCountBigDrawn = 20;
 // The tiles whose depth was drawn before.
 const int kCountTilesDrawn = 21;
+// The branches of assemblies that the first occlusion pass held back.
+const int kCountHeldBranches = 22;
 const int kCounterWords = 32;
+
+// The buffer of what is held back: the drawable and the node of each held node of
+// clusters, then the held branches, as jobs to walk from their node, and then the
+// jobs of the frame. A job is an instance, an assembly, the bits of its page's
+// tag, and the node to walk from. For shadow pages it only has the jobs.
+const int kHeldNodeCapacity = 1 << 20;
+const int kHeldBranchCapacity = 1 << 18;
+const int kFirstHeldBranch = 2 * kHeldNodeCapacity;
+#ifdef VIRTUAL_GEOMETRY_PAGES
+const int kFirstJob = 0;
+#else
+const int kFirstJob = kFirstHeldBranch + 4 * kHeldBranchCapacity;
+#endif
 
 // What follows the counters in their buffer: the id of each large triangle or
 // brick (virtual_geometry_ids.glsl), then for each of its tiles the entry it
