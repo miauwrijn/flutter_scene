@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:vector_math/vector_math_64.dart';
 
+import 'package:scene3d/src/off_heap.dart';
 import 'package:scene3d/src/virtual_geometry/format/cluster_morphs.dart';
 import 'package:scene3d/src/virtual_geometry/format/voxel_bricks.dart';
 import 'package:scene3d/src/virtual_geometry/format/mesh_clusters.dart';
@@ -121,6 +122,34 @@ class ClusterMesh {
         influences: influences,
         morphs: morphs,
       )..residentLevel = residentLevel;
+
+  /// This mesh with its large arrays outside the Dart heap, for the isolate that
+  /// keeps it.
+  ClusterMesh offHeap() => ClusterMesh(
+    positions: float32OffHeap(positions),
+    normals: float32OffHeap(normals),
+    indices: uint32OffHeap(indices),
+    clusters: clusters,
+    groups: groups,
+    levelStart: levelStart,
+    levelCount: levelCount,
+    levelError: levelError,
+    bounds: bounds,
+    contentHash: contentHash,
+    uvs: _maybe(uvs),
+    uvs1: _maybe(uvs1),
+    colors: _maybe(colors),
+    tangents: _maybe(tangents),
+    bricks: bricks,
+    influences: switch (influences) {
+      final influences? => uint32OffHeap(influences),
+      null => null,
+    },
+    morphs: morphs,
+  )..residentLevel = residentLevel;
+
+  static Float32List? _maybe(Float32List? list) =>
+      list == null ? null : float32OffHeap(list);
 
   /// The triangles of the source mesh after welding.
   int get sourceTriangleCount => levelTriangleCount(0);

@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:scene3d/src/off_heap.dart';
 import 'package:scene3d/src/virtual_geometry/format/skin_influences.dart';
 import 'package:scene3d/src/virtual_geometry/format/cluster_morphs.dart';
 import 'package:scene3d/src/virtual_geometry/format/cluster_mesh.dart';
@@ -78,6 +79,20 @@ class PackedClusterMesh {
       ],
     );
   }
+
+  /// This mesh with its large arrays outside the Dart heap, for the isolate that
+  /// keeps it.
+  PackedClusterMesh offHeap() => PackedClusterMesh(
+    row: row,
+    clusters: float32OffHeap(clusters),
+    vertices: uint32OffHeap(vertices),
+    triangles: uint32OffHeap(triangles),
+    triangleCount: triangleCount,
+    sourceTriangles: sourceTriangles,
+    hasSurfaceDetail: hasSurfaceDetail,
+    leaves: leaves,
+    tree: tree,
+  );
 
   /// Packs [mesh] with its geometry left to [pages], each a list of clusters.
   /// The triangles and bricks of a cluster then count from the start of its page.
