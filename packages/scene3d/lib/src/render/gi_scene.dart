@@ -570,7 +570,10 @@ class GiSceneFrame {
 class _BlasEntry {
   _BlasEntry(this.version);
   final int version;
-  GiBlas? blas;
+
+  GiBlas? get blas => _blas;
+  GiBlas? _blas;
+  set blas(GiBlas? value) => _blas = value?.offHeap();
 
   /// The last frame whose scene had the mesh.
   int lastFrame = 0;
