@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:scene_core/src/gpu/frame_traffic.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 
 import 'package:scene3d/src/render/frame_transients.dart';
@@ -13,6 +14,8 @@ import 'package:scene3d/src/virtual_geometry/runtime/virtual_geometry_shadow_gpu
 import 'package:scene3d/src/virtual_geometry/runtime/virtual_geometry_streaming.dart';
 import 'package:scene3d/src/virtual_geometry/cluster_geometry.dart';
 import 'package:scene3d/src/virtual_geometry/virtual_geometry_settings.dart';
+import 'package:scene3d/src/virtual_shadow/virtual_shadow_casters.dart'
+    show debugKindOf;
 import 'package:scene3d/src/virtual_shadow/virtual_shadow_page_cache.dart';
 import 'package:scene3d/src/virtual_shadow/virtual_shadow_page_caster.dart';
 import 'package:scene3d/src/virtual_shadow/virtual_shadow_page_copy.dart';
@@ -25,10 +28,14 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
     gpu.ShaderLibrary library,
     VirtualGeometryBuffers buffers, {
     required this.onError,
+    required this.onNews,
   }) : _passes = VirtualGeometryShadowGpu(library, buffers);
 
   /// Called when the kernels threw. The simplified meshes cast from then on.
   final void Function(Object error, StackTrace stack) onError;
+
+  /// Called when another frame would show more.
+  final void Function() onNews;
 
   final VirtualGeometryShadowGpu _passes;
   Map<RenderItem, _Caster> _items = Map.identity();
@@ -44,35 +51,49 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
     Iterable<({RenderItem item, int first, int count})> items, {
     required int rows,
   }) {
-    final before = _items;
-    _items = Map.identity();
+    final placing = ++_placing;
+    var total = 0;
     for (final (:item, :first, :count) in items) {
-      final last = before[item];
-      _items[item] = last != null && last.first == first && last.count == count
+      total++;
+      final heightMap = (item.geometry as ClusterGeometry).heightMap;
+      final last = _items[item];
+      if (last?.heightMap != heightMap) _reshaped.add(item);
+      final caster = last != null && last.first == first && last.count == count
           ? last
-          : _Caster(first, count);
+          : _items[item] = _Caster(first, count);
+      caster
+        ..heightMap = heightMap
+        ..placing = placing;
+    }
+    if (_items.length != total) {
+      _items.removeWhere((_, caster) => caster.placing != placing);
     }
     if (rows > _flags.length) {
       _flags = Uint32List(rows + rows ~/ 4)..setAll(0, _flags);
       _hasNewFlags = true;
     }
-    for (final item in _items.keys) {
-      final heightMap = (item.geometry as ClusterGeometry).heightMap;
-      if (_heightMaps[item] != heightMap) _reshaped.add(item);
-      _heightMaps[item] = heightMap;
-    }
-    _heightMaps.removeWhere((item, _) => !_items.containsKey(item));
   }
 
-  // The height map of each item, and the items that got another one.
-  final Map<RenderItem, Object?> _heightMaps = Map.identity();
+  // How often the items were placed, and those that got another height map.
+  int _placing = 0;
   final Set<RenderItem> _reshaped = Set.identity();
 
   // The streamed meshes whose shadows were drawn too coarse.
   final Set<VirtualGeometryStream> _refined = Set.identity();
 
+  // The least frames between two draws of the shadows for more detail. A mesh
+  // gets it a page at a time, and every place it stands in is drawn again.
+  static const int _refineEvery = 30;
+  int _sinceRefined = _refineEvery;
+
   /// Draws the shadows of [streams] again, which have more detail now.
-  void refine(Set<VirtualGeometryStream> streams) => _refined.addAll(streams);
+  /// They wait for a while when there [isMore] to come.
+  void refine(Set<VirtualGeometryStream> streams, {required bool isMore}) {
+    _refined.addAll(streams);
+    _isMoreToCome = isMore;
+  }
+
+  bool _isMoreToCome = false;
 
   /// Takes over [settings] for the frame.
   void configure(VirtualGeometrySettings settings) {
@@ -108,13 +129,21 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
   // themselves change is left to report.
   @override
   void invalidate(VirtualShadowPageCache cache) {
-    if (_refined.isNotEmpty) {
+    _sinceRefined++;
+    if (cache.hasCoarsePages) onNews();
+    if (_refined.isNotEmpty && _isMoreToCome && _sinceRefined < _refineEvery) {
+      onNews();
+    } else if (_refined.isNotEmpty) {
+      _sinceRefined = 0;
       for (final item in _items.keys) {
         final stream = (item.geometry as ClusterGeometry).stream;
         if (!_refined.contains(stream) && !_refined.contains(stream?.part)) {
           continue;
         }
-        if (item.worldBounds case final bounds?) cache.invalidate(bounds);
+        debugCountTraffic('shadow streamed of ${debugKindOf(item)}', 1);
+        if (item.worldBounds case final bounds?) {
+          cache.invalidate(bounds, isRefinement: true);
+        }
       }
       _refined.clear();
     }
@@ -153,7 +182,8 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
   // The flags take a word per instance and there can be many, so they are only
   // written when those of an item changed.
   void _updateFlags(bool Function(RenderItem) isMoving) {
-    for (final MapEntry(key: item, value: caster) in _items.entries) {
+    // (Not by its entries, which are an object each.)
+    _items.forEach((item, caster) {
       final geometry = item.geometry as ClusterGeometry;
       final word = VirtualGeometryShadowGpu.flagsOf(
         lightChannels: item.lightChannelMask,
@@ -167,11 +197,11 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
             item.material.renderCullMode == gpu.CullMode.none,
         isMasked: geometry.mask != null,
       );
-      if (caster.flags == word) continue;
+      if (caster.flags == word) return;
       caster.flags = word;
       _flags.fillRange(caster.first, caster.first + caster.count, word);
       _hasNewFlags = true;
-    }
+    });
     if (!_hasNewFlags) return;
     _hasNewFlags = false;
     _passes.setInstanceFlags(_flags);
@@ -197,6 +227,9 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
 /// Where the instances of an item are in the table.
 class _Caster {
   _Caster(this.first, this.count);
+
+  Object? heightMap;
+  int placing = 0;
 
   final int first, count;
 

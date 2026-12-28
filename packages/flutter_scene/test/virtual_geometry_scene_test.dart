@@ -1138,6 +1138,33 @@ void main() {
     });
   });
 
+  test('a new material costs no frame of simplified meshes', () async {
+    final shape = _bumpyBall(96, 64);
+    final coarse = await VirtualGeometry.bake(
+      positions: shape.positions,
+      normals: shape.normals,
+      texCoords: shape.texCoords,
+      indices: shape.indices,
+      fallbackError: 0.4,
+    );
+    scene
+      ..remove(node)
+      ..add(Node(mesh: Mesh(coarse, red())));
+    final before = await settled();
+    // Behind the camera, so only the other ball can change the picture.
+    scene.add(
+      Node(
+        mesh: Mesh(coarse, red()),
+        localTransform: vm.Matrix4.translationValues(0, 0, 40),
+      ),
+    );
+    var worst = 0.0;
+    for (var i = 0; i < 6; i++) {
+      worst = math.max(worst, _difference(before, await draw()).share);
+    }
+    expect(worst, lessThan(0.002));
+  });
+
   test('an orthographic camera draws the simplified mesh', () async {
     await settled();
     final view = OrthographicCamera(

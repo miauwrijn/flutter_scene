@@ -69,6 +69,9 @@ class VirtualGeometryRenderer {
   _heightMaps = {};
   final Map<_MaterialKey, _Material> _materials = {};
   final Map<int, _View> _views = {};
+  // What is in the table by its item, and how often it was filled.
+  final Map<RenderItem, _Placed> _byItem = Map.identity();
+  int _placing = 0;
   final List<_Placed> _placed = [];
   int _layers = 0;
   // The most clusters the scene could draw at once.
@@ -83,8 +86,11 @@ class VirtualGeometryRenderer {
     _frame++;
     _tables.instanceFrame = _frame;
     _ready = false;
-    final found = settings.enabled && !_failed ? _collect() : const <_Found>[];
-    if (found.isEmpty || !gpu.supportsCompute) {
+    final isOn = settings.enabled && !_failed;
+    // Mostly nothing changed, and then no list is made of it.
+    final isSame = isOn && _isAsPlaced();
+    final found = isOn && !isSame ? _collect() : const <_Found>[];
+    if ((isSame ? _placed.isEmpty : found.isEmpty) || !gpu.supportsCompute) {
       if (_buffers != null || _views.isNotEmpty) dispose();
       return;
     }
@@ -99,10 +105,14 @@ class VirtualGeometryRenderer {
       return true;
     });
     final hasNewReach = _updateSway();
-    final isChanged = hasNewReach || !_matches(found);
+    final isChanged = hasNewReach || !isSame;
     final isTidied = _wantsTidy;
     if (isChanged || isTidied) {
-      _place(found, keepsRows: !hasNewReach, isTidied: isTidied);
+      _place(
+        isSame ? _collect() : found,
+        keepsRows: !hasNewReach,
+        isTidied: isTidied,
+      );
       _measureMaterials();
     } else if (_buffers!.hasMotion) {
       _buffers!.hasMotion = false;
@@ -112,7 +122,7 @@ class VirtualGeometryRenderer {
       ..previousSeconds = _seconds ?? SurfaceSway.sceneSeconds
       ..seconds = _seconds = SurfaceSway.sceneSeconds;
     for (final view in _views.values) {
-      view.updateBounds(_scene, _materials);
+      view.updateItems(_scene, _materials);
     }
     _updateShadows(settings);
     final statistics = settings.statistics;
@@ -133,9 +143,10 @@ class VirtualGeometryRenderer {
   }
 
   // Rows written in place end up in any order, and the GPU reads a table in the
-  // order of the scene faster. Writing all of them takes long, so it waits until
-  // the scene has stood still for a while.
-  static const int _calmFrames = 30, _mostLooseFrames = 120;
+  // order of the scene faster. Writing all of them holds the frame up, so it
+  // waits until nothing has come or gone for some seconds: a view that moves
+  // brings something every half second.
+  static const int _calmFrames = 240, _mostLooseFrames = 7200;
   int _lastPlaced = 0;
   int? _looseSince;
 
@@ -157,7 +168,10 @@ class VirtualGeometryRenderer {
         ..retryDelay = settings.streamingRetryDelay
         ..keepsPages = settings.raycastsStreamedPages
         ..update();
-      _shadows?.refine(streaming.takeRefined());
+      _shadows?.refine(
+        streaming.takeRefined(),
+        isMore: streaming.pendingPages > 0,
+      );
       settings.statistics
         ..streamedPages = streaming.residentPages
         ..streamedBytes = streaming.residentBytes
@@ -267,29 +281,37 @@ class VirtualGeometryRenderer {
     _heightMaps.clear();
     _materials.clear();
     _placed.clear();
+    _byItem.clear();
     _ready = false;
   }
 
   List<_Found> _collect() {
     final found = <_Found>[];
     for (final item in _scene.items) {
-      final geometry = item.geometry;
-      if (geometry is! ClusterGeometry) continue;
-      final material = item.material;
-      if (!item.visible ||
-          !item.primitiveVisible ||
-          item.shadowCastingMode == ShadowCastingMode.shadowsOnly ||
-          item.lod != null ||
-          !_canPose(item, geometry) ||
-          item.instanceAttributeFloats != 0 ||
-          material is! PhysicallyBasedMaterial ||
-          !material.supportsVirtualGeometry ||
-          (material.alphaMode == AlphaMode.mask) != (geometry.mask != null)) {
-        continue;
-      }
-      found.add((item: item, geometry: geometry, material: material));
+      if (!_isDrawn(item)) continue;
+      found.add((
+        item: item,
+        geometry: item.geometry as ClusterGeometry,
+        material: item.material as PhysicallyBasedMaterial,
+      ));
     }
     return found;
+  }
+
+  // Whether the clusters draw [item].
+  static bool _isDrawn(RenderItem item) {
+    final geometry = item.geometry;
+    if (geometry is! ClusterGeometry) return false;
+    final material = item.material;
+    return item.visible &&
+        item.primitiveVisible &&
+        item.shadowCastingMode != ShadowCastingMode.shadowsOnly &&
+        item.lod == null &&
+        _canPose(item, geometry) &&
+        item.instanceAttributeFloats == 0 &&
+        material is PhysicallyBasedMaterial &&
+        material.supportsVirtualGeometry &&
+        (material.alphaMode == AlphaMode.mask) == (geometry.mask != null);
   }
 
   // Whether the clusters can take the pose of an item, if it has one.
@@ -329,12 +351,19 @@ class VirtualGeometryRenderer {
     return out;
   }
 
-  bool _matches(List<_Found> found) {
-    if (_buffers == null || found.length != _placed.length) return false;
-    for (var i = 0; i < found.length; i++) {
-      if (!_placed[i].matches(found[i])) return false;
+  // Whether the scene still is what the tables were made of.
+  bool _isAsPlaced() {
+    if (_buffers == null) return false;
+    final items = _scene.items;
+    var next = 0;
+    for (var i = 0; i < items.length; i++) {
+      final item = items[i];
+      if (!_isDrawn(item)) continue;
+      if (next == _placed.length || !_placed[next++].matches(item)) {
+        return false;
+      }
     }
-    return true;
+    return next == _placed.length;
   }
 
   // Fills the instance table. Items that did not change keep their rows, unless
@@ -345,10 +374,8 @@ class VirtualGeometryRenderer {
     required bool keepsRows,
     bool isTidied = false,
   }) {
-    final usedMeshes = <(ClusterGeometry, _MaterialKey)>{};
-    final usedMaterials = <_MaterialKey>{};
     var added = false;
-    final before = {for (final placed in _placed) placed.item: placed};
+    final placing = ++_placing;
     final joints = <double>[];
     final moved = <MovedInstances>[];
     _placed.clear();
@@ -364,10 +391,24 @@ class VirtualGeometryRenderer {
     _looseSince = startsOver ? null : _looseSince ?? _frame;
     for (final entry in found) {
       final item = entry.item;
-      final last = before.remove(item);
-      final isSame =
-          keepsRows && last != null && last.pose == null && last.matches(entry);
-      final key = isSame ? last.key : _MaterialKey(entry);
+      final last = _byItem[item];
+      if (keepsRows &&
+          last != null &&
+          last.pose == null &&
+          last.matches(item)) {
+        last
+          ..placing = placing
+          ..shape.placing = placing
+          ..material.placing = placing;
+        _putRows(last, startsOver ? null : last);
+        _layers |= item.layers;
+        _clusterCount +=
+            entry.geometry.clusterCount *
+            (item.instanceTransforms?.length ?? 1);
+        _placed.add(last);
+        continue;
+      }
+      final key = _MaterialKey(entry);
       final material = _materials[key] ??= _Material(
         key,
         _tables.addMaterial(
@@ -379,10 +420,8 @@ class VirtualGeometryRenderer {
           ),
         ),
       );
-      usedMaterials.add(key);
-      final meshKey = (entry.geometry, key);
-      usedMeshes.add(meshKey);
-      final shape = _shapes.putIfAbsent(meshKey, () {
+      material.placing = placing;
+      final shape = _shapes.putIfAbsent((entry.geometry, key), () {
         added = true;
         if (entry.geometry.stream case final stream?) {
           return _addStream(stream, material.index);
@@ -406,10 +445,8 @@ class VirtualGeometryRenderer {
               morphs: entry.geometry.morphs,
               weights: item.morphWeights,
             );
-      final isKept = isSame && identical(last.shape, shape);
-      final rows = isKept
-          ? last.rows
-          : pose == null
+      shape.placing = placing;
+      final rows = pose == null
           ? _pack(item, shape)
           : _packPosed(
               item,
@@ -418,9 +455,11 @@ class VirtualGeometryRenderer {
               joints.length ~/ _Pose.floats + pose.morphSlots,
             );
       pose?.addTo(joints);
-      final placed = isKept ? last : _Placed(entry, key, shape, rows, pose);
+      final placed = _Placed(entry, key, material, shape, rows, pose)
+        ..placing = placing;
+      _byItem[item] = placed;
       _putRows(placed, startsOver ? null : last);
-      if (!isKept && last != null && last.rows.length == rows.length) {
+      if (last != null && last.rows.length == rows.length) {
         if ((pose?.isMoving ?? false) || !listEquals(last.rows, rows)) {
           moved.add((first: placed.first, rows: last.rows));
         }
@@ -430,9 +469,18 @@ class VirtualGeometryRenderer {
           entry.geometry.clusterCount * (item.instanceTransforms?.length ?? 1);
       _placed.add(placed);
     }
-    if (!startsOver) before.values.forEach(_freeRows);
-    final unused = _shapes.keys.where((key) => !usedMeshes.contains(key));
-    for (final key in unused.toList()) {
+    if (_byItem.length != _placed.length) {
+      _byItem.removeWhere((_, placed) {
+        if (placed.placing == placing) return false;
+        if (!startsOver) _freeRows(placed);
+        return true;
+      });
+    }
+    final unused = [
+      for (final MapEntry(:key, :value) in _shapes.entries)
+        if (value.placing != placing) key,
+    ];
+    for (final key in unused) {
       final shape = _shapes.remove(key)!;
       _tables.removeMesh(shape.mesh);
       if (shape.assembly case final assembly?) {
@@ -446,7 +494,7 @@ class VirtualGeometryRenderer {
       }
       added = true;
     }
-    _materials.removeWhere((key, _) => !usedMaterials.contains(key));
+    _materials.removeWhere((_, material) => material.placing != placing);
     if (_tables.wantsCompact) _tables.compact();
     final buffers = _buffers;
     if (buffers == null || added) {
@@ -465,22 +513,18 @@ class VirtualGeometryRenderer {
   // as many, or leaves them when they are the same.
   void _putRows(_Placed placed, _Placed? last) {
     if (identical(placed, last)) return;
-    final drawables = _tables.drawableCount;
-    final triangles = _tables.instancedTriangles;
     if (last != null && last.rows.length == placed.rows.length) {
-      _tables.rewriteInstanceBlock(placed.first = last.first, placed.rows);
-      placed.size = (
-        drawables: last.size.drawables + _tables.drawableCount - drawables,
-        triangles: last.size.triangles + _tables.instancedTriangles - triangles,
+      placed.size = _tables.sizeOf(placed.rows);
+      _tables.rewriteInstanceBlock(
+        placed.first = last.first,
+        placed.rows,
+        size: placed.size,
+        lastSize: last.size,
       );
       return;
     }
-    placed
-      ..first = _tables.placeInstanceBlock(placed.rows)
-      ..size = (
-        drawables: _tables.drawableCount - drawables,
-        triangles: _tables.instancedTriangles - triangles,
-      );
+    placed.size = _tables.sizeOf(placed.rows);
+    placed.first = _tables.placeInstanceBlock(placed.rows, size: placed.size);
     if (last != null) _freeRows(last);
   }
 
@@ -597,27 +641,49 @@ class VirtualGeometryRenderer {
       );
       return out;
     }
-    final out = Float32List(transforms.length * floats);
+    final count = transforms.length;
+    final out = Float32List(count * floats);
     final colors = item.instanceColors;
-    final drawDistances = item.instanceDrawDistances;
-    final world = Matrix4.zero();
-    for (var i = 0; i < transforms.length; i++) {
-      world
-        ..setFrom(item.worldTransform)
-        ..multiply(transforms[i]);
-      final color = colors?[i];
-      VirtualGeometryTables.packInstance(
-        out,
-        i,
-        world.storage,
-        id,
-        ofAssembly: ofAssembly,
-        reach: _reachOf(item, world),
-        tintR: color?.r ?? 1,
-        tintG: color?.g ?? 1,
-        tintB: color?.b ?? 1,
-        drawDistance: drawDistances?[i] ?? 0,
-      );
+    // Read from lists made here: those of the instances are views, and reading
+    // a list of an unknown kind makes an object of each number.
+    final w = Float32List(16)..setAll(0, item.worldTransform.storage);
+    final m = Float32List(16), color = Float32List(4);
+    final distances = Float32List(count);
+    if (item.instanceDrawDistances case final given?) {
+      distances.setAll(0, given.take(count));
+    }
+    final kind =
+        (ofAssembly
+                ? VirtualGeometryTables.kindAssembly
+                : VirtualGeometryTables.kindMesh)
+            .toDouble();
+    final reach = item.material.surfaceReach;
+    final heightMap = (item.geometry as ClusterGeometry).heightMap;
+    color.fillRange(0, 4, 1);
+    for (var i = 0; i < count; i++) {
+      m.setRange(0, 16, transforms[i].storage);
+      if (colors != null) color.setRange(0, 4, colors[i].storage);
+      final o = i * floats;
+      for (var r = 0; r < 3; r++) {
+        final x = w[r], y = w[4 + r], z = w[8 + r], t = w[12 + r];
+        for (var c = 0; c < 4; c++) {
+          final k = c * 4;
+          out[o + r * 4 + c] =
+              x * m[k] + y * m[k + 1] + z * m[k + 2] + t * m[k + 3];
+        }
+      }
+      out[o + 12] = kind;
+      out[o + 13] = id.toDouble();
+      out[o + 14] = heightMap == null
+          ? reach
+          : reach +
+                heightMap.map.reach *
+                    (item.worldTransform * transforms[i] as Matrix4)
+                        .getMaxScaleOnAxis();
+      out[o + 16] = color[0];
+      out[o + 17] = color[1];
+      out[o + 18] = color[2];
+      out[o + 19] = distances[i];
     }
     return out;
   }
@@ -653,6 +719,7 @@ class VirtualGeometryRenderer {
         EngineComputeShaders.virtualGeometry.request()!,
         _buffers!,
         onError: _fail,
+        onNews: _onNews,
       );
       _placeShadows(shadows);
       _scene.virtualShadowPageCasters.add(shadows);
@@ -674,7 +741,7 @@ class VirtualGeometryRenderer {
     for (final placed in _placed) {
       final bounds = placed.pose?.bounds ?? placed.item.worldBounds;
       if (bounds == null) continue;
-      final material = _materials[placed.key]!;
+      final material = placed.material;
       final current = material.bounds;
       if (current == null) {
         material.bounds = Aabb3.copy(bounds);
@@ -731,16 +798,16 @@ class _MaterialKey {
   final bool receivesShadows;
   final DebugView? debugView;
 
-  /// Whether [found] has this key, without making one.
-  bool matches(_Found found) =>
-      identical(found.material, material) &&
-      identical(found.material.virtualGeometryMaterial, shading) &&
-      identical(found.geometry.mask, mask) &&
-      found.geometry.heightMap == heightMap &&
-      found.material.doubleSided == doubleSided &&
-      found.item.lightChannelMask == lightChannelMask &&
-      found.item.receivesShadows == receivesShadows &&
-      found.item.debugView == debugView;
+  /// Whether [item] with [geometry] has this key, without making one.
+  bool matches(RenderItem item, ClusterGeometry geometry) =>
+      identical(item.material, material) &&
+      identical(material.virtualGeometryMaterial, shading) &&
+      identical(geometry.mask, mask) &&
+      geometry.heightMap == heightMap &&
+      material.doubleSided == doubleSided &&
+      item.lightChannelMask == lightChannelMask &&
+      item.receivesShadows == receivesShadows &&
+      item.debugView == debugView;
 
   @override
   bool operator ==(Object other) =>
@@ -755,7 +822,10 @@ class _MaterialKey {
       other.debugView == debugView;
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => _hash;
+
+  // Asked twice for each item that is placed, and there are thousands.
+  late final int _hash = Object.hash(
     identityHashCode(material),
     identityHashCode(shading),
     identityHashCode(mask),
@@ -775,6 +845,9 @@ class _Material {
   /// The material's index in the tables.
   final int index;
   Aabb3? bounds;
+
+  /// The last time the table was filled with it.
+  int placing = 0;
 }
 
 /// Where a geometry is in the tables. With an [assembly], [mesh] stands for all
@@ -785,12 +858,23 @@ class _Shape {
   final int mesh;
   final int? part;
   final int? assembly;
+
+  /// The last time the table was filled with it.
+  int placing = 0;
 }
 
 /// An item as it was put in the tables.
 class _Placed {
-  _Placed(_Found found, this.key, this.shape, this.rows, this.pose)
-    : item = found.item,
+  _Placed(
+    _Found found,
+    this.key,
+    this.material,
+    this.shape,
+    this.rows,
+    this.pose,
+  ) : item = found.item,
+      _geometry = found.geometry,
+      _transformRevision = found.item.transformRevision,
       _instances = found.item.instanceTransforms,
       _instanceCount = found.item.instanceTransforms?.length ?? 0,
       _instanceRevision = found.item.instanceRevision,
@@ -799,8 +883,13 @@ class _Placed {
       _transform = Matrix4.copy(found.item.worldTransform);
 
   final RenderItem item;
+  final ClusterGeometry _geometry;
   final _MaterialKey key;
+  final _Material material;
   final _Shape shape;
+
+  /// The last time the table was filled with it.
+  int placing = 0;
 
   /// Its rows in the instance table, and the first one's id.
   final Float32List rows;
@@ -818,19 +907,31 @@ class _Placed {
   final int _boundsVersion;
   final int _layers;
   final Matrix4 _transform;
+  int _transformRevision;
 
-  bool matches(_Found found) =>
-      identical(found.item, item) &&
-      identical(found.item.instanceTransforms, _instances) &&
-      (_instances?.length ?? 0) == _instanceCount &&
-      found.item.instanceRevision == _instanceRevision &&
-      found.item.layers == _layers &&
-      found.item.worldTransform == _transform &&
-      found.geometry.localBoundsVersion == _boundsVersion &&
-      key.matches(found) &&
-      (found.item.jointsTexture == null) == (pose == null) &&
-      (pose == null ||
-          pose!.isStill(found.item.skin!, found.item.morphWeights));
+  // Written again is not moved.
+  bool _stands(RenderItem other) {
+    if (other.transformRevision == _transformRevision) return true;
+    if (other.worldTransform != _transform) return false;
+    _transformRevision = other.transformRevision;
+    return true;
+  }
+
+  bool matches(RenderItem other) {
+    if (!identical(other, item) || !identical(other.geometry, _geometry)) {
+      return false;
+    }
+    final geometry = _geometry;
+    return identical(other.instanceTransforms, _instances) &&
+        (_instances?.length ?? 0) == _instanceCount &&
+        other.instanceRevision == _instanceRevision &&
+        other.layers == _layers &&
+        _stands(other) &&
+        geometry.localBoundsVersion == _boundsVersion &&
+        key.matches(other, geometry) &&
+        (other.jointsTexture == null) == (pose == null) &&
+        (pose == null || pose!.isStill(other.skin!, other.morphWeights));
+  }
 }
 
 /// The joints of an item in one frame and the one before.
@@ -970,6 +1071,10 @@ class _View {
       _tilesX = tilesX;
       _tilesY = tilesY;
     }
+    return _follow(scene, materials);
+  }
+
+  bool _follow(RenderScene scene, Map<_MaterialKey, _Material> materials) {
     items.removeWhere((key, item) {
       if (materials[key]?.index == item.index) return false;
       scene.remove(item.renderItem);
@@ -986,7 +1091,10 @@ class _View {
     return complete;
   }
 
-  void updateBounds(RenderScene scene, Map<_MaterialKey, _Material> materials) {
+  /// Brings the items in line with [materials] before the frame gives them
+  /// their lights, so a new one does not cost the view a frame of meshes.
+  void updateItems(RenderScene scene, Map<_MaterialKey, _Material> materials) {
+    if (_grid != null) _follow(scene, materials);
     for (final MapEntry(:key, :value) in items.entries) {
       value.setBounds(scene, materials[key]?.bounds);
     }

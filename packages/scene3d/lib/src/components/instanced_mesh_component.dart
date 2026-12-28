@@ -114,6 +114,7 @@ class InstancedMeshComponent extends Component {
     if (worldTransformVersion != _worldTransformVersion ||
         geometryBoundsVersion != _geometryBoundsVersion) {
       item.worldTransform.setFrom(worldSpace ? _identity : worldTransform);
+      item.transformRevision++;
     }
     item.refreshWinding(!worldSpace && node.windingFlipped);
     item.shadowStatic = node.shadowStatic;

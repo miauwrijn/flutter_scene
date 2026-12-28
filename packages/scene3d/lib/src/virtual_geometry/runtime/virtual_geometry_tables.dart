@@ -1281,9 +1281,30 @@ class VirtualGeometryTables {
   final List<({int first, int count, int frame})> _coolingRuns = [];
   final List<({int first, int count})> _writes = [];
 
+  /// What [texels] (packed rows, all of one mesh or one assembly) add to
+  /// [drawableCount] and [instancedTriangles].
+  ({int drawables, int triangles}) sizeOf(Float32List texels) {
+    final n = texels.length ~/ (instanceTexels * 4);
+    if (n == 0) return (drawables: 0, triangles: 0);
+    final id = texels[13].round();
+    int of(int mesh) => mesh < _meshFull.length ? _meshFull[mesh] : 0;
+    if (texels[12].round() != kindAssembly) {
+      return (drawables: n, triangles: n * of(id));
+    }
+    final a = id * assemblyTexels * 4;
+    final parts = _assemblies._d[a + 3].round();
+    return (
+      drawables: n * (1 + parts),
+      triangles: n * parts * of(_assemblies._d[a].round()),
+    );
+  }
+
   /// Puts [texels] (packed rows) in the table, in a dead run they fit in or
   /// at its end; the first one's id.
-  int placeInstanceBlock(Float32List texels) {
+  int placeInstanceBlock(
+    Float32List texels, {
+    ({int drawables, int triangles})? size,
+  }) {
     const floats = instanceTexels * 4;
     assert(texels.length % floats == 0);
     final n = texels.length ~/ floats;
@@ -1294,7 +1315,7 @@ class VirtualGeometryTables {
       final c = _freeRuns[i].count;
       if (c >= n && (best < 0 || c < _freeRuns[best].count)) best = i;
     }
-    if (best < 0) return addInstanceBlock(texels);
+    if (best < 0) return addInstanceBlock(texels, size: size);
     final run = _freeRuns[best];
     if (run.count == n) {
       _freeRuns.removeAt(best);
@@ -1304,21 +1325,26 @@ class VirtualGeometryTables {
     _instances._d.setAll(run.first * floats, texels);
     _wrote(run.first, n);
     deadInstances -= n;
-    drawableCount += _drawablesIn(run.first, n);
-    instancedTriangles += _trianglesIn(run.first, n);
+    drawableCount += size?.drawables ?? _drawablesIn(run.first, n);
+    instancedTriangles += size?.triangles ?? _trianglesIn(run.first, n);
     return run.first;
   }
 
   /// Puts [texels] over the rows from [first] on, which are as many.
-  void rewriteInstanceBlock(int first, Float32List texels) {
+  void rewriteInstanceBlock(
+    int first,
+    Float32List texels, {
+    ({int drawables, int triangles})? size,
+    ({int drawables, int triangles})? lastSize,
+  }) {
     const floats = instanceTexels * 4;
     final n = texels.length ~/ floats;
-    drawableCount -= _drawablesIn(first, n);
-    instancedTriangles -= _trianglesIn(first, n);
+    drawableCount -= lastSize?.drawables ?? _drawablesIn(first, n);
+    instancedTriangles -= lastSize?.triangles ?? _trianglesIn(first, n);
     _instances._d.setAll(first * floats, texels);
     _wrote(first, n);
-    drawableCount += _drawablesIn(first, n);
-    instancedTriangles += _trianglesIn(first, n);
+    drawableCount += size?.drawables ?? _drawablesIn(first, n);
+    instancedTriangles += size?.triangles ?? _trianglesIn(first, n);
   }
 
   /// Marks the [count] rows from [first] dead.

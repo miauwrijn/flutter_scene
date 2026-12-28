@@ -295,6 +295,10 @@ class RenderItem {
   /// World-space transform, refreshed each frame from the owning node.
   final Matrix4 worldTransform = Matrix4.identity();
 
+  /// Bumped when [worldTransform] is written, so what is kept per item can tell
+  /// that it stands still without comparing matrices.
+  int transformRevision = 0;
+
   /// The previous frame's world-space transform, for motion vector rendering.
   final Matrix4 previousWorldTransform = Matrix4.identity();
 
