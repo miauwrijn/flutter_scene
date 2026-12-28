@@ -24,7 +24,6 @@ const int kModeSecondDepth = 1;
 const int kModeIds = 2;
 
 #ifndef VIRTUAL_GEOMETRY_PAGES
-void DrawBigTriangle(int drawable, int triangle) {}
 
 bool MayDraw(int at, float nearest, float farthest) {
   // Without a branch, which the WGSL translator cannot place.

@@ -3,7 +3,6 @@
 const uint kIdNone = 0xFFFFFFFFu;
 const uint kIdBrick = 0x20000000u;
 const uint kIdHardware = 0x80000000u;
-const uint kIdBig = 0xC0000000u;
 
 int IdWord(int pixel) {
   return DepthWord(int(view.target.x) * int(view.target.y) + pixel);

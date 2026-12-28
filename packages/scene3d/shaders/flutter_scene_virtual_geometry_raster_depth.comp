@@ -5,6 +5,7 @@
 // back in the first pass are tested again in the second.
 #include <virtual_geometry_raster.glsl>
 #include <virtual_geometry_occlusion.glsl>
+#include <virtual_geometry_ids.glsl>
 
 #include <virtual_geometry_cluster_state.glsl>
 
@@ -20,24 +21,17 @@ int current_slot = 0;
 int current_item = 0;
 bool item_won = false;
 
-void DrawBigTriangle(int drawable, int triangle) {
-  uint slot = atomicAdd(counters.n[kCountBig], 1u);
-  if (int(slot) < kBigCapacity) {
-    int at = kFirstBig + 2 * int(slot);
-    counters.n[at] = uint(drawable);
-    counters.n[at + 1] = uint(triangle);
-  }
-}
-
 // A plain read may be stale, but the atomic in DrawPixel decides.
 bool MayDraw(int at, float nearest, float farthest) {
-  return floatBitsToUint(nearest) < screen.d[DepthWord(at)];
+  return floatBitsToUint(nearest) <= screen.d[DepthWord(at)];
 }
 
+// At equal depths all of them win, and the ids decide. The first to come would
+// be another one in each frame.
 void DrawPixel(int at, float dist, uint id) {
   uint bits = floatBitsToUint(dist);
   int word = DepthWord(at);
-  if (bits >= screen.d[word] || bits >= atomicMin(screen.d[word], bits)) return;
+  if (bits > screen.d[word] || bits > atomicMin(screen.d[word], bits)) return;
   if (item_won) return;
   item_won = true;
   state.n[current_slot] = uint(raster_pass.range.y + 0.5);
@@ -123,11 +117,15 @@ void main() {
       current_slot = base + j;
       current_item = i;
       item_won = false;
+      uint id = (uint(current_slot) << 7) | uint(i);
       if (batch_brick[j] >= 0) {
-        RasterBrick(batch_drawable[j], batch_brick[j] + kBrickTriangles * i,
-                    batch_first[j], 0u);
-      } else {
-        RasterTriangle(batch_drawable[j], batch_first[j] + i, 0u);
+        if (!RasterBrick(batch_drawable[j], batch_brick[j] + kBrickTriangles * i,
+                         batch_first[j], kLaneBrickPixels, 0u)) {
+          ListLarge(kIdBrick | id);
+        }
+      } else if (!RasterTriangle(batch_drawable[j], batch_first[j] + i,
+                                 kLaneTrianglePixels, 0u)) {
+        ListLarge(id);
       }
     }
     barrier();

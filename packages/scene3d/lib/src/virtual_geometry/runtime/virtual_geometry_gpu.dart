@@ -713,7 +713,7 @@ class VirtualGeometryGpu {
   static const int counterWords = 32;
 
   /// The words after them, for the large triangles and their tiles.
-  static const int _entryWords = 2 * _bigTriangles + 4 * _bigTiles;
+  static const int _entryWords = _bigTriangles + 4 * _bigTiles;
 
   /// The room for held nodes, and the largest tree that one lane walks.
   static final Float32List _clusterPassInfo = Float32List.fromList([
@@ -855,7 +855,10 @@ class VirtualGeometryGpu {
       return f..setAll(16, [
         viewProjection == null ? 0 : 1,
         firstWidth.toDouble(), firstHeight.toDouble(), 0.05, //
-        levels.length.toDouble(), width.toDouble(), height.toDouble(), 0,
+        levels.length.toDouble(),
+        width.toDouble(),
+        height.toDouble(),
+        0,
       ]);
     }
 
@@ -876,20 +879,32 @@ class VirtualGeometryGpu {
     final stamp = _stamp.toDouble();
     // [isFirstPass] once the first occlusion pass has filled the lists, and
     // [hasFirstPieces] once it has split the displaced triangles in them.
-    void copyCounts({bool isFirstPass = false, bool hasFirstPieces = false}) =>
-        pass.dispatch(
-          'Counts',
-          1,
-          buffers: {'Counters': counters, 'ListCounts': counts},
-          uniforms: {
-            'GeometryCounts': Uint32List.fromList([
-              isFirstPass ? 1 : 0,
-              maxSoftwareClusters,
-              maxHardwareClusters,
-              hasFirstPieces ? 1 : 0,
-            ]),
-          },
-        );
+    // [drawsLarge] before the large triangles that were listed since are drawn,
+    // and [drawsTiles] before their tiles are.
+    void copyCounts({
+      bool isFirstPass = false,
+      bool hasFirstPieces = false,
+      bool drawsLarge = false,
+      bool drawsTiles = false,
+    }) => pass.dispatch(
+      'Counts',
+      1,
+      buffers: {'Counters': counters, 'ListCounts': counts},
+      uniforms: {
+        'GeometryCounts': Uint32List.fromList([
+          isFirstPass
+              ? 1
+              : drawsLarge
+              ? 2
+              : drawsTiles
+              ? 3
+              : 0,
+          maxSoftwareClusters,
+          maxHardwareClusters,
+          hasFirstPieces ? 1 : 0,
+        ]),
+      },
+    );
     pass
       ..fill(counters, count: counterWords)
       ..fill(counters, first: counterWords + _entryWords, count: tiles * 2)
@@ -1001,6 +1016,15 @@ class VirtualGeometryGpu {
       },
     );
 
+    // Draws the depth of what was listed as too large for a lane since the last
+    // time.
+    void drawLarge() {
+      copyCounts(drawsLarge: true);
+      rasterIds(7);
+      copyCounts(drawsTiles: true);
+      rasterIds(3);
+    }
+
     final pieces = _shared.isDisplaced ? buffer('pieces', maxPieces * 8) : null;
     void rasterPieces(int mode) => pass.dispatch(
       'RasterPieces',
@@ -1049,9 +1073,12 @@ class VirtualGeometryGpu {
     selectClusters('Clusters', before);
     copyCounts(isFirstPass: true);
     rasterIds(5);
+    drawLarge();
     rasterDepth(0, before);
     drawPieces(0, before);
     if (usesOcclusion) {
+      // What this found too large for a lane also hides what is behind it.
+      drawLarge();
       buildPyramid();
       pass.dispatch(
         'Retest',
@@ -1075,8 +1102,8 @@ class VirtualGeometryGpu {
     // the large ones, and the tiles. The last mode clears which triangles won.
     copyCounts();
     rasterIds(0);
-    copyCounts();
-    for (final mode in const [3, 1, 2, 4, 6]) {
+    drawLarge();
+    for (final mode in const [1, 2, 4, 6]) {
       rasterIds(mode);
     }
     if (pieces != null) rasterPieces(2);

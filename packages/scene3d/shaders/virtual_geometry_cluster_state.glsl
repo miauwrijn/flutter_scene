@@ -13,3 +13,9 @@ int HardwareWonBitsWord(int slot) {
 int BigWonWord(int slot) {
   return int(view.counts.z) * 6 + int(view.counts.w) * 4 + slot;
 }
+
+// Lists what is too large for one lane, by its id.
+void ListLarge(uint id) {
+  uint slot = atomicAdd(counters.n[kCountBig], 1u);
+  if (int(slot) < kBigCapacity) counters.n[kFirstBig + int(slot)] = id;
+}
