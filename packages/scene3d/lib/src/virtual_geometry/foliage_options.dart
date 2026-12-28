@@ -15,6 +15,7 @@ class FoliageOptions {
     this.voxelsPerTriangle = 0.25,
     this.maxVoxelShare = 1 / 3,
     this.minExposure = 0.5,
+    this.partErrorScale = 1.0,
     this.trianglesPerCluster = 128,
     this.clustersPerGroup = 8,
   });
@@ -42,6 +43,15 @@ class FoliageOptions {
   /// The exposure below which leaves become no voxel, from 0 to 1. It only
   /// matters with the `exposureOfTriangle` of the bake.
   final double minExposure;
+
+  /// How much of the error of merged leaves counts in a part that `placements`
+  /// repeats, above 0 and at most 1.
+  ///
+  /// The error is that of the worst leaf, while the parts of a dense crown
+  /// overlap and hide each other's. At a quarter the leaves merge at a quarter
+  /// of the distance, which can save a third of the triangles of a forest. When
+  /// the whole crown takes over from its parts stays the same.
+  final double partErrorScale;
 
   /// The most triangles in a cluster, up to 128.
   final int trianglesPerCluster;
@@ -90,6 +100,12 @@ class FoliageOptions {
       'minExposure',
       'must lie from 0 to 1',
     );
+    check(
+      partErrorScale > 0 && partErrorScale <= 1,
+      partErrorScale,
+      'partErrorScale',
+      'must be above 0 and at most 1',
+    );
     RangeError.checkValueInInterval(
       trianglesPerCluster,
       4,
@@ -113,6 +129,7 @@ class FoliageOptions {
     voxelsPerTriangle,
     maxVoxelShare,
     minExposure,
+    partErrorScale,
     trianglesPerCluster,
     clustersPerGroup,
   ].join(',');
