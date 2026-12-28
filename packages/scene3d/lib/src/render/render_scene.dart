@@ -369,11 +369,42 @@ class RenderItem {
   /// Packed world transform and color records, twenty floats per instance plus
   /// [instanceAttributeFloats] custom attribute floats.
   @internal
-  Float32List? instanceWorldData;
+  Float32List? get instanceWorldData {
+    _packPending();
+    return _instanceWorldData;
+  }
+
+  set instanceWorldData(Float32List? value) {
+    _packPending();
+    _instanceWorldData = value;
+  }
+
+  Float32List? _instanceWorldData;
 
   /// Combined node/instance winding parity matching [instanceWorldData].
   @internal
-  Uint8List? instanceWorldWindingFlipped;
+  Uint8List? get instanceWorldWindingFlipped {
+    _packPending();
+    return _instanceWorldWindingFlipped;
+  }
+
+  set instanceWorldWindingFlipped(Uint8List? value) {
+    _packPending();
+    _instanceWorldWindingFlipped = value;
+  }
+
+  Uint8List? _instanceWorldWindingFlipped;
+
+  // What changed since the records were packed, or null ranges for all of it.
+  // They wait for a pass that reads them, which virtual geometry never does.
+  ({List<({int start, int end})>? ranges})? _pendingPack;
+
+  void _packPending() {
+    final pending = _pendingPack;
+    if (pending == null) return;
+    _pendingPack = null;
+    _packInstanceData(pending.ranges);
+  }
 
   static final Matrix4 _instanceWorldScratch = Matrix4.zero();
   static final Aabb3 _instanceAabbScratch = Aabb3();
@@ -385,15 +416,21 @@ class RenderItem {
   @internal
   void refreshInstanceData({List<({int start, int end})>? dirtyRanges}) {
     _depthFitInstanceBounds = null;
-    final instances = instanceTransforms;
-    final bounds = geometry.localBounds;
-    final colors = instanceColors;
-    if (instances == null) {
+    if (instanceTransforms == null) {
+      _pendingPack = null;
       _instanceWorldBounds = null;
-      instanceWorldData = null;
-      instanceWorldWindingFlipped = null;
+      _instanceWorldData = null;
+      _instanceWorldWindingFlipped = null;
       return;
     }
+    _pendingPack = (ranges: _pendingPack == null ? dirtyRanges : null);
+    if (cullInstances) _packPending();
+  }
+
+  void _packInstanceData(List<({int start, int end})>? dirtyRanges) {
+    final instances = instanceTransforms!;
+    final bounds = geometry.localBounds;
+    final colors = instanceColors;
     final boundsLength = instances.length * 6;
     final boundsSameLayout = (bounds == null || !cullInstances)
         ? _instanceWorldBounds == null
@@ -408,17 +445,17 @@ class RenderItem {
     final recordFloats = 20 + attributeFloats;
     final dataLength = instances.length * recordFloats;
     final dataSameLayout = colors == null || colors.length != instances.length
-        ? instanceWorldData == null
-        : instanceWorldData?.length == dataLength;
+        ? _instanceWorldData == null
+        : _instanceWorldData?.length == dataLength;
     final packedData = colors == null || colors.length != instances.length
         ? null
-        : (instanceWorldData?.length == dataLength
-              ? instanceWorldData!
+        : (_instanceWorldData?.length == dataLength
+              ? _instanceWorldData!
               : Float32List(dataLength));
     final windingSameLayout =
-        instanceWorldWindingFlipped?.length == instances.length;
+        _instanceWorldWindingFlipped?.length == instances.length;
     final packedWinding = windingSameLayout
-        ? instanceWorldWindingFlipped!
+        ? _instanceWorldWindingFlipped!
         : Uint8List(instances.length);
     final retainedWinding = instanceWindingFlipped;
 
@@ -487,8 +524,8 @@ class RenderItem {
         invalidateRetainedInstanceData(packedData);
       }
     }
-    instanceWorldData = packedData;
-    instanceWorldWindingFlipped = packedWinding;
+    _instanceWorldData = packedData;
+    _instanceWorldWindingFlipped = packedWinding;
   }
 
   /// Refreshes [visibleInstanceIndices] and returns whether anything remains.
