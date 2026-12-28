@@ -6,6 +6,7 @@ material {
   parameters: [
     { type: vec4, name: sway_shape, default: [0, 0, 1, 0] },
     { type: vec4, name: sway_wind, default: [1, 0, 0, 0] },
+    { type: vec4, name: sway_up, default: [0, 0, 0, 0] },
     { type: float, name: sway_time, default: 0 },
   ],
 }
@@ -16,6 +17,7 @@ vertex {
   void Vertex(inout VertexInputs vertex) {
     vertex.world_position += SurfaceSwayOffset(
         vertex.world_position, vertex.model_transform[3].xyz,
+        SurfaceSwayUp(mat3(vertex.model_transform), material_params.sway_up),
         material_params.sway_shape, material_params.sway_wind,
         material_params.sway_time);
   }

@@ -40,8 +40,8 @@ void main() {
   vec4 cur_world = cur_model * vec4(MorphedPosition(position), 1.0);
   vec4 prev_world = prev_model * vec4(PreviousMorphedPosition(position), 1.0);
 #ifdef FLUTTER_SCENE_SWAY
-  cur_world.xyz = Swayed(cur_world.xyz, cur_model[3].xyz, sway_info.time.x);
-  prev_world.xyz = Swayed(prev_world.xyz, prev_model[3].xyz, sway_info.time.y);
+  cur_world.xyz = Swayed(cur_world.xyz, cur_model, sway_info.time.x);
+  prev_world.xyz = Swayed(prev_world.xyz, prev_model, sway_info.time.y);
 #endif
 
   v_current_clip = frame_info.current_view_projection * cur_world;

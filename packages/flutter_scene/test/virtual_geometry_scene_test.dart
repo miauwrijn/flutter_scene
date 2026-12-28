@@ -367,6 +367,34 @@ void main() {
     expect(scene.debugFittedNearPlane(), greaterThan(close.fovNear * 100));
   });
 
+  test('matches wherever small triangles end', () async {
+    // Triangles from a few pixels to half the picture wide.
+    final shape = _bumpyBall(12, 8);
+    node.mesh = Mesh(
+      await VirtualGeometry.bake(
+        positions: shape.positions,
+        normals: shape.normals,
+        texCoords: shape.texCoords,
+        indices: shape.indices,
+        fallbackError: 0,
+      ),
+      red(),
+    );
+    for (final size in [0.0, 8.0, 16.0, 32.0, 1000.0]) {
+      scene.virtualGeometry
+        ..enabled = true
+        ..smallTriangleSize = size;
+      await expectMatch();
+      scene.virtualGeometry.enabled = true;
+      await expectMatch(
+        from: PerspectiveCamera(
+          position: vm.Vector3(0.4, 0.6, 1.8),
+          target: vm.Vector3.zero(),
+        ),
+      );
+    }
+  });
+
   test('matches a mirrored, scaled node', () async {
     node.localTransform = vm.Matrix4.diagonal3Values(-0.8, 0.6, 0.9);
     await expectMatch();
@@ -675,10 +703,55 @@ void main() {
       node.mesh = Mesh(ball, red()..sway = sway);
       stopAt(0.8);
       await expectMatch();
-      expect(_difference(still, await settled()).share, greaterThan(0.05));
+      final blown = await settled();
+      expect(_difference(still, blown).share, greaterThan(0.05));
+      // The wind turns, which leaves the reach as it was.
+      sway.direction = vm.Vector2(-2, -1);
+      scene.virtualGeometry.enabled = true;
+      expect(_difference(blown, await settled()).share, greaterThan(0.05));
+      await expectMatch();
       sway.strength = 0;
       scene.virtualGeometry.enabled = true;
       expect(_difference(still, await settled()).share, lessThan(0.001));
+    });
+
+    test('matches the ordinary mesh where z is up, slanted or not', () async {
+      final sway = SurfaceSway(
+        strength: 0.6,
+        startHeight: -1,
+        height: 1.5,
+        direction: vm.Vector2(2, 1),
+        speed: 2,
+        gustLength: 3,
+        upAxis: SurfaceSwayUpAxis.z,
+      );
+      node.mesh = Mesh(ball, red()..sway = sway);
+      stopAt(0.8);
+      await expectMatch();
+      sway.meshUp = vm.Vector3(0, 1, 1);
+      node.localTransform = vm.Matrix4.identity()
+        ..setEntry(1, 0, 0.7)
+        ..setEntry(2, 1, -0.4);
+      scene.virtualGeometry.enabled = true;
+      await expectMatch();
+    });
+
+    test('keeps the foot of a slanted mesh still', () async {
+      // The ball stands on nothing but its own ground plane, up to its middle.
+      node.localTransform = vm.Matrix4.identity()..setEntry(1, 0, 1.5);
+      final still = await settled();
+      final sway = SurfaceSway(
+        strength: 0.5,
+        startHeight: 1.05,
+        height: 0.1,
+        meshUp: vm.Vector3(0, 1, 0),
+      );
+      node.mesh = Mesh(ball, red()..sway = sway);
+      stopAt(0.8);
+      expect(_difference(still, await settled()).share, lessThan(0.001));
+      // Above the world's ground its far side is high up.
+      sway.meshUp = null;
+      expect(_difference(still, await settled()).share, greaterThan(0.01));
     });
 
     test('is drawn when only its movement brings it into view', () async {
@@ -728,6 +801,19 @@ void main() {
       scene.update(1);
       _expectSameMotion(await reader.draw(scene, camera), moved);
     });
+  });
+
+  test('leaves an instance out beyond its draw distance', () async {
+    final instances = InstancedMesh(geometry: ball, material: red());
+    instances.addInstance(vm.Matrix4.identity());
+    scene.remove(node);
+    scene.add(Node()..addComponent(InstancedMeshComponent(instances)));
+    final drawn = await settled();
+    final distance = camera.position.length;
+    instances.setInstanceDrawDistance(0, distance * 1.1);
+    expect(_difference(drawn, await settled()).share, lessThan(0.001));
+    instances.setInstanceDrawDistance(0, distance * 0.9);
+    expect(_difference(drawn, await settled()).share, greaterThan(0.05));
   });
 
   test('is hidden by and hides ordinary meshes', () async {

@@ -515,7 +515,10 @@ class VirtualGeometryReference {
   /// A software triangle whose box spans more pixels than this is not
   /// rastered: it occludes nothing in the depth pass and counts as visible
   /// in the win pass (the hardware draws it).
-  static const int largeBox = 1024;
+  static double largeBox(VirtualGeometryView v) {
+    final edge = 2 * v.softwarePixels.clamp(16.0, 32.0);
+    return edge * edge;
+  }
 
   /// The pixels an [error] at the sphere (x, y, z, r) covers, from its near
   /// side (ClusterCutSelector's rule).
@@ -726,7 +729,7 @@ class VirtualGeometryReference {
     final y0 = math.max(0, (_min3(sy) - 0.5 - reach).ceil());
     final y1 = math.min(view.height - 1, (_max3(sy) - 0.5 + reach).floor());
     if (x1 < x0 || y1 < y0) return false;
-    if ((x1 - x0 + 1) * (y1 - y0 + 1) > largeBox) return win;
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > largeBox(view)) return win;
     final area =
         (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sy[1] - sy[0]) * (sx[2] - sx[0]);
     if (area.abs() < 1e-12) return false;

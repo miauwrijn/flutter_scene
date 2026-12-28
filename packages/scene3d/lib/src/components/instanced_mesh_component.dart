@@ -125,6 +125,7 @@ class InstancedMeshComponent extends Component {
     item.instanceTransforms = instancedMesh.instances;
     item.instanceRevision = instanceRevision;
     item.instanceColors = instancedMesh.colors;
+    item.instanceDrawDistances = instancedMesh.drawDistances;
     item.instanceAttributeData = instancedMesh.instanceAttributeData;
     item.instanceAttributeFloats = instancedMesh.instanceAttributeFloats;
     item.instanceWindingFlipped = instancedMesh.windingFlipped;

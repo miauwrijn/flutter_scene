@@ -36,7 +36,8 @@
 * New `SkinnedVirtualGeometry` splits a skinned character into clusters that follow its joints and morph targets. `SkinnedVirtualGeometry.bakeGeometry` makes one from an imported mesh, and `encodePages` and `open` stream one.
 * `Scene.raycast` hits a `SkinnedVirtualGeometry` in its pose, and the pages of a streamed `VirtualGeometry` that are in memory.
 * `Scene.raycast` hits virtual geometry at full detail, and finds the triangle through its clusters rather than testing every one. `VirtualGeometry.tracedError` sets how detailed a mesh traced lighting sees.
-* `PhysicallyBasedMaterial.sway` takes a `SurfaceSway`, which moves meshes and virtual geometry as wind does, their shadows included.
+* `PhysicallyBasedMaterial.sway` takes a `SurfaceSway`, which moves meshes and virtual geometry as wind does, their shadows included. `upAxis` is for worlds where z is up, and `meshUp` keeps the foot of a mesh still that is slanted to follow a slope.
+* `InstancedMesh.setInstanceDrawDistance` leaves an instance of a `VirtualGeometry` out beyond a distance.
 * `PhysicallyBasedMaterial.virtualGeometryMaterial` shades virtual geometry with a `.fmat` of your own, which can read a virtual texture to blend into the ground.
 * `#include <ground_blend.glsl>` blends the foot of a mesh or of virtual geometry into uneven ground, by its height map.
 * Motion vectors include the sway of a `SurfaceSway`, also on an `InstancedMesh`, and the movement of morph targets.

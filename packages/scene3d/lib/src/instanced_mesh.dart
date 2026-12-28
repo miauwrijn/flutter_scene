@@ -60,6 +60,7 @@ class InstancedMesh implements MeshDrawSource {
 
   final List<Matrix4> _instances = [];
   final List<Vector4> _colors = [];
+  final List<double> _drawDistances = [];
   final List<bool> _windingFlipped = [];
   List<Matrix4>? _instanceUpdateView;
 
@@ -187,10 +188,17 @@ class InstancedMesh implements MeshDrawSource {
   /// Adds an instance placed by [transform] and returns its index.
   ///
   /// The matrix is copied, so later mutating [transform] does not affect
-  /// the instance; use [setInstanceTransform] to move it.
-  int addInstance(Matrix4 transform, {Vector4? color}) {
+  /// the instance; use [setInstanceTransform] to move it. See
+  /// [setInstanceDrawDistance] for [drawDistance].
+  int addInstance(
+    Matrix4 transform, {
+    Vector4? color,
+    double drawDistance = 0.0,
+  }) {
+    _checkDrawDistance(drawDistance);
     _instances.add(transform.clone());
     _colors.add((color ?? _white).clone());
+    _drawDistances.add(drawDistance);
     _windingFlipped.add(transform.determinant() < 0);
     _growAttributeStorage();
     _boundsDirty = true;
@@ -275,6 +283,33 @@ class InstancedMesh implements MeshDrawSource {
     _revision++;
   }
 
+  /// How far from the eye the instance at [index] is drawn, or 0 for any
+  /// distance.
+  double instanceDrawDistanceAt(int index) => _drawDistances[index];
+
+  /// Sets how far from the eye the instance at [index] is drawn, in world units
+  /// from its origin, or 0 for any distance.
+  ///
+  /// Many instances that end at different distances thin out gradually. Only
+  /// `VirtualGeometry` on a device that draws its clusters follows it, and
+  /// shadows ignore it.
+  void setInstanceDrawDistance(int index, double distance) {
+    _checkDrawDistance(distance);
+    _drawDistances[index] = distance;
+    _markDirtyRange(index, index + 1);
+    _revision++;
+  }
+
+  static void _checkDrawDistance(double distance) {
+    if (!(distance >= 0.0) || !distance.isFinite) {
+      throw ArgumentError.value(
+        distance,
+        'drawDistance',
+        'must not be negative',
+      );
+    }
+  }
+
   /// Sets one declared per-instance attribute on the instance at [index].
   ///
   /// [name] must name an attribute in the bound material's
@@ -351,6 +386,7 @@ class InstancedMesh implements MeshDrawSource {
     }
     _instances.removeAt(index);
     _colors.removeAt(index);
+    _drawDistances.removeAt(index);
     _windingFlipped.removeAt(index);
     _boundsDirty = true;
     _markFullDirty();
@@ -361,6 +397,7 @@ class InstancedMesh implements MeshDrawSource {
   void clearInstances() {
     _instances.clear();
     _colors.clear();
+    _drawDistances.clear();
     _windingFlipped.clear();
     _attributeUsed = 0;
     _attributeView = null;
@@ -461,6 +498,10 @@ class InstancedMesh implements MeshDrawSource {
   /// Live per-instance linear RGBA multipliers.
   @internal
   List<Vector4> get colors => _colors;
+
+  /// Live per-instance draw distances, 0 for any.
+  @internal
+  List<double> get drawDistances => _drawDistances;
 
   /// Per-instance local winding parity matching [instances].
   @internal

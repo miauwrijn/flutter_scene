@@ -111,8 +111,12 @@ class VirtualGeometrySettings {
 
   /// The mean triangle size, in pixels, up to which a cluster is drawn one
   /// whole triangle at a time. Larger ones are split over screen tiles.
+  ///
+  /// A higher value takes work off the tiles and leaves more pixels to each
+  /// lane, so past some size it costs more than it saves. Past 32 the largest
+  /// triangles go to the tiles anyway.
   double get smallTriangleSize => _smallTriangleSize;
-  double _smallTriangleSize = 8.0;
+  double _smallTriangleSize = 16.0;
   set smallTriangleSize(double value) {
     if (!(value >= 0.0)) {
       throw ArgumentError.value(

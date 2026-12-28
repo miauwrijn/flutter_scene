@@ -91,8 +91,8 @@ void main() {
   vec4 cur_world = cur_deformed;
   vec4 prev_world = prev_deformed;
 #ifdef FLUTTER_SCENE_SWAY
-  cur_world.xyz = Swayed(cur_world.xyz, vec3(0.0), sway_info.time.x);
-  prev_world.xyz = Swayed(prev_world.xyz, vec3(0.0), sway_info.time.y);
+  cur_world.xyz = Swayed(cur_world.xyz, mat4(1.0), sway_info.time.x);
+  prev_world.xyz = Swayed(prev_world.xyz, mat4(1.0), sway_info.time.y);
 #endif
 
   v_current_clip = frame_info.current_view_projection * cur_world;

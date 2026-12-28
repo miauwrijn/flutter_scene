@@ -86,7 +86,7 @@ export 'src/material/material.dart' show Material;
 export 'src/material/material_group.dart' show MaterialGroup;
 export 'src/material/material_parameters.dart' show MaterialParameters;
 export 'src/material/parallax_silhouette.dart' show ParallaxSilhouette;
-export 'src/material/surface_sway.dart' show SurfaceSway;
+export 'src/material/surface_sway.dart' show SurfaceSway, SurfaceSwayUpAxis;
 export 'src/material/physically_based_material.dart'
     show
         AlphaMode,

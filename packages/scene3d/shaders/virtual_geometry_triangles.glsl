@@ -89,8 +89,8 @@ vec3 SwayAt(int drawable, vec3 point, float time) {
   if (anchor.w <= 0.0) return vec3(0.0);
   int mesh = int(drawables.t[o + 3].z + 0.5);
   int m = int(MeshTexel(mesh * kMeshTexels + 1).x + 0.5) * kMaterialTexels;
-  return SurfaceSwayOffset(point, anchor.xyz, MaterialTexel(m + 1),
-                           MaterialTexel(m + 2), time);
+  return SurfaceSwayOffset(point, anchor.xyz, drawables.t[o + 5],
+                           MaterialTexel(m + 1), MaterialTexel(m + 2), time);
 }
 
 // Where the joints of a drawable start, or below 0 without any.

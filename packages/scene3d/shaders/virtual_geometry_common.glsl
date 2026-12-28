@@ -36,8 +36,8 @@ const int kClusterTexels = 7;
 const int kInstanceTexels = 5;
 const int kAssemblyTexels = 2;
 const int kPlacementTexels = 6;
-const int kDrawableTexels = 5;
-const int kMaterialTexels = 3;
+const int kDrawableTexels = 6;
+const int kMaterialTexels = 4;
 
 #include <virtual_geometry_counters.glsl>
 

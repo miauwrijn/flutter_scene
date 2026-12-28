@@ -108,7 +108,7 @@ class VirtualGeometryPass {
     required int first,
     required int at,
     required int count,
-  }) => _forWords(
+  }) => dispatchItems(
     'Copy',
     count,
     buffers: {'Source': from, 'Target': to},
@@ -120,7 +120,7 @@ class VirtualGeometryPass {
   /// Fills [count] words of [buffer] from [first] on, or all that follow.
   void fill(StorageBuffer buffer, {int value = 0, int first = 0, int? count}) {
     final words = count ?? buffer.byteLength ~/ 4 - first;
-    _forWords(
+    dispatchItems(
       'Fill',
       words,
       buffers: {'Target': buffer},
@@ -130,16 +130,17 @@ class VirtualGeometryPass {
     );
   }
 
-  // Runs a kernel that takes a word a lane.
-  void _forWords(
+  /// Runs [kernel] with a lane for each of [items], in rows of 65535
+  /// workgroups, the most a device has to take.
+  void dispatchItems(
     String kernel,
-    int words, {
+    int items, {
     required Map<String, StorageBuffer> buffers,
     required Map<String, TypedData> uniforms,
   }) {
-    if (words <= 0) return;
+    if (items <= 0) return;
     final groups =
-        (words + VirtualGeometryKernels.groupSize - 1) ~/
+        (items + VirtualGeometryKernels.groupSize - 1) ~/
         VirtualGeometryKernels.groupSize;
     dispatch(
       kernel,

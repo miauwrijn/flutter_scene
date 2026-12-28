@@ -7,6 +7,10 @@ import 'package:vector_math/vector_math.dart';
 import 'package:scene3d/src/material/fmat_material.dart';
 import 'package:scene3d/src/material/physical_material_variant.dart';
 
+/// Which way is up in the world a [SurfaceSway] blows through.
+/// {@category Materials}
+enum SurfaceSwayUpAxis { y, z }
+
 /// Moves the surface of a `PhysicallyBasedMaterial` as wind does.
 ///
 /// A point sways more the higher it is above the origin of its node, or of its
@@ -16,6 +20,9 @@ import 'package:scene3d/src/material/physical_material_variant.dart';
 /// ```dart
 /// leaves.sway = SurfaceSway(strength: 0.3, height: 6.0);
 /// ```
+///
+/// Set [meshUp] for a mesh that is slanted to follow the ground, such as a patch
+/// of grass on a slope, so that its foot stays where it is.
 /// {@category Materials}
 class SurfaceSway {
   SurfaceSway({
@@ -26,6 +33,8 @@ class SurfaceSway {
     double speed = 1.5,
     double gustLength = 12.0,
     double turbulence = 0.35,
+    this.upAxis = SurfaceSwayUpAxis.y,
+    Vector3? meshUp,
   }) : direction = direction ?? Vector2(1.0, 0.0) {
     this.strength = strength;
     this.startHeight = startHeight;
@@ -33,6 +42,7 @@ class SurfaceSway {
     this.speed = speed;
     this.gustLength = gustLength;
     this.turbulence = turbulence;
+    this.meshUp = meshUp;
   }
 
   /// The farthest a point moves, in world units. Bounds grow by it, so more of
@@ -62,9 +72,28 @@ class SurfaceSway {
   double _height = 1.0;
   set height(double value) => _height = _positive(value, 'height');
 
-  /// Where the wind blows to, along x and z. Its length does not matter, and
+  /// Where the wind blows to over the ground, along x and z, or along x and y
+  /// when [upAxis] is [SurfaceSwayUpAxis.z]. Its length does not matter, and
   /// nothing moves when it is zero.
   Vector2 direction;
+
+  /// Which way is up in the world. The wind blows across it.
+  SurfaceSwayUpAxis upAxis;
+
+  /// The direction in the mesh that points up, or null to measure heights along
+  /// the world's up.
+  ///
+  /// Heights are then measured from the ground plane of the mesh, which the
+  /// transform of its node or instance may slant. Skinned meshes take it as a
+  /// direction in the world.
+  Vector3? get meshUp => _meshUp?.clone();
+  Vector3? _meshUp;
+  set meshUp(Vector3? value) {
+    if (value != null && !(value.length2 > 0.0 && value.length2.isFinite)) {
+      throw ArgumentError.value(value, 'meshUp', 'must be a direction');
+    }
+    _meshUp = value?.normalized();
+  }
 
   /// How often a gust passes, in radians a second.
   double get speed => _speed;
@@ -102,7 +131,7 @@ class SurfaceSway {
   @internal
   double get reach => direction.length2 > 0.0 ? strength : 0.0;
 
-  /// Writes the shape and the wind that `surface_sway.glsl` reads.
+  /// Writes the shape, the wind and the up direction that `surface_sway.glsl` reads.
   @internal
   void pack(Float32List out, int at) {
     final length = direction.length;
@@ -114,12 +143,16 @@ class SurfaceSway {
       ..[at + 4] = length > 0.0 ? direction.x / length : 0.0
       ..[at + 5] = length > 0.0 ? direction.y / length : 0.0
       ..[at + 6] = speed
-      ..[at + 7] = 2.0 * math.pi / gustLength;
+      ..[at + 7] = 2.0 * math.pi / gustLength
+      ..[at + 8] = _meshUp?.x ?? 0.0
+      ..[at + 9] = _meshUp?.y ?? 0.0
+      ..[at + 10] = _meshUp?.z ?? 0.0
+      ..[at + 11] = upAxis == SurfaceSwayUpAxis.z ? 1.0 : 0.0;
   }
 
   /// The floats [pack] writes.
   @internal
-  static const int packedFloats = 8;
+  static const int packedFloats = 12;
 
   /// The seconds the scene being drawn has ticked for.
   @internal
@@ -170,6 +203,10 @@ class SurfaceSwayStage extends FmatMaterial {
       ..setVec4(
         'sway_wind',
         Vector4.fromFloat32List(Float32List.sublistView(_packed, 4)),
+      )
+      ..setVec4(
+        'sway_up',
+        Vector4.fromFloat32List(Float32List.sublistView(_packed, 8)),
       )
       ..setFloat('sway_time', SurfaceSway.sceneSeconds);
   }
