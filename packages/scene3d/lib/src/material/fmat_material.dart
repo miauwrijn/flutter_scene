@@ -795,6 +795,7 @@ class FmatMaterial extends Material implements HotReloadableFmat {
       receivesContactShadows: receivesContactShadows,
       receivesShadows: drawReceivesShadows,
       isInDepthPrepass: depthPrepassParticipates,
+      combinesLights: drawsCombinedLights(lighting),
     );
     // radiance_blend.zw [162]/[163]: this item's punctual-light slice
     // (count, offset) into the per-frame light-index buffer.
@@ -1203,6 +1204,7 @@ class FmatMaterial extends Material implements HotReloadableFmat {
           bindEnvironment: _environmentLighting,
           bindShadows: !usesNoShadowVariant(lighting),
           bindDiffuseSh: !lightmap,
+          combinesLights: drawsCombinedLights(lighting),
           cubeShader: usesRadianceCubeVariant(lighting),
         );
         if (lightmap) {

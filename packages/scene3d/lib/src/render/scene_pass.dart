@@ -17,6 +17,7 @@ import 'package:scene3d/src/node.dart';
 import 'package:scene3d/src/render/projection_params.dart';
 import 'package:scene3d/src/render/punctual_lights.dart';
 import 'package:scene3d/src/render/render_pass_compat.dart';
+import 'package:scene3d/src/render/combined_lights.dart';
 import 'package:scene3d/src/render/depth_prepass.dart';
 import 'package:scene3d/src/render/display_referred_pass.dart';
 import 'package:scene3d/src/render/irradiance_field.dart';
@@ -101,6 +102,7 @@ class ScenePass extends RenderGraphPass {
     bool ssaoBentNormals = false,
     bool ssaoContactShadows = false,
     bool sunShadowMask = false,
+    bool combinesLights = false,
     bool ssaoIndirectLight = false,
     IrradianceFieldBinding? irradianceField,
     SurfaceCacheBinding? surfaceCache,
@@ -174,6 +176,7 @@ class ScenePass extends RenderGraphPass {
        _ssaoBentNormals = ssaoBentNormals,
        _ssaoContactShadows = ssaoContactShadows,
        _sunShadowMask = sunShadowMask,
+       _combinesLights = combinesLights,
        _ssaoIndirectLight = ssaoIndirectLight,
        _irradianceField = irradianceField,
        _surfaceCache = surfaceCache,
@@ -221,6 +224,7 @@ class ScenePass extends RenderGraphPass {
   final bool _ssaoBentNormals;
   final bool _ssaoContactShadows;
   final bool _sunShadowMask;
+  final bool _combinesLights;
   final bool _ssaoIndirectLight;
   final IrradianceFieldBinding? _irradianceField;
   final SurfaceCacheBinding? _surfaceCache;
@@ -543,6 +547,18 @@ class ScenePass extends RenderGraphPass {
       planarReflectionsSuppressed: _suppressPlanarReflections,
       surfaceDebugViews: _debugView?.drawsSurfaceViews ?? false,
     );
+    if (_combinesLights) {
+      final linearDepth = context.blackboard.get<gpu.Texture>(
+        kLinearDepthBlackboardKey,
+      );
+      if (linearDepth != null) {
+        lighting.combinedLights = encodeCombinedLights(
+          context,
+          lighting,
+          linearDepth,
+        );
+      }
+    }
     // TODO(lighting-features-passes): skip the occlusion pass and irradiance
     // field updates for a compiled-out feature, whose output nothing reads.
     debugWarnCompiledOutLightingFeatures(

@@ -2130,6 +2130,11 @@ class Lighting {
   /// Number of valid roughness bands in [filteredSceneColor].
   int transmissionFilterBandCount;
 
+  /// The punctual lights summed for each pixel (see `encodeCombinedLights`), or
+  /// null when the materials go through them.
+  @internal
+  gpu.Texture? combinedLights;
+
   /// Camera world position and normalized basis directions for this view,
   /// letting a material compute its fragment's planar view depth
   /// (`dot(worldPos - cameraPosition, cameraForward)`) to compare against

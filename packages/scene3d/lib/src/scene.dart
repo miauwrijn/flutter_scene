@@ -2756,6 +2756,19 @@ base class Scene implements SceneGraph {
   /// they were, but a page drawn later shows them where they are by then.
   VirtualShadowMap? virtualShadowMap;
 
+  /// Whether the point and spot lights that reach a pixel are summed before the
+  /// opaque surfaces are drawn, shadows included, so a material shades one light
+  /// however many there are.
+  ///
+  /// The sum is taken at half the view's size. A surface gets the light of all of
+  /// them from the direction of the strongest one, so the smaller highlights are
+  /// lost, and a material with a `Light()` hook sees that one light. Materials
+  /// with [Material.readsCombinedLights] off keep every light. It takes a view
+  /// whose depth prepass writes normals (as the surface cache and screen-space
+  /// reflections do) and a scene without area lights; any other shades as if this
+  /// were off.
+  bool combinesLights = false;
+
   /// How the scene draws its [VirtualGeometry]. On by default, and free while
   /// the scene holds none.
   final VirtualGeometrySettings virtualGeometry = VirtualGeometrySettings();
@@ -6399,6 +6412,15 @@ base class Scene implements SceneGraph {
         !wantIndirectLight &&
         excludeNodes == null &&
         (wantSsr || wantCustomNormals || wantSurfaceCache);
+    // The same goes for the lights summed for each pixel.
+    final wantCombinedLights =
+        combinesLights &&
+        projectionValid &&
+        !isEnvironmentCapture &&
+        !enableMsaa &&
+        !wantIndirectLight &&
+        excludeNodes == null &&
+        (wantSsr || wantCustomNormals || wantSurfaceCache);
     IrradianceFieldBinding? irradianceBinding;
     SurfaceCacheBinding? surfaceCacheBinding;
     if (projectionValid) {
@@ -6700,6 +6722,7 @@ base class Scene implements SceneGraph {
         ssaoBentNormals: ambientOcclusionCarriesBentNormals(ambientOcclusion),
         ssaoContactShadows: wantContactShadows && projectionValid,
         sunShadowMask: wantSunShadowMask,
+        combinesLights: wantCombinedLights,
         ssaoIndirectLight: wantIndirectLight && projectionValid,
         irradianceField: irradianceBinding,
         surfaceCache: surfaceCacheBinding,

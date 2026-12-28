@@ -481,6 +481,23 @@ abstract class Material {
   // them.
   bool receivesContactShadows = true;
 
+  /// Whether this material may shade the point and spot lights as one light,
+  /// where the scene sums them (`Scene.combinesLights`). Defaults to true.
+  ///
+  /// The sum only has the light on the side of the surface that is seen, so turn
+  /// it off for a material that lamps shine through.
+  bool readsCombinedLights = true;
+
+  /// Whether this draw shades `Lighting.combinedLights`, which holds what the
+  /// depth prepass covered.
+  @internal
+  bool drawsCombinedLights(Lighting lighting) =>
+      lighting.combinedLights != null &&
+      readsCombinedLights &&
+      drawReceivesShadows &&
+      lightChannelMask == 0xFF &&
+      depthPrepassParticipates;
+
   /// Whether this material cross-fades between levels of detail. An opaque
   /// draw of one that is mid-fade takes the coverage pre-draw, which dithers
   /// it against the adjacent level. The built-in lit and unlit materials do.

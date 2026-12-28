@@ -22,6 +22,8 @@ uniform FragInfo {
   // froxel mode). w: the froxel depth-slice bias (see froxel_grid). (Reuses
   // the first of the once-diffuse-SH slots, which are unused now that SH is
   // sampled from sh_coefficients.)
+  // y is negative when punctual_index holds the lights already summed instead
+  // (combined_light.glsl), whose size is then -y and z.
   highp vec4 punctual_dims;
   // Shadow atlas placement (more of the unused SH region). x: the spot plus
   // point-shadow tile count (0 disables both; each light's tiles and shadow
