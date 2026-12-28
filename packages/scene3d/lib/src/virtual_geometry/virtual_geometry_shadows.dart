@@ -1,7 +1,6 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:scene_core/src/base/foundation.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 
 import 'package:scene3d/src/render/frame_transients.dart';
@@ -34,7 +33,8 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
   final VirtualGeometryShadowGpu _passes;
   // The items in the order of their instances in the tables.
   Map<RenderItem, int> _items = Map.identity();
-  Uint32List _flags = Uint32List(0);
+  // The flags of each item.
+  Uint32List _words = Uint32List(0);
   bool _isPlaced = false;
   (double, double)? _detail;
   bool _isReading = false;
@@ -140,12 +140,14 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
     }
   }
 
+  // The flags take a word per instance and there can be many, so they are only
+  // written when those of an item changed.
   void _updateFlags(bool Function(RenderItem) isMoving) {
-    final flags = Uint32List(
-      _items.values.fold(0, (total, count) => total + count),
-    );
-    var at = 0;
-    _items.forEach((item, count) {
+    if (_words.length != _items.length) _words = Uint32List(_items.length);
+    var changed = !_isPlaced;
+    var index = 0;
+    var total = 0;
+    for (final MapEntry(key: item, value: count) in _items.entries) {
       final geometry = item.geometry as ClusterGeometry;
       final word = VirtualGeometryShadowGpu.flagsOf(
         lightChannels: item.lightChannelMask,
@@ -159,10 +161,20 @@ class VirtualGeometryShadows implements VirtualShadowPageCaster {
             item.material.renderCullMode == gpu.CullMode.none,
         isMasked: geometry.mask != null,
       );
-      flags.fillRange(at, at += count, word);
-    });
-    if (_isPlaced && listEquals(flags, _flags)) return;
-    _flags = flags;
+      if (_words[index] != word) {
+        _words[index] = word;
+        changed = true;
+      }
+      index++;
+      total += count;
+    }
+    if (!changed) return;
+    final flags = Uint32List(total);
+    index = 0;
+    var at = 0;
+    for (final count in _items.values) {
+      flags.fillRange(at, at += count, _words[index++]);
+    }
     _isPlaced = true;
     _passes.setInstanceFlags(flags);
   }
