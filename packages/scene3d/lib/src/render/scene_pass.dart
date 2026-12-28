@@ -589,7 +589,11 @@ class ScenePass extends RenderGraphPass {
     );
     final excluded = _excludeNodes;
     void submitItem(RenderItem item) {
-      if (excluded != null && isNodeExcluded(item.sourceNode, excluded)) {
+      // The encoder drops an item of another layer, so only one of this layer
+      // is worth the walk up to its root.
+      if (excluded != null &&
+          (item.layers & _layerMask) != 0 &&
+          isNodeExcluded(item.sourceNode, excluded)) {
         return;
       }
       encoder.submit(item);

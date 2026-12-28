@@ -1763,7 +1763,10 @@ base class Scene implements SceneGraph {
       sunShadow,
       spotShadowFrame,
       pointShadowFrame,
-      hasColoredShadowCasters: _sceneHasColoredShadowCasters(),
+      // Only the cascades have tiles for them.
+      hasColoredShadowCasters:
+          sunShadow == DirectionalShadowState.active &&
+          _sceneHasColoredShadowCasters(),
       virtualShadowBlock: virtualShadowBlock,
       deviceMaxDimension: () => gpu.gpuContext.maxTextureSize,
     );
@@ -5625,21 +5628,11 @@ base class Scene implements SceneGraph {
         : null;
     final onDemandShadows =
         light != null && light.shadowRefreshMode == ShadowRefreshMode.onDemand;
-    var hasColoredShadowCasters = false;
-    for (final item in renderScene.items) {
-      if (item.visible &&
-          item.castsShadows &&
-          !item.material.isOpaque() &&
-          item.material.shadowTransmissionColor != null) {
-        hasColoredShadowCasters = true;
-        break;
-      }
-    }
     final useColoredShadowTransmission =
         light != null &&
         virtualShadowBlock == null &&
         usesColoredShadowTransmission(
-          hasColoredCasters: hasColoredShadowCasters,
+          hasColoredCasters: _sceneHasColoredShadowCasters(),
           filter: light.shadowFilter,
           compiledOut: compiledOutLightingFeatures,
         );

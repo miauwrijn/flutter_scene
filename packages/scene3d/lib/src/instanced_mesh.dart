@@ -529,10 +529,11 @@ class InstancedMesh implements MeshDrawSource {
     final base = geometry.localBounds;
     if (base == null || _instances.isEmpty) return null;
     Aabb3? result;
+    final transformed = Aabb3();
     for (final transform in _instances) {
-      final transformed = Aabb3.copy(base)..transform(transform);
+      base.transformed(transform, transformed);
       if (result == null) {
-        result = transformed;
+        result = Aabb3.copy(transformed);
       } else {
         result.hull(transformed);
       }

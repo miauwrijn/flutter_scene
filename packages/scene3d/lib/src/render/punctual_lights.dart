@@ -959,7 +959,8 @@ class PunctualLightBuffer {
     // center, directionals first since distance never attenuates them), so
     // the dropped excess is always the least visible.
     final records = <int>[];
-    final shared = <String, (int, int)>{};
+    // The runs so far, by a hash of their rows.
+    final shared = <int, List<(int, int)>>{};
     final table = List<(int, int)>.filled(froxelCount, (0, 0));
     final center = Vector3.zero();
     for (var i = 0; i < froxelCount; i++) {
@@ -990,12 +991,32 @@ class PunctualLightBuffer {
         list.sort((a, b) => distanceSq(a).compareTo(distanceSq(b)));
       }
       final count = math.min(list.length, maxPerFroxel);
-      final key = list.take(count).join(',');
-      table[i] = shared.putIfAbsent(key, () {
-        final offset = froxelCount + records.length;
-        records.addAll(list.take(count));
-        return (offset, count);
-      });
+      var hash = count;
+      for (var k = 0; k < count; k++) {
+        hash = (hash * 31 + list[k]) & 0x3FFFFFFF;
+      }
+      final alike = shared[hash] ??= [];
+      (int, int)? run;
+      for (final (offset, length) in alike) {
+        if (length != count) continue;
+        final first = offset - froxelCount;
+        var k = 0;
+        while (k < count && records[first + k] == list[k]) {
+          k++;
+        }
+        if (k == count) {
+          run = (offset, length);
+          break;
+        }
+      }
+      if (run == null) {
+        run = (froxelCount + records.length, count);
+        for (var k = 0; k < count; k++) {
+          records.add(list[k]);
+        }
+        alike.add(run);
+      }
+      table[i] = run;
     }
 
     final total = froxelCount + records.length;
