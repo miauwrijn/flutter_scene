@@ -676,6 +676,63 @@ void main() {
     _expectSameMotion(clusters, await motion());
   });
 
+  test('reports no motion for a node that has stopped', () async {
+    final other = Node(
+      mesh: Mesh(ball, red()),
+      localTransform: vm.Matrix4.translationValues(-0.9, 0, 0)
+        ..scaleByDouble(0.6, 0.6, 0.6, 1),
+    );
+    scene.add(other);
+    final reader = _VelocityReader();
+    scene.addRenderPass(reader);
+
+    Future<Float32List> motion() async {
+      node.localTransform = vm.Matrix4.translationValues(0.6, 0, 0);
+      await settled();
+      node.localTransform = vm.Matrix4.translationValues(0.7, 0, 0);
+      await draw();
+      other.localTransform = other.localTransform.clone()
+        ..translateByDouble(0.1, 0, 0, 1);
+      return reader.draw(scene, camera);
+    }
+
+    final clusters = await motion();
+    other.localTransform = other.localTransform.clone()
+      ..translateByDouble(-0.1, 0, 0, 1);
+    scene.virtualGeometry.enabled = false;
+    _expectSameMotion(clusters, await motion());
+  });
+
+  test('matches after instances came and went for many frames', () async {
+    scene.remove(node);
+    Node patch(int count, double x, double y) {
+      final copies = InstancedMesh(geometry: ball, material: red());
+      for (var i = 0; i < count; i++) {
+        copies.addInstance(
+          vm.Matrix4.translationValues(x + (i % 4) * 0.25, y + i ~/ 4 * 0.25, 0)
+            ..scaleByDouble(0.12, 0.12, 0.12, 1),
+        );
+      }
+      return Node()..addComponent(InstancedMeshComponent(copies));
+    }
+
+    scene.add(patch(60, 30, 0));
+    final random = math.Random(3);
+    final shown = <Node>[];
+    for (var frame = 0; frame < 60; frame++) {
+      if (shown.length > 5) scene.remove(shown.removeAt(random.nextInt(5)));
+      final added = patch(
+        4 + random.nextInt(8),
+        random.nextDouble() * 1.6 - 1.4,
+        random.nextDouble() * 1.4 - 1,
+      );
+      shown.add(added);
+      scene.add(added);
+      await draw();
+    }
+    await expectMatch(share: 0.04);
+  });
+
   group('that sways', () {
     void stopAt(double seconds) {
       isStopped = true;

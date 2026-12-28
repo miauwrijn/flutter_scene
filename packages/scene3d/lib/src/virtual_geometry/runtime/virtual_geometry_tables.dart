@@ -1309,11 +1309,30 @@ class VirtualGeometryTables {
     return run.first;
   }
 
+  /// Puts [texels] over the rows from [first] on, which are as many.
+  void rewriteInstanceBlock(int first, Float32List texels) {
+    const floats = instanceTexels * 4;
+    final n = texels.length ~/ floats;
+    drawableCount -= _drawablesIn(first, n);
+    instancedTriangles -= _trianglesIn(first, n);
+    _instances._d.setAll(first * floats, texels);
+    _wrote(first, n);
+    drawableCount += _drawablesIn(first, n);
+    instancedTriangles += _trianglesIn(first, n);
+  }
+
   /// Marks the [count] rows from [first] dead.
-  void freeInstanceBlock(int first, int count) {
+  ///
+  /// [size] is what they add to [drawableCount] and [instancedTriangles], for
+  /// rows whose mesh may be gone by now.
+  void freeInstanceBlock(
+    int first,
+    int count, {
+    ({int drawables, int triangles})? size,
+  }) {
     if (count <= 0) return;
-    drawableCount -= _drawablesIn(first, count);
-    instancedTriangles -= _trianglesIn(first, count);
+    drawableCount -= size?.drawables ?? _drawablesIn(first, count);
+    instancedTriangles -= size?.triangles ?? _trianglesIn(first, count);
     for (var i = first; i < first + count; i++) {
       _instances.set(i * instanceTexels * 4 + 12, kindDead.toDouble());
     }
