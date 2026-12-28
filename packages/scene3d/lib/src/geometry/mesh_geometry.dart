@@ -4,6 +4,7 @@ import 'package:scene_core/src/base/foundation.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:vector_math/vector_math.dart';
 
+import 'package:scene3d/src/off_heap.dart';
 import 'package:scene3d/src/geometry/geometry.dart';
 import 'package:scene3d/src/geometry/interleaved_layout.dart';
 import 'package:scene3d/src/geometry/mesh_data.dart';
@@ -633,7 +634,6 @@ class MeshGeometry extends UnskinnedGeometry {
     _indexed = indices != null;
     if (indices != null) {
       final packed = InterleavedLayoutAdapter.packIndices(indices);
-      indexBytes = ByteData.sublistView(packed.bytes);
       // The same bytes again, as the integer list they already are, so the
       // upload keeps their element type; see Geometry._uploadStreams.
       indexUpload = InterleavedLayoutAdapter.indexUploadView(
@@ -641,7 +641,10 @@ class MeshGeometry extends UnskinnedGeometry {
         is32Bit: packed.is32Bit,
       );
       indexType = packed.is32Bit ? gpu.IndexType.int32 : gpu.IndexType.int16;
-      if (retainCpuData) _packedIndexBytes = packed.bytes;
+      if (retainCpuData) {
+        final kept = _packedIndexBytes = uint8OffHeap(packed.bytes);
+        indexBytes = ByteData.sublistView(kept);
+      }
       _packedIndices32Bit = packed.is32Bit;
     }
     // The caller's own arrays, so an attribute it left out binds a shared
@@ -902,6 +905,14 @@ class MeshGeometry extends UnskinnedGeometry {
     _cpuTangents = tangents != null
         ? Float32List.fromList(tangents)
         : Float32List(vertexCount * 4);
+    // An updatable mesh may be rebuilt every frame, which would only copy twice.
+    if (isUpdatable) return;
+    _cpuPositions = float32OffHeap(_cpuPositions);
+    _cpuNormals = float32OffHeap(_cpuNormals);
+    _cpuTexCoords = float32OffHeap(_cpuTexCoords);
+    _cpuTexCoords1 = float32OffHeap(_cpuTexCoords1);
+    _cpuColors = float32OffHeap(_cpuColors);
+    _cpuTangents = float32OffHeap(_cpuTangents);
   }
 
   void _recomputeBounds() {
