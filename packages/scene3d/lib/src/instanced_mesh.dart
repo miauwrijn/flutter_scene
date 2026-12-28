@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:scene_core/src/base/foundation.dart';
 import 'package:scene3d/src/fmat/fmat_ast.dart';
 import 'package:scene3d/src/geometry/geometry.dart';
+import 'package:scene3d/src/instance_store.dart';
 import 'package:scene3d/src/material/instance_attributes.dart';
 import 'package:scene3d/src/material/material.dart';
 import 'package:scene3d/src/mesh_draw.dart';
@@ -58,10 +59,10 @@ class InstancedMesh implements MeshDrawSource {
   @override
   MeshDrawSelector? drawSelector;
 
-  final List<Matrix4> _instances = [];
-  final List<Vector4> _colors = [];
-  final List<double> _drawDistances = [];
-  final List<bool> _windingFlipped = [];
+  final InstanceStore _store = InstanceStore();
+  late final List<Matrix4> _instances = _store.transforms;
+  late final List<Vector4> _colors = _store.colors;
+  late final List<double> _drawDistances = _store.drawDistances;
   List<Matrix4>? _instanceUpdateView;
 
   Aabb3? _boundsCache;
@@ -196,23 +197,55 @@ class InstancedMesh implements MeshDrawSource {
     double drawDistance = 0.0,
   }) {
     _checkDrawDistance(drawDistance);
-    _instances.add(transform.clone());
-    _colors.add((color ?? _white).clone());
-    _drawDistances.add(drawDistance);
-    _windingFlipped.add(transform.determinant() < 0);
+    _store.addAll(
+      transform.storage,
+      colors: color?.storage,
+      drawDistances: drawDistance == 0 ? null : [drawDistance],
+    );
+    _added();
+    return _instances.length - 1;
+  }
+
+  /// Adds many instances at once and returns the index of the first.
+  ///
+  /// [transforms] holds 16 floats for each, column-major like
+  /// [Matrix4.storage]. [colors] holds their linear RGBA multipliers, white
+  /// when omitted, and [drawDistances] what [setInstanceDrawDistance] takes.
+  /// The values are copied.
+  int addInstances(
+    Float32List transforms, {
+    Float32List? colors,
+    List<double>? drawDistances,
+  }) {
+    final count = transforms.length ~/ 16;
+    void check(String name, int length, int expected) {
+      if (length == expected) return;
+      throw ArgumentError('$name has $length values, not $expected');
+    }
+
+    check('transforms', transforms.length, count * 16);
+    if (colors != null) check('colors', colors.length, count * 4);
+    if (drawDistances != null) {
+      check('drawDistances', drawDistances.length, count);
+      drawDistances.forEach(_checkDrawDistance);
+    }
+    final first = _instances.length;
+    _store.addAll(transforms, colors: colors, drawDistances: drawDistances);
+    _added();
+    return first;
+  }
+
+  void _added() {
     _growAttributeStorage();
     _boundsDirty = true;
     _markFullDirty();
     _revision++;
-    return _instances.length - 1;
   }
-
-  static final Vector4 _white = Vector4(1, 1, 1, 1);
 
   /// Replaces the transform of the instance at [index].
   void setInstanceTransform(int index, Matrix4 transform) {
-    _instances[index].setFrom(transform);
-    _windingFlipped[index] = transform.determinant() < 0;
+    _instances[index] = transform;
+    _store.updateFlipped(index, index + 1);
     _boundsDirty = true;
     _markDirtyRange(index, index + 1);
     _revision++;
@@ -230,11 +263,7 @@ class InstancedMesh implements MeshDrawSource {
     try {
       update(_instanceUpdateView ??= UnmodifiableListView<Matrix4>(_instances));
     } finally {
-      if (recomputeWinding) {
-        for (var i = 0; i < _instances.length; i++) {
-          _windingFlipped[i] = _instances[i].determinant() < 0;
-        }
-      }
+      if (recomputeWinding) _store.updateFlipped(0, _instances.length);
       _boundsDirty = true;
       _markFullDirty();
       _revision++;
@@ -265,11 +294,7 @@ class InstancedMesh implements MeshDrawSource {
         update(i, _instances[i]);
       }
     } finally {
-      if (recomputeWinding) {
-        for (var i = start; i < end; i++) {
-          _windingFlipped[i] = _instances[i].determinant() < 0;
-        }
-      }
+      if (recomputeWinding) _store.updateFlipped(start, end);
       _boundsDirty = true;
       _markDirtyRange(start, end);
       _revision++;
@@ -278,7 +303,7 @@ class InstancedMesh implements MeshDrawSource {
 
   /// Replaces the color multiplier of the instance at [index].
   void setInstanceColor(int index, Vector4 color) {
-    _colors[index].setFrom(color);
+    _colors[index] = color;
     _markDirtyRange(index, index + 1);
     _revision++;
   }
@@ -384,10 +409,7 @@ class InstancedMesh implements MeshDrawSource {
       _attributeUsed -= floats;
       _attributeView = null;
     }
-    _instances.removeAt(index);
-    _colors.removeAt(index);
-    _drawDistances.removeAt(index);
-    _windingFlipped.removeAt(index);
+    _store.removeAt(index);
     _boundsDirty = true;
     _markFullDirty();
     _revision++;
@@ -395,10 +417,7 @@ class InstancedMesh implements MeshDrawSource {
 
   /// Removes every instance.
   void clearInstances() {
-    _instances.clear();
-    _colors.clear();
-    _drawDistances.clear();
-    _windingFlipped.clear();
+    _store.clear();
     _attributeUsed = 0;
     _attributeView = null;
     _boundsDirty = true;
@@ -505,7 +524,7 @@ class InstancedMesh implements MeshDrawSource {
 
   /// Per-instance local winding parity matching [instances].
   @internal
-  List<bool> get windingFlipped => _windingFlipped;
+  List<bool> get windingFlipped => _store.flipped;
 
   /// Changes whenever instance data changes.
   @internal
