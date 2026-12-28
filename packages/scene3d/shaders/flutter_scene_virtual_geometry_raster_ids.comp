@@ -19,6 +19,7 @@ const int kModeIds = 2;
 const int kModeTileDepth = 3;
 const int kModeTileIds = 4;
 const int kModeEarlyDepth = 5;
+const int kModeForget = 6;
 
 uniform GeometryRasterIds {
   // x the mode, y the frame's stamp.
@@ -38,6 +39,34 @@ void DrawPixel(int at, float dist, uint id) {
   int word = DepthWord(at);
   if (dist <= uintBitsToFloat(screen.d[word]) * 1.00001) {
     screen.d[IdWord(at)] = id;
+  }
+}
+
+// Where a large triangle notes that it won a pixel: in the bits of its cluster,
+// or with the frame's stamp where [bit] is 0.
+struct WonMark {
+  int word;
+  uint bit;
+};
+
+WonMark HardwareMark(int slot, int triangle) {
+  return WonMark(HardwareWonBitsWord(slot) + (triangle >> 5),
+                 1u << uint(triangle & 31));
+}
+
+WonMark BigMark(int slot) { return WonMark(BigWonWord(slot), 0u); }
+
+bool HasWon(WonMark mark) {
+  uint word = state.n[mark.word];
+  return mark.bit != 0u ? (word & mark.bit) != 0u
+                        : word == uint(id_pass.info.y + 0.5);
+}
+
+void NoteWon(WonMark mark) {
+  if (mark.bit != 0u) {
+    atomicOr(state.n[mark.word], mark.bit);
+  } else {
+    state.n[mark.word] = uint(id_pass.info.y + 0.5);
   }
 }
 
@@ -155,7 +184,8 @@ void ClipToTile(int tile, int across) {
 }
 
 // Draws the triangle that was set up, a lane to a row.
-void RasterLarge(bool ids, uint id, int lane, int won_word) {
+void RasterLarge(bool ids, uint id, int lane, WonMark mark) {
+  bool won = false;
   for (int s = 0; s < large_count; s++) {
     vec2 a = large_corner[s * 3], b = large_corner[s * 3 + 1],
          c = large_corner[s * 3 + 2];
@@ -191,11 +221,12 @@ void RasterLarge(bool ids, uint id, int lane, int won_word) {
         uint bits = floatBitsToUint(dist);
         int word = DepthWord(at);
         if (bits < screen.d[word] && bits < atomicMin(screen.d[word], bits)) {
-          state.n[won_word] = uint(id_pass.info.y + 0.5);
+          won = true;
         }
       }
     }
   }
+  if (won) NoteWon(mark);
 }
 
 // Draws the ids of the small triangles, from batches of clusters.
@@ -266,14 +297,14 @@ void RasterSoftwareIds(int lane, int groups, uint stamp) {
   }
 }
 
-void RasterTiles(bool ids, int lane, int groups, uint stamp) {
+void RasterTiles(bool ids, int lane, int groups) {
   int count = min(int(counts.n[kCountTiles]), kTileCapacity);
   for (int i = int(gl_WorkGroupID.x); i < count; i += groups) {
     int tile = kFirstTile + i * 4;
     uint source = counters.n[tile], triangle = counters.n[tile + 1];
     bool is_big = (source >> 31u) != 0u;
     int slot = int(source & 0x7FFFFFFFu);
-    int won_word = is_big ? BigWonWord(slot) : HardwareWonWord(slot);
+    WonMark mark = is_big ? BigMark(slot) : HardwareMark(slot, int(triangle));
     uint id = is_big ? kIdBig | uint(slot)
                      : kIdHardware | (uint(slot) << 7) | triangle;
     if (lane == 0) {
@@ -288,7 +319,7 @@ void RasterTiles(bool ids, int lane, int groups, uint stamp) {
                     ClusterTexel(int(e.y + 0.5) * kClusterTexels + 3).z) +
                 int(triangle);
       }
-      if (ids && state.n[won_word] != stamp) {
+      if (ids && !HasWon(mark)) {
         large_count = 0;
       } else {
         SetUpLarge(drawable, first);
@@ -296,17 +327,17 @@ void RasterTiles(bool ids, int lane, int groups, uint stamp) {
       }
     }
     barrier();
-    RasterLarge(ids, id, lane, won_word);
+    RasterLarge(ids, id, lane, mark);
     barrier();
   }
 }
 
 // Draws the triangle that was set up, or lists its tiles.
 void DrawEntry(bool ids, uint id, uint source, uint triangle, int lane,
-               int won_word) {
+               WonMark mark) {
   vec4 box = LargeBox();
   if (box.z * box.w <= kSplitArea) {
-    RasterLarge(ids, id, lane, won_word);
+    RasterLarge(ids, id, lane, mark);
   } else if (!ids) {
     ListTiles(source, triangle, lane);
   }
@@ -322,11 +353,17 @@ void main() {
     return;
   }
   if (mode == kModeTileDepth || mode == kModeTileIds) {
-    RasterTiles(mode == kModeTileIds, lane, groups, stamp);
+    RasterTiles(mode == kModeTileIds, lane, groups);
+    return;
+  }
+  int listed = min(int(counts.n[kCountHardware]), int(view.counts.w));
+  if (mode == kModeForget) {
+    for (int i = int(gl_GlobalInvocationID.x); i < listed; i += groups * 64) {
+      for (int w = 0; w < 4; w++) state.n[HardwareWonBitsWord(i) + w] = 0u;
+    }
     return;
   }
   bool ids = mode == kModeIds;
-  int listed = min(int(counts.n[kCountHardware]), int(view.counts.w));
   int from = mode == kModeDepth ? int(counts.n[kCountHardwareEarly]) : 0;
   // A workgroup to a triangle, with room for 128 in each cluster.
   for (int i = from * 128 + int(gl_WorkGroupID.x); i < listed * 128;
@@ -335,28 +372,28 @@ void main() {
     vec4 e = lists.t[HardwareList() + slot];
     vec4 info = ClusterTexel(int(e.y + 0.5) * kClusterTexels + 3);
     if (t >= int(info.w + 0.5)) continue;
-    int won_word = HardwareWonWord(slot);
+    WonMark mark = HardwareMark(slot, t);
     if (lane == 0) {
       SetUpEntry(int(e.x + 0.5), UnpackIndex(info.z) + t, ids,
-                 state.n[won_word] == stamp);
+                 HasWon(mark));
     }
     barrier();
     DrawEntry(ids, kIdHardware | (uint(slot) << 7) | uint(t), uint(slot),
-              uint(t), lane, won_word);
+              uint(t), lane, mark);
     barrier();
   }
   if (mode == kModeEarlyDepth) return;
   int count = min(int(counts.n[kCountBig]), kBigCapacity);
   for (int i = int(gl_WorkGroupID.x); i < count; i += groups) {
-    int won_word = BigWonWord(i);
+    WonMark mark = BigMark(i);
     if (lane == 0) {
       SetUpEntry(int(counters.n[kFirstBig + 2 * i]),
                  int(counters.n[kFirstBig + 2 * i + 1]), ids,
-                 state.n[won_word] == stamp);
+                 HasWon(mark));
     }
     barrier();
     DrawEntry(ids, kIdBig | uint(i), 0x80000000u | uint(i), 0u, lane,
-              won_word);
+              mark);
     barrier();
   }
 }

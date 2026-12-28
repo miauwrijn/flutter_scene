@@ -13,8 +13,13 @@ void DrawBigTriangle(int drawable, int triangle);
 // Whether geometry between these depths may still change a pixel.
 bool MayDraw(int at, float nearest, float farthest);
 
-// The most pixels in the box of a triangle that one lane draws.
-const float kLargeBox = 1024.0;
+// The most pixels in the box of a triangle that one lane draws. A cluster whose
+// triangles are small enough for a lane each has some twice as wide as their
+// mean, which are not to be started here only to be passed on.
+float MostLanePixels() {
+  float edge = 2.0 * clamp(view.rule.w, 16.0, 32.0);
+  return edge * edge;
+}
 
 // Draws a triangle between world positions. False when its box holds more than
 // most pixels.
@@ -81,7 +86,7 @@ void RasterTriangle(int drawable, int triangle, uint id) {
     vec4 p0, p1;
     corners[c] = CornerAt(drawable, triangle, c, uvs[c], p0, p1);
   }
-  if (!RasterCorners(drawable, triangle, corners, uvs, mask, kLargeBox, id)) {
+  if (!RasterCorners(drawable, triangle, corners, uvs, mask, MostLanePixels(), id)) {
     DrawBigTriangle(drawable, triangle);
   }
 }

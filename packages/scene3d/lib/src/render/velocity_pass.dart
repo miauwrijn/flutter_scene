@@ -161,7 +161,9 @@ class VelocityPass extends RenderGraphPass {
     item.previousMorphWeights ?? item.morphWeights!,
   );
 
-  static final Float32List _swayInfo = Float32List(12);
+  static final Float32List _swayInfo = Float32List(
+    SurfaceSway.packedFloats + 4,
+  );
 
   static void _bindSway(
     gpu.RenderPass renderPass,
@@ -170,8 +172,8 @@ class VelocityPass extends RenderGraphPass {
     SurfaceSway sway,
   ) {
     sway.pack(_swayInfo, 0);
-    _swayInfo[8] = SurfaceSway.sceneSeconds;
-    _swayInfo[9] = SurfaceSway.previousSceneSeconds;
+    _swayInfo[SurfaceSway.packedFloats] = SurfaceSway.sceneSeconds;
+    _swayInfo[SurfaceSway.packedFloats + 1] = SurfaceSway.previousSceneSeconds;
     renderPass.bindUniform(
       shader.cachedUniformSlot('VelocitySwayInfo'),
       transients.emplace(ByteData.sublistView(_swayInfo)),

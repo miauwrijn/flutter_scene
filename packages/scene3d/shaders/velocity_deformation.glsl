@@ -34,13 +34,16 @@ vec3 PreviousMorphedPosition(vec3 base_position) {
 uniform VelocitySwayInfo {
   vec4 shape;
   vec4 wind;
+  vec4 up;
   vec4 time;  // x: now, y: the frame before.
 }
 sway_info;
 
-vec3 Swayed(vec3 world_position, vec3 origin, float time) {
-  return world_position + SurfaceSwayOffset(world_position, origin,
-                                            sway_info.shape, sway_info.wind,
-                                            time);
+// model is what placed the mesh.
+vec3 Swayed(vec3 world_position, mat4 model, float time) {
+  return world_position +
+         SurfaceSwayOffset(world_position, model[3].xyz,
+                           SurfaceSwayUp(mat3(model), sway_info.up),
+                           sway_info.shape, sway_info.wind, time);
 }
 #endif

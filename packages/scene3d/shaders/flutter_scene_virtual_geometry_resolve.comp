@@ -104,7 +104,7 @@ mat3 NormalMatrixOf(vec4 r0, vec4 r1, vec4 r2) {
 }
 
 void main() {
-  int i = int(gl_GlobalInvocationID.x);
+  int i = int(gl_GlobalInvocationID.x + gl_WorkGroupID.y * 65535u * 64u);
   int w = int(view.target.x + 0.5), h = int(view.target.y + 0.5);
   if (i >= w * h) return;
   int at_b = resolve.info.w > 0.5 ? 2 * w * h : w * h;

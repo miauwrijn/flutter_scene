@@ -621,7 +621,7 @@ class VirtualGeometryGpu {
   ]);
 
   /// The bytes of a row in the Drawables buffer.
-  static const int drawableBytes = 80;
+  static const int drawableBytes = 96;
 
   /// The floats of the GeometryViewInfo block.
   static const int viewFloats = 56;
@@ -712,7 +712,7 @@ class VirtualGeometryGpu {
     final occludedNodes = buffer('occludedNodes', _occludedNodes * 8);
     final state = buffer(
       'state',
-      (6 * maxSoftwareClusters + maxHardwareClusters + _bigTriangles) * 4,
+      (6 * maxSoftwareClusters + 4 * maxHardwareClusters + _bigTriangles) * 4,
     );
 
     final info = Float32List(viewFloats)
@@ -967,11 +967,11 @@ class VirtualGeometryGpu {
     }
     // All depth comes before the first id, which goes to the triangle at it:
     // the large triangles and their tiles, then the ids of the small ones,
-    // the large ones, and the tiles.
+    // the large ones, and the tiles. The last mode clears which triangles won.
     copyCounts();
     rasterIds(0);
     copyCounts();
-    for (final mode in const [3, 1, 2, 4]) {
+    for (final mode in const [3, 1, 2, 4, 6]) {
       rasterIds(mode);
     }
     if (pieces != null) rasterPieces(2);
@@ -988,9 +988,9 @@ class VirtualGeometryGpu {
     );
     final tileTexels = buffer('tileTexels', tiles * 16);
     pass
-      ..dispatch(
+      ..dispatchItems(
         'Resolve',
-        (pixels + 63) ~/ 64,
+        pixels,
         buffers: {...raster, 'Instances': instances, 'Surface': surface},
         uniforms: {
           ...viewInfo,

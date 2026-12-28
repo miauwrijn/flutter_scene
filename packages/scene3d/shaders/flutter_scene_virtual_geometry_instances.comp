@@ -4,6 +4,7 @@
 layout(local_size_x = 64) in;
 #include <virtual_geometry_common.glsl>
 #include <virtual_geometry_tables.glsl>
+#include <surface_sway.glsl>
 
 layout(binding = 10) readonly buffer Instances { vec4 t[]; } instances;
 layout(binding = 2) writeonly buffer Drawables { vec4 t[]; } drawables;
@@ -11,17 +12,28 @@ layout(binding = 9) writeonly buffer AssemblyJobs { vec4 t[]; } jobs;
 layout(binding = 5) buffer Counters { uint n[]; } counters;
 
 
+// What a mesh sways up along, placed by the rows of an instance.
+vec4 SwayUpOf(int mesh, vec4 r0, vec4 r1, vec4 r2) {
+  int material = int(MeshTexel(mesh * kMeshTexels + 1).x + 0.5);
+  return SurfaceSwayUp(
+      mat3(r0.x, r1.x, r2.x, r0.y, r1.y, r2.y, r0.z, r1.z, r2.z),
+      MaterialTexel(material * kMaterialTexels + 3));
+}
+
 void Place(int i) {
   int o = i * kInstanceTexels;
   vec4 r0 = instances.t[o], r1 = instances.t[o + 1], r2 = instances.t[o + 2];
   vec4 info = instances.t[o + 3];
   // A removed instance.
   if (info.x < -0.5) return;
+#ifndef VIRTUAL_GEOMETRY_PAGES
+  // Shadow pages outlast the view they were drawn for, so they take them all.
   float farthest = instances.t[o + 4].w;
   if (farthest > 0.0 &&
       distance(view.eye.xyz, vec3(r0.w, r1.w, r2.w)) > farthest) {
     return;
   }
+#endif
   bool assembly = info.x > 0.5;
   int id = int(info.y + 0.5);
   int mesh =
@@ -42,6 +54,11 @@ void Place(int i) {
     drawables.t[d + 2] = r2;
     drawables.t[d + 3] = vec4(float(i), -1.0 - info.w, float(mesh), 0.0);
     drawables.t[d + 4] = vec4(r0.w, r1.w, r2.w, info.z);
+    // Joints already place the vertices in the world.
+    drawables.t[d + 5] = info.w > 0.5
+        ? SwayUpOf(mesh, vec4(1.0, 0.0, 0.0, 0.0), vec4(0.0, 1.0, 0.0, 0.0),
+                   vec4(0.0, 0.0, 1.0, 0.0))
+        : SwayUpOf(mesh, r0, r1, r2);
   } else {
     atomicAdd(counters.n[kCountDrawablesDropped], 1u);
   }

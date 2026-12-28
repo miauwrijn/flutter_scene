@@ -217,7 +217,7 @@ class VirtualGeometryTables {
   static const int nodeWidth = 8;
 
   /// Texels a material takes in [materialTable].
-  static const int materialTexels = 3;
+  static const int materialTexels = 4;
 
   /// The mask of each material, whether it shows both sides, its height map, and
   /// how it sways.

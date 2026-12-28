@@ -3,6 +3,7 @@
 layout(local_size_x = 64) in;
 #include <virtual_geometry_common.glsl>
 #include <virtual_geometry_tables.glsl>
+#include <surface_sway.glsl>
 
 layout(binding = 10) readonly buffer Instances { vec4 t[]; } instances;
 layout(binding = 9) readonly buffer AssemblyJobs { vec4 t[]; } jobs;
@@ -45,6 +46,10 @@ void VisitItem(int placement, int context, vec4 m0, vec4 m1, vec4 m2,
   drawables.t[d + 3] =
       vec4(float(job_instance), float(placement), float(job_part), 0.0);
   drawables.t[d + 4] = vec4(m0.w, m1.w, m2.w, reach);
+  int material = int(MeshTexel(job_part * kMeshTexels + 1).x + 0.5);
+  drawables.t[d + 5] = SurfaceSwayUp(
+      mat3(m0.x, m1.x, m2.x, m0.y, m1.y, m2.y, m0.z, m1.z, m2.z),
+      MaterialTexel(material * kMaterialTexels + 3));
 }
 
 void main() {

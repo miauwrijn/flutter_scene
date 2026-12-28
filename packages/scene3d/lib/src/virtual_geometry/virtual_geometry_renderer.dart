@@ -95,9 +95,9 @@ class VirtualGeometryRenderer {
       view.dispose(_scene);
       return true;
     });
-    final hasNewSway = _updateSway();
-    if (hasNewSway || !_matches(found)) {
-      _place(found, keepsRows: !hasNewSway);
+    final hasNewReach = _updateSway();
+    if (hasNewReach || !_matches(found)) {
+      _place(found, keepsRows: !hasNewReach);
       _measureMaterials();
     } else if (_buffers!.hasMotion) {
       _buffers!.hasMotion = false;
@@ -275,14 +275,16 @@ class VirtualGeometryRenderer {
             item.skin != null &&
             item.instanceTransforms == null);
 
-  // Takes over the sway of the materials in the tables. True when one changed.
+  // Takes over the sway of the materials in the tables. True when one reaches
+  // another distance, which the rows of its instances hold.
   bool _updateSway() {
-    var changed = false;
+    var changed = false, hasNewReach = false;
     for (final MapEntry(:key, :value) in _materials.entries) {
       final sway = _packedSway(key.material);
       final now = _tables.materials[value.index];
       if (listEquals(sway, now.sway)) continue;
       changed = true;
+      if (sway?.first != now.sway?.first) hasNewReach = true;
       _tables.materials[value.index] = VirtualGeometryMaterial(
         mask: now.mask,
         doubleSided: now.doubleSided,
@@ -291,7 +293,7 @@ class VirtualGeometryRenderer {
       );
     }
     if (changed) _buffers?.uploadMaterials(_tables);
-    return changed;
+    return hasNewReach;
   }
 
   static Float32List? _packedSway(PhysicallyBasedMaterial material) {
@@ -542,6 +544,7 @@ class VirtualGeometryRenderer {
     }
     final out = Float32List(transforms.length * floats);
     final colors = item.instanceColors;
+    final drawDistances = item.instanceDrawDistances;
     final world = Matrix4.zero();
     for (var i = 0; i < transforms.length; i++) {
       world
@@ -558,6 +561,7 @@ class VirtualGeometryRenderer {
         tintR: color?.r ?? 1,
         tintG: color?.g ?? 1,
         tintB: color?.b ?? 1,
+        drawDistance: drawDistances?[i] ?? 0,
       );
     }
     return out;

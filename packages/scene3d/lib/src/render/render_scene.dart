@@ -325,6 +325,9 @@ class RenderItem {
   /// Per-instance linear RGBA multipliers matching [instanceTransforms].
   List<Vector4>? instanceColors;
 
+  /// How far each of [instanceTransforms] is drawn, 0 for any distance.
+  List<double>? instanceDrawDistances;
+
   /// Packed custom per-instance attribute floats, [instanceAttributeFloats]
   /// per instance in declaration order, or null when none are supplied.
   Float32List? instanceAttributeData;
