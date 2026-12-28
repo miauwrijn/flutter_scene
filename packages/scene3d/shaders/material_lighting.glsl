@@ -972,6 +972,34 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
     // lobe by its apparent half-angle, so a glossy surface reflects a bulb
     // rather than a point of unbounded radiance.
     float light_roughness = roughness;
+    float shadow_weight = 1.0;
+    if (type > 0.5 && type < 2.5) {
+      highp vec3 offset = l0.xyz - v_position;
+      highp float offset_sq = dot(offset, offset);
+#ifndef FLUTTER_SCENE_LIGHTING_HOOKS
+      // The slice is culled per object or froxel, so it can hold lights that
+      // stop short of this fragment or lie behind it. They add nothing. Hooks
+      // still see every light in the slice.
+      bool reaches = dot(offset, normal) > 0.0;
+#ifdef FLUTTER_SCENE_PHYSICAL_DIFFUSE_TRANSMISSION
+      reaches = reaches || material.diffuse_transmission > 0.0;
+#endif
+#ifdef FLUTTER_SCENE_PHYSICAL_CLEARCOAT
+      reaches = reaches ||
+          (material.clearcoat > 0.0 && dot(offset, coat_normal) > 0.0);
+#endif
+      if (!reaches || offset_sq * l1.w * l1.w >= 1.0) continue;
+#endif
+      // Where a light is this faint (VirtualShadowMap.faintestLight) its
+      // shadow fades out, which saves the lookup.
+      highp float faintest = frag_info.model_scale.w;
+      if (faintest > 0.0) {
+        highp float strongest = max(radiance.r, max(radiance.g, radiance.b)) *
+            pow(max(offset_sq, 1e-4),
+                -0.5 * FetchPunctualTexel(light_row, 3).z);
+        shadow_weight = smoothstep(faintest, 2.0 * faintest, strongest);
+      }
+    }
     // In a virtual shadow map texel 8 holds the light's first map, negated.
     bool has_virtual_shadow = false;
     float virtual_shadow = 1.0;
@@ -980,7 +1008,7 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
     has_virtual_shadow = frag_info.shadow_atlas_params.x > 0.5 &&
         FetchPunctualTexel(light_row, 8).x < -0.5;
     highp vec3 virtual_offset = l0.xyz - v_position;
-    if (has_virtual_shadow &&
+    if (has_virtual_shadow && shadow_weight > 0.0 &&
         dot(virtual_offset, virtual_offset) * l1.w * l1.w < 1.0) {
       float virtual_softness_scale = 1.0;
 #ifdef FLUTTER_SCENE_PHYSICAL_DIFFUSE_TRANSMISSION
@@ -989,9 +1017,9 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
             clamp(material.diffuse_transmission, 0.0, 1.0) * 5.0;
       }
 #endif
-      virtual_shadow = SampleVirtualPunctualShadow(
+      virtual_shadow = mix(1.0, SampleVirtualPunctualShadow(
           light_row, type, v_position, GetWorldNormal(),
-          virtual_softness_scale);
+          virtual_softness_scale), shadow_weight);
     }
 #endif
 #ifndef FLUTTER_SCENE_NO_RECT_AREA_LIGHTS
@@ -1307,14 +1335,6 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
       highp float inv_range = l1.w;
       highp float factor = dist_sq * inv_range * inv_range;
       float window = clamp(1.0 - factor * factor, 0.0, 1.0);
-#ifndef FLUTTER_SCENE_LIGHTING_HOOKS
-      // The slice is culled per object or froxel, so it can hold lights that
-      // stop short of this fragment. They add nothing, so skip their fetches
-      // and shading. Hooks still see every light in the slice.
-      if (window <= 0.0) {
-        continue;
-      }
-#endif
       // spot offset, shadow slot, falloff exponent
       highp vec4 l3 = FetchPunctualTexel(light_row, 3);
 #ifdef FLUTTER_SCENE_LIGHTING_HOOKS
@@ -1346,7 +1366,7 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
       // replacing the cone below.
       highp vec4 l11 = FetchPunctualTexel(light_row, 11);
       bool profiled = l11.x > -0.5;
-      if (profiled) {
+      if (profiled && window > 0.0) {
         highp vec3 axis =
             type > 1.5 ? FetchPunctualTexel(light_row, 2).xyz : l11.yzw;
         radiance *= PhotometricProfile(
@@ -1367,7 +1387,7 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
           continue;
         }
 #endif
-        if (cone > 0.0) {
+        if (cone > 0.0 && window > 0.0) {
           radiance *= EvaluateSpotCookie(light_row, v_position);
         }
         // Spot shadow, when this spot has a slot in the shared atlas. Gate on

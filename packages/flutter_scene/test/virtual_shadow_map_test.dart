@@ -380,6 +380,25 @@ void main() {
     expect(maps.length, 6);
   });
 
+  test('a light too faint to see has no shadow', () async {
+    lightFromAbove(
+      PointLightComponent(PointLight(intensity: 60, castsShadow: true)),
+    );
+    await expectLocalShadow();
+    final shadowed = await draw();
+    // The light is 5 above the ground, so about 2.4 arrives.
+    scene.virtualShadowMap!.faintestLight = 0.5;
+    expect(
+      brightness(await draw(), 1.75, 0),
+      closeTo(brightness(shadowed, 1.75, 0), 3),
+    );
+    scene.virtualShadowMap!.faintestLight = 100;
+    await drawUntil(
+      (pixels) =>
+          brightness(pixels, 1.75, 0) > brightness(shadowed, 1.75, 0) + 20,
+    );
+  });
+
   test('the sun and a spot light share the pool', () async {
     scene.add(
       Node(localTransform: vm.Matrix4.translationValues(0, 6, 0))..addComponent(

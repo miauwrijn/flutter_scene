@@ -16,6 +16,7 @@ class VirtualShadowFrame {
     required this.hasDirectional,
     this.suns = const {},
     this.sunTableRow = 0,
+    this.faintestLight = 0.0,
     Vector3? eyePosition,
   }) : eyePosition = eyePosition ?? Vector3.zero();
 
@@ -46,6 +47,9 @@ class VirtualShadowFrame {
 
   /// The first atlas row of the page tables of [suns].
   final int sunTableRow;
+
+  /// `VirtualShadowMap.faintestLight`.
+  final double faintestLight;
 
   /// The eye in the world.
   final Vector3 eyePosition;

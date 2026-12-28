@@ -601,6 +601,7 @@ class VirtualShadowRenderer {
       pageCasters: pageCasters,
       frame: VirtualShadowFrame(
         hasDirectional: light != null,
+        faintestLight: settings.faintestLight,
         suns: Map.of(cache.sunMaps),
         sunTableRow: sunTableRow,
         eyePosition: center ?? camera.position,
