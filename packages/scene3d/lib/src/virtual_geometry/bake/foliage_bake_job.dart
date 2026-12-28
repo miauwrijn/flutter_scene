@@ -114,6 +114,7 @@ FoliageBakeResult bakeFoliageJob(FoliageBakeRequest request) {
             maxClustersPerGroup: options.clustersPerGroup,
             maxLevels: _partLevels,
             simplifyRoot: true,
+            errorScale: options.partErrorScale,
           ),
           placements: placements,
           shades: request.shades!,

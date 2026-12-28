@@ -29,7 +29,8 @@ import 'package:scene3d/src/virtual_geometry/format/cluster_mesh_trim.dart';
 /// the share of a leaf's triangles that its cutout leaves. The finest voxels
 /// are [voxelSize] wide, or half a leaf, or larger until there are at most
 /// [voxelsPerTriangle] for each triangle they replace, and the largest are
-/// [maxVoxelShare] of the radius of the whole.
+/// [maxVoxelShare] of the radius of the whole. The errors it writes are
+/// [errorScale] times the real ones.
 ClusterMesh bakeAggregateMesh({
   required Float32List positions,
   required Float32List normals,
@@ -50,6 +51,7 @@ ClusterMesh bakeAggregateMesh({
   int maxClustersPerGroup = 8,
   int maxLevels = 16,
   bool simplifyRoot = false,
+  double errorScale = 1.0,
 }) => bakeAggregateAssembly(
   positions: positions,
   normals: normals,
@@ -70,6 +72,7 @@ ClusterMesh bakeAggregateMesh({
   maxClustersPerGroup: maxClustersPerGroup,
   maxLevels: maxLevels,
   simplifyRoot: simplifyRoot,
+  errorScale: errorScale,
 ).mesh;
 
 /// [bakeAggregateMesh] for an assembly, a part placed many times.
@@ -103,6 +106,7 @@ ClusterMesh bakeAggregateMesh({
   int maxLevels = 16,
   bool simplifyRoot = false,
   bool dropSource = false,
+  double errorScale = 1.0,
 }) {
   final bake =
       _FoliageBake(
@@ -127,7 +131,8 @@ ClusterMesh bakeAggregateMesh({
         ..voxelSize = voxelSize
         ..voxelsPerTriangle = voxelsPerTriangle
         ..maxVoxelShare = maxVoxelShare
-        ..minExposure = minExposure;
+        ..minExposure = minExposure
+        ..errorScale = errorScale;
   final mesh = bake.run();
   return (mesh: mesh, partGroups: bake.partGroups);
 }
@@ -224,6 +229,9 @@ class _FoliageBake {
   double voxelsPerTriangle = 0.25;
   double maxVoxelShare = 1 / 3;
   double minExposure = 0.5;
+
+  /// What the errors are multiplied by as they are written.
+  double errorScale = 1;
 
   /// Whether the mesh is built without level 0 ([bakeAggregateAssembly]).
   bool dropSource = false;
@@ -1423,9 +1431,9 @@ class _FoliageBake {
         indexCount: indexCount.takeU32(),
         bounds: bounds.take(),
         lodSphere: lodSphere.take(),
-        lodError: lodError.take(),
+        lodError: _scaled(lodError.take()),
         parentSphere: parentSphere.take(),
-        parentError: parentError.take(),
+        parentError: _scaled(parentError.take()),
         level: Uint8List.fromList(level),
         sourcePart: sourcePart.takeU32(),
       ),
@@ -1437,12 +1445,12 @@ class _FoliageBake {
         outputCount: oCount,
         outputs: Uint32List.fromList(outputs),
         sphere: groupSphere.take(),
-        error: groupError.take(),
+        error: _scaled(groupError.take()),
         level: Uint8List.fromList(groupLevel),
       ),
       levelStart: Uint32List.fromList(levelStart),
       levelCount: Uint32List.fromList(levelCount),
-      levelError: Float32List.fromList(levelError),
+      levelError: _scaled(Float32List.fromList(levelError)),
       bounds: Aabb3.minMax(Vector3(x0, y0, z0), Vector3(x1, y1, z1)),
       contentHash: _hash(),
     )..residentLevel = 0;
@@ -1452,6 +1460,14 @@ class _FoliageBake {
   int _level0Count = 0;
   int get _level0Vertices => _level0Count;
 
+  Float32List _scaled(Float32List errors) {
+    if (errorScale == 1) return errors;
+    for (var i = 0; i < errors.length; i++) {
+      errors[i] *= errorScale;
+    }
+    return errors;
+  }
+
   int _hash() {
     var h = 0x1505;
     void mix(int v) => h = ((h * 33) ^ v) & 0x3fffffff;
@@ -1460,6 +1476,7 @@ class _FoliageBake {
       mix((srcPositions[i] * 4096).round());
     }
     mix(0xF01A6E); // foliage
+    if (errorScale != 1) mix((errorScale * 65536).round());
     return h;
   }
 }

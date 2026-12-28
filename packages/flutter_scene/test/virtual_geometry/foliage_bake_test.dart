@@ -167,6 +167,30 @@ void main() {
     );
   });
 
+  test('the errors of a part count for as much as asked', () {
+    FoliageBakeResult bake(double scale) => _bake(
+      placements: _row(3),
+      options: FoliageOptions(partErrorScale: scale),
+    );
+    final full = bake(1), quarter = bake(0.25);
+    final before = full.assembly!.part, after = quarter.assembly!.part;
+    expect(after.contentHash, isNot(before.contentHash));
+    expect(after.clusters.length, before.clusters.length);
+    for (var c = 0; c < after.clusters.length; c++) {
+      expect(
+        after.clusters.lodError[c],
+        closeTo(before.clusters.lodError[c] / 4, 1e-6),
+      );
+      final parent = before.clusters.parentError[c];
+      expect(
+        after.clusters.parentError[c],
+        parent.isInfinite ? parent : closeTo(parent / 4, 1e-6),
+      );
+    }
+    // When the whole takes over from its parts does not change.
+    expect(quarter.assembly!.partGroups, full.assembly!.partGroups);
+  });
+
   group('the simplified mesh', () {
     test('is every leaf where there are few', () {
       final baked = _bake();
@@ -196,6 +220,7 @@ void main() {
       FoliageOptions(voxelsPerTriangle: 0),
       FoliageOptions(maxVoxelShare: 2),
       FoliageOptions(minExposure: -1),
+      FoliageOptions(partErrorScale: 0),
       FoliageOptions(trianglesPerCluster: 129),
       FoliageOptions(clustersPerGroup: 1),
     ]) {
