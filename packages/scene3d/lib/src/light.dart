@@ -1780,6 +1780,7 @@ class Lighting {
     this.ssaoMultiBounce = 0.0,
     this.ssaoBentNormals = false,
     this.ssaoContactShadows = false,
+    this.sunShadowMask = false,
     this.ssaoIndirectLight = false,
     this.viewportSize = Size2D.zero,
     this.fog,
@@ -1992,6 +1993,11 @@ class Lighting {
 
   /// Whether [ssaoMap]'s g channel carries the sun contact-shadow term.
   final bool ssaoContactShadows;
+
+  /// Whether [ssaoMap] is as large as the view and its g channel carries the
+  /// sun's shadow, contact shadow included, at every pixel the depth prepass
+  /// covers.
+  final bool sunShadowMask;
 
   /// Whether [ssaoMap] carries gathered indirect radiance in rgb with the
   /// visibility in a (instead of visibility in r).

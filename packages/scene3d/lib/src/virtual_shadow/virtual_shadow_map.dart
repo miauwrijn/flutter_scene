@@ -121,6 +121,7 @@ class VirtualShadowMap {
     this.vertexAnimationFalloff = 20.0,
     this.casterLodBias = 0.0,
     this.separatesStaticCasters = true,
+    this.sunPerPixel = true,
     this.debugView = VirtualShadowDebugView.none,
     this.debugLight,
     this.debugSplit,
@@ -362,6 +363,15 @@ class VirtualShadowMap {
 
   /// Shows how the map serves the view, over the finished picture.
   VirtualShadowDebugView debugView;
+
+  /// Whether the sun's shadow is looked up once per screen pixel for the
+  /// opaque surfaces, before they are drawn, rather than by every material.
+  ///
+  /// Saves the lookups of surfaces that end up hidden and of small triangles,
+  /// whose edges the GPU shades more than once. It takes a view whose depth
+  /// prepass writes normals (as screen-space reflections do); any other keeps
+  /// the lookup in the materials.
+  bool sunPerPixel;
 
   /// The light [debugView] shows, a `DirectionalLightComponent`,
   /// `SpotLightComponent`, `PointLightComponent`, or `RectAreaLightComponent`.

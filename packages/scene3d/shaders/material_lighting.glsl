@@ -697,7 +697,10 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
     // same blocked hemisphere twice and over-darkens surfaces with baked AO.
     // The uniforms name the layout the pass produced, so a build without
     // advanced AO still reads an advanced layout's visibility correctly.
-    if (frag_info.ssao_lighting.z < 0.5 && frag_info.camera_up.w < 0.5) {
+    if (frag_info.ssao_lighting.w > 1.5) {
+      // The mask pass upsampled it already.
+      ssao_sample = texelFetch(ssao_texture, ivec2(gl_FragCoord.xy), 0);
+    } else if (frag_info.ssao_lighting.z < 0.5 && frag_info.camera_up.w < 0.5) {
       ssao_sample = SampleOcclusionBilateral(screen_uv, occlusion_view_depth,
                                              occlusion_depth_slope);
     } else {
@@ -764,7 +767,7 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
     !defined(FLUTTER_SCENE_NO_DIRECTIONAL_LIGHT)
   if (frag_info.has_directional_light > 0.5 && frag_info.casts_shadow > 0.5 &&
       facing > 0.0) {
-    shadow = SampleShadow(v_position, GetWorldNormal());
+    shadow = SampleFragmentShadow(v_position, GetWorldNormal());
 #ifndef FLUTTER_SCENE_NO_SHADOW_TRANSMISSION
     if (frag_info.cloud_shadow_offset.w > 0.5) {
       shadow_tint = SampleDirectionalShadowTransmission(
@@ -785,7 +788,9 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
   // Screen-space contact shadow for the sun, marched by the occlusion pass.
   // Applies whether or not a shadow map is active, grounding small contacts
   // that shadow-map resolution and bias miss.
-  if (frag_info.ssao_lighting.w > 0.5 && frag_info.camera_up.w < 0.5) {
+  // At 2 the texture carries the sun's whole shadow, contact included.
+  if (frag_info.ssao_lighting.w > 0.5 && frag_info.ssao_lighting.w < 1.5 &&
+      frag_info.camera_up.w < 0.5) {
     sun_contact_shadow = ssao_sample.g;
     shadow = min(shadow, sun_contact_shadow);
   }

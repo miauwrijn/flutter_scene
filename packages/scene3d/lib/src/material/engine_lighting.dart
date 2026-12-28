@@ -75,6 +75,7 @@ class EngineLightingUniforms {
     double modelScaleZ = 1.0,
     bool receivesContactShadows = true,
     bool receivesShadows = true,
+    bool isInDepthPrepass = false,
   }) {
     // A node outside the light's channels gets no direct sun and no cast
     // shadow; the image-based ambient is untouched, so the shadow-ambient
@@ -138,6 +139,9 @@ class EngineLightingUniforms {
     // A material that opts out of the sun contact shadow clears the
     // template's ssao_contact_shadows flag for its own draw only.
     if (!receivesContactShadows) fragInfo[167] = 0.0;
+    // The sun's shadow mask is of what the prepass drew, so anything else
+    // looks its own shadow up.
+    if (!isInDepthPrepass && fragInfo[167] > 1.5) fragInfo[167] = 0.0;
     if (!receivesShadows) clearShadowReceiving(fragInfo);
   }
 
@@ -277,7 +281,13 @@ class EngineLightingUniforms {
     fragInfo[164] = lighting.ssaoDirectLightAffect.clamp(0.0, 1.0);
     fragInfo[165] = lighting.ssaoMultiBounce.clamp(0.0, 1.0);
     fragInfo[166] = lighting.ssaoBentNormals ? 1.0 : 0.0;
-    fragInfo[167] = lighting.ssaoContactShadows ? 1.0 : 0.0;
+    // At 2 g is the sun's whole shadow at the view's size, which only a draw
+    // the depth prepass covered can read (see packInto).
+    fragInfo[167] = lighting.sunShadowMask
+        ? 2.0
+        : lighting.ssaoContactShadows
+        ? 1.0
+        : 0.0;
     // model_scale at [168..170] is patched per draw in packInto, and so is
     // the per-material contact-shadow opt-out on [167].
     // dielectric_f0 at [172..174]: the standard shader path's dielectric

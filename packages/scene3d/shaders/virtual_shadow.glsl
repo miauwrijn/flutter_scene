@@ -122,45 +122,52 @@ float TraceVirtualShadow(highp vec3 receiver, highp vec2 slope,
   // Past this distance toward the sun the edge gets no wider.
   highp float reach =
       min(frag_info.shadow_softness / max(cone, 1e-5), 0.5 / depth_scale);
+  // Most steps stay on one page, which is looked up once.
+  highp float page_size =
+      VirtualShadowPageSize(level, frag_info.light_space_matrix[1][0].y);
+  highp vec2 page_cell = floor(receiver.xy / page_size);
+  VirtualShadowPage page = FindVirtualShadowPage(receiver.xy, level);
   float hits = 0.0;
   float taken = 0.0;
   for (int i = 0; i < 32; i++) {
     // Rays that agree so far are taken for the rest.
     bool agree = i == 4 && (hits < 0.5 || hits > 3.5);
     if (agree) rays = min(rays, 4);
-    if (i < rays) {
-      vec2 disk = VirtualShadowRayTarget(i, rotation);
-      // Each ray starts elsewhere in the texel, which hides its square.
-      highp vec2 start = disk * texel;
-      highp float start_depth = receiver.z + dot(start, slope);
-      float jitter = fract(noise + float(i) * 0.7548777);
-      float hit = 0.0;
-      // Everything past the ray's far end counts as at that end.
-      highp float above = -1.0;
-      for (int k = 0; k < 32; k++) {
-        if (k < steps && hit < 0.5) {
-          highp float along = reach * VirtualShadowRayShare(k, steps, jitter);
-          highp vec2 aside = disk * cone * along;
-          highp float ray = start_depth - along * depth_scale +
-              min(dot(aside, slope), 0.0);
-          highp vec2 at = receiver.xy + start + aside;
-          VirtualShadowPage page = FindVirtualShadowPage(at, level);
-          highp float caster = VirtualShadowDepthAt(page, at);
-          // A texel's depth is its middle's.
-          highp float slack = page.texel *
-              (0.5 * (abs(slope.x) + abs(slope.y)) + depth_scale);
-          // Reach back half a step, against gaps between them.
-          highp float farther =
-              above < 0.0 ? -1.0 : above - 0.5 * (ray - above);
-          if (page.found && caster < ray - slack && caster >= farther) {
-            hit = 1.0;
-          }
-          above = ray;
-        }
+    if (i >= rays) break;
+    vec2 disk = VirtualShadowRayTarget(i, rotation);
+    // Each ray starts elsewhere in the texel, which hides its square.
+    highp vec2 start = disk * texel;
+    highp float start_depth = receiver.z + dot(start, slope);
+    float jitter = fract(noise + float(i) * 0.7548777);
+    float hit = 0.0;
+    // Everything past the ray's far end counts as at that end.
+    highp float above = -1.0;
+    for (int k = 0; k < 32; k++) {
+      if (k >= steps || hit > 0.5) break;
+      highp float along = reach * VirtualShadowRayShare(k, steps, jitter);
+      highp vec2 aside = disk * cone * along;
+      highp float ray = start_depth - along * depth_scale +
+          min(dot(aside, slope), 0.0);
+      highp vec2 at = receiver.xy + start + aside;
+      highp vec2 cell = floor(at / page_size);
+      if (any(notEqual(cell, page_cell))) {
+        page = FindVirtualShadowPage(at, level);
+        page_cell = cell;
       }
-      hits += hit;
-      taken += 1.0;
+      highp float caster = VirtualShadowDepthAt(page, at);
+      // A texel's depth is its middle's.
+      highp float slack = page.texel *
+          (0.5 * (abs(slope.x) + abs(slope.y)) + depth_scale);
+      // Reach back half a step, against gaps between them.
+      highp float farther =
+          above < 0.0 ? -1.0 : above - 0.5 * (ray - above);
+      if (page.found && caster < ray - slack && caster >= farther) {
+        hit = 1.0;
+      }
+      above = ray;
     }
+    hits += hit;
+    taken += 1.0;
   }
 #ifdef FLUTTER_SCENE_VIRTUAL_SHADOW_DEBUG
   virtual_shadow_rays = taken;
@@ -171,6 +178,9 @@ float TraceVirtualShadow(highp vec3 receiver, highp vec2 slope,
 
 // The radius of a soft edge, in pixels, under which five taps are enough.
 const float kVirtualShadowNarrowEdge = 6.0;
+
+// The radius of a soft edge, in texels, from which rays trace it.
+const float kVirtualShadowTracedEdge = 2.0;
 
 // The sun's visibility at [biased_world_pos], 1 lit to 0 shadowed. [n] is the
 // geometric normal.
@@ -214,8 +224,11 @@ float SampleVirtualShadow(highp vec3 biased_world_pos, vec3 n) {
 
   highp float radius = max(frag_info.shadow_softness, texel);
   float lit = 1.0;
-  bool traced =
-      contact_hardening && frag_info.light_space_matrix[1][1].w > 0.5;
+  // Rays only show in an edge that is wider than a few texels. The taps below
+  // soften a narrower one, and one within a texel needs a single tap.
+  bool traced = contact_hardening &&
+      frag_info.light_space_matrix[1][1].w > 0.5 &&
+      frag_info.shadow_softness > kVirtualShadowTracedEdge * texel;
 #ifndef FLUTTER_SCENE_NO_PCSS_SHADOWS
   if (traced) {
     lit = TraceVirtualShadow(receiver, slope, level, texel, rotation, noise);
@@ -225,7 +238,8 @@ float SampleVirtualShadow(highp vec3 biased_world_pos, vec3 n) {
     // Most pixels are fully lit or fully shadowed, so the middle and the outer
     // ring decide whether the whole disk is needed. One loop, since each call
     // puts another copy of the tap in the shader.
-    int taps = contact_hardening ? 1 : 5;
+    int taps =
+        contact_hardening && frag_info.shadow_softness <= texel ? 1 : 5;
     // The turned patterns of neighboring pixels fill in a narrow edge.
     bool narrow = rotated && radius < kVirtualShadowNarrowEdge * width;
     float sum = 0.0;
@@ -366,55 +380,53 @@ float TraceVirtualLocalShadow(highp float map, highp vec3 receiver,
   for (int i = 0; i < 32; i++) {
     bool agree = i == 4 && (hits < 0.5 || hits > 3.5);
     if (agree) rays = min(rays, 4);
-    if (i < rays) {
-      vec2 disk = VirtualShadowRayTarget(i, rotation);
-      highp vec2 start = disk * texel;
-      vec2 spot = source.is_rect
-          ? disk * length(disk) / max(max(abs(disk.x), abs(disk.y)), 1e-4)
-          : disk;
-      highp vec3 target = sized
-          ? source.across * spot.x + source.up * spot.y
-          : vec3(disk * size, 0.0);
-      highp float start_depth = receiver.z + dot(start, slope);
-      float jitter = fract(noise + float(i) * 0.7548777);
-      float hit = 0.0;
-      highp float above = -1.0;
-      for (int k = 0; k < 32; k++) {
-        if (k < steps && hit < 0.5) {
-          highp float t = reach * VirtualShadowRayShare(k, steps, jitter);
-          highp vec2 aside = disk * half_width * t;
-          highp float rise = t * depth_scale;
-          if (!is_sun) {
-            highp float along = t / (1.0 - t);
-            highp float distance = max(view_z + along * target.z, 1e-4);
-            aside = ((from + along * target.xy) / distance - from / view_z) *
-                map_scale;
-            rise = depth_b * ((1.0 + along) / distance - 1.0 / view_z);
-          }
-          // From the receiver's own depth, which the plane under the ray may
-          // lower further.
-          highp float ray =
-              start_depth - rise + min(dot(aside, slope), 0.0);
-          highp vec2 at = receiver.xy + start + aside;
-          bool inside = is_sun || (all(greaterThanEqual(at, vec2(0.0))) &&
-                                   all(lessThanEqual(at, vec2(1.0))));
-          VirtualShadowPage page = FindVirtualLocalShadowPage(
-              map, is_sun ? at : clamp(at, 0.0, 1.0), level);
-          highp float caster = VirtualShadowDepthAt(page, at);
-          highp float slack = page.texel *
-              (0.5 * (abs(slope.x) + abs(slope.y)) + 2.0 * slack_scale);
-          highp float farther =
-              above < -0.5 ? -1.0 : above - 0.5 * (ray - above);
-          if (page.found && inside && caster < ray - slack &&
-              caster >= farther) {
-            hit = 1.0;
-          }
-          above = max(ray, 0.0);
-        }
+    if (i >= rays) break;
+    vec2 disk = VirtualShadowRayTarget(i, rotation);
+    highp vec2 start = disk * texel;
+    vec2 spot = source.is_rect
+        ? disk * length(disk) / max(max(abs(disk.x), abs(disk.y)), 1e-4)
+        : disk;
+    highp vec3 target = sized
+        ? source.across * spot.x + source.up * spot.y
+        : vec3(disk * size, 0.0);
+    highp float start_depth = receiver.z + dot(start, slope);
+    float jitter = fract(noise + float(i) * 0.7548777);
+    float hit = 0.0;
+    highp float above = -1.0;
+    for (int k = 0; k < 32; k++) {
+      if (k >= steps || hit > 0.5) break;
+      highp float t = reach * VirtualShadowRayShare(k, steps, jitter);
+      highp vec2 aside = disk * half_width * t;
+      highp float rise = t * depth_scale;
+      if (!is_sun) {
+        highp float along = t / (1.0 - t);
+        highp float distance = max(view_z + along * target.z, 1e-4);
+        aside = ((from + along * target.xy) / distance - from / view_z) *
+            map_scale;
+        rise = depth_b * ((1.0 + along) / distance - 1.0 / view_z);
       }
-      hits += hit;
-      taken += 1.0;
+      // From the receiver's own depth, which the plane under the ray may
+      // lower further.
+      highp float ray =
+          start_depth - rise + min(dot(aside, slope), 0.0);
+      highp vec2 at = receiver.xy + start + aside;
+      bool inside = is_sun || (all(greaterThanEqual(at, vec2(0.0))) &&
+                               all(lessThanEqual(at, vec2(1.0))));
+      VirtualShadowPage page = FindVirtualLocalShadowPage(
+          map, is_sun ? at : clamp(at, 0.0, 1.0), level);
+      highp float caster = VirtualShadowDepthAt(page, at);
+      highp float slack = page.texel *
+          (0.5 * (abs(slope.x) + abs(slope.y)) + 2.0 * slack_scale);
+      highp float farther =
+          above < -0.5 ? -1.0 : above - 0.5 * (ray - above);
+      if (page.found && inside && caster < ray - slack &&
+          caster >= farther) {
+        hit = 1.0;
+      }
+      above = max(ray, 0.0);
     }
+    hits += hit;
+    taken += 1.0;
   }
 #ifdef FLUTTER_SCENE_VIRTUAL_SHADOW_DEBUG
   virtual_shadow_rays = taken;

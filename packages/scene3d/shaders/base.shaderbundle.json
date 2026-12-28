@@ -323,6 +323,10 @@
     "type": "fragment",
     "file": "shaders/flutter_scene_svgf_atrous.frag"
   },
+  "SunShadowMaskFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_sun_shadow_mask.frag"
+  },
   "VirtualShadowDebugFragment": {
     "type": "fragment",
     "file": "shaders/flutter_scene_virtual_shadow_debug.frag"

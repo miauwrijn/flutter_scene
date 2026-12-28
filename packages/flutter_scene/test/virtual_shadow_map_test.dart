@@ -138,6 +138,96 @@ void main() {
     expect(isShadowedAt(pixels, 2.5), isFalse);
   });
 
+  // Whether the last of two frames looked the sun's shadow up per pixel.
+  Future<bool> drawsMask() async {
+    await draw();
+    await draw();
+    return scene.renderStats.latest!.views.any(
+      (view) => view.passes.any((pass) => pass.name == 'SunShadowMaskPass'),
+    );
+  }
+
+  // The largest difference of a channel between two pictures, and the share of
+  // pixels that differ by more than [most].
+  (int, double) difference(Uint8List a, Uint8List b, int most) {
+    var largest = 0, over = 0;
+    for (var i = 0; i < a.length; i += 4) {
+      final d = (a[i] - b[i]).abs();
+      if (d > largest) largest = d;
+      if (d > most) over++;
+    }
+    return (largest, over / (a.length ~/ 4));
+  }
+
+  for (final (name, occlusion) in [
+    ('no occlusion', (Scene scene) {}),
+    (
+      'occlusion at half size',
+      (Scene scene) => scene.ambientOcclusion
+        ..enabled = true
+        ..halfResolution = true,
+    ),
+    (
+      'bent normals',
+      (Scene scene) => scene.ambientOcclusion
+        ..enabled = true
+        ..method = AmbientOcclusionMethod.groundTruth
+        ..bentNormals = true
+        ..halfResolution = true,
+    ),
+    (
+      'contact shadows',
+      (Scene scene) => scene.directionalLight!.contactShadows = true,
+    ),
+  ]) {
+    test('one lookup per pixel draws what the materials do, $name', () async {
+      // Reflections have the prepass write normals. With multisampling each
+      // material looks the shadow up.
+      scene
+        ..antiAliasingMode = AntiAliasingMode.none
+        ..screenSpaceReflections.enabled = true;
+      occlusion(scene);
+      // Glass is not in the prepass, and looks its own shadow up.
+      scene.add(
+        Node(
+          mesh: Mesh(
+            CuboidGeometry(vm.Vector3(1.5, 0.02, 1.5)),
+            PhysicallyBasedMaterial()
+              ..metallicFactor = 0
+              ..alphaMode = AlphaMode.blend
+              ..baseColorFactor = vm.Vector4(1, 0.4, 0.4, 0.5),
+          ),
+          localTransform: vm.Matrix4.translationValues(0.8, 0.5, 0.6),
+        ),
+      );
+      final settings = scene.virtualShadowMap!..sunPerPixel = false;
+      await drawUntil((_) => fine().isNotEmpty);
+      await drawUntil((pixels) => isShadowedAt(pixels, 1));
+      for (var i = 0; i < 8; i++) {
+        await draw();
+      }
+      final inMaterials = await drawUntil(isWhole);
+      settings.sunPerPixel = true;
+      expect(await drawsMask(), isTrue);
+      final perPixel = await drawUntil(isWhole);
+      expect(isShadowedAt(perPixel, 1), isTrue);
+      final (largest, share) = difference(inMaterials, perPixel, 6);
+      expect(share, lessThan(0.01), reason: 'largest difference $largest');
+    });
+  }
+
+  test('the lookup per pixel needs normals in the prepass', () async {
+    scene.antiAliasingMode = AntiAliasingMode.none;
+    expect(await drawsMask(), isFalse);
+    scene.screenSpaceReflections.enabled = true;
+    expect(await drawsMask(), isTrue);
+    scene.antiAliasingMode = AntiAliasingMode.msaa;
+    expect(await drawsMask(), isFalse);
+    scene.antiAliasingMode = AntiAliasingMode.none;
+    scene.virtualShadowMap!.sunPerPixel = false;
+    expect(await drawsMask(), isFalse);
+  });
+
   test('draws only the pages under a caster that moves', () async {
     await drawUntil(
       (pixels) =>

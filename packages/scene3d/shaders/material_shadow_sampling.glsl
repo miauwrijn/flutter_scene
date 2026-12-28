@@ -391,6 +391,25 @@ float SampleShadow(highp vec3 world_pos, vec3 n) {
   return mix(shadow, 1.0, fade);
 }
 
+// [SampleShadow] at this fragment: from the mask the engine looked up once per
+// screen pixel (see flutter_scene_sun_shadow_mask.frag) where there is one,
+// which costs a single read. [world_pos] and [n] are only for the lookup in its
+// place, so this is not for a position other than the fragment's own.
+float SampleFragmentShadow(highp vec3 world_pos, vec3 n) {
+  float visible = 1.0;
+#if !defined(FLUTTER_SCENE_SKIP_SSAO) && \
+    !defined(FLUTTER_SCENE_NO_SCREEN_SPACE_OCCLUSION)
+  bool masked = frag_info.ssao_lighting.w > 1.5;
+  if (masked) {
+    visible = texelFetch(ssao_texture, ivec2(gl_FragCoord.xy), 0).g;
+  }
+#else
+  const bool masked = false;
+#endif
+  if (!masked) visible = SampleShadow(world_pos, n);
+  return visible;
+}
+
 // Samples RGB shadow transmittance from colored translucent casters stored in
 // companion cascade tiles (indices count..2*count-1) when
 // frag_info.cloud_shadow_offset.w > 0.5. Each companion tile stores the nearest
