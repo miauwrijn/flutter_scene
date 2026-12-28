@@ -30,26 +30,31 @@ List<VirtualShadowPage> predictVirtualShadowPages({
   double lodBias = 0.0,
   bool includesSmallMaps = false,
 }) {
-  final maps = [
-    for (final map in cache.localMaps.values)
-      if (includesSmallMaps || !VirtualShadowLocalMap.isSmall(map.index)) map,
-  ];
-  var pages = <VirtualShadowPage>[];
-  for (var addedLevels = lodBias.round(); ; addedLevels++) {
-    pages = [
-      for (final clipmap in cache.usedClipmaps)
-        ..._clipmapPages(
-          clipmap,
-          camera,
-          projection,
-          pixelWidth * math.pow(2.0, addedLevels),
-        ),
-      for (final map in maps)
-        ..._localPages(map, camera, projection, _localLevel + addedLevels),
-    ];
-    if (pages.length <= maxPages || addedLevels >= kVirtualShadowMaxLevels) {
-      return pages;
+  final view = _FrustumPlanes(virtualShadowViewToWorld(camera), projection);
+  final maps = <(VirtualShadowLocalMap, Matrix4)>[];
+  for (final map in cache.localMaps.values) {
+    if (!includesSmallMaps && VirtualShadowLocalMap.isSmall(map.index)) {
+      continue;
     }
+    final clipToWorld = Matrix4.zero();
+    if (clipToWorld.copyInverse(map.worldToClip) == 0.0) continue;
+    // No page of a map is in view when all of the map is outside it.
+    if (!view.mayContain(_coneOf(clipToWorld, 0, 0, 1))) continue;
+    maps.add((map, clipToWorld));
+  }
+  for (var addedLevels = lodBias.round(); ; addedLevels++) {
+    final isLast = addedLevels >= kVirtualShadowMaxLevels;
+    final width = pixelWidth * math.pow(2.0, addedLevels);
+    final pages = [
+      // One page too many is enough to know that these are too fine.
+      ...[
+        for (final clipmap in cache.usedClipmaps)
+          _clipmapPages(clipmap, camera, projection, width),
+        for (final (map, clipToWorld) in maps)
+          _localPages(map, clipToWorld, view, _localLevel + addedLevels),
+      ].expand((pages) => pages).take(isLast ? 1 << 30 : maxPages + 1),
+    ];
+    if (pages.length <= maxPages || isLast) return pages;
   }
 }
 
@@ -180,11 +185,10 @@ Iterable<VirtualShadowPage> _pagesUnder(
         final a = hull[i];
         final b = hull[(i + 1) % hull.length];
         // The page's corner farthest to the edge's inner side.
-        final corner = Vector2(
-          (b.y > a.y ? x : x + 1) * size,
-          (b.x > a.x ? y + 1 : y) * size,
-        );
-        isOutside = _cross(a, b, corner) < 0.0;
+        final cornerX = (b.y > a.y ? x : x + 1) * size;
+        final cornerY = (b.x > a.x ? y + 1 : y) * size;
+        isOutside =
+            (b.x - a.x) * (cornerY - a.y) - (b.y - a.y) * (cornerX - a.x) < 0.0;
       }
       if (!isOutside) yield page;
     }
@@ -193,35 +197,34 @@ Iterable<VirtualShadowPage> _pagesUnder(
 
 Iterable<VirtualShadowPage> _localPages(
   VirtualShadowLocalMap map,
-  Camera camera,
-  ProjectionParams projection,
+  Matrix4 clipToWorld,
+  _FrustumPlanes view,
   int wantedLevel,
 ) sync* {
   final level = wantedLevel.clamp(
     VirtualShadowLocalMap.firstLevelOf(map.index),
     kVirtualShadowLocalLevels - 1,
   );
-  final clipToWorld = Matrix4.zero();
-  if (clipToWorld.copyInverse(map.worldToClip) == 0.0) return;
-  final view = _FrustumPlanes(virtualShadowViewToWorld(camera), projection);
   final side = VirtualShadowLocalMap.pagesPerSide(level);
   for (var y = 0; y < side; y++) {
     for (var x = 0; x < side; x++) {
-      // The page's own cone, from near the light to the end of its reach.
-      final corners = [
-        for (final z in const [0.0, 1.0])
-          for (final cy in [y, y + 1])
-            for (final cx in [x, x + 1])
-              clipToWorld.perspectiveTransform(
-                Vector3(2.0 * cx / side - 1.0, 2.0 * cy / side - 1.0, z),
-              ),
-      ];
-      if (view.mayContain(corners)) {
+      if (view.mayContain(_coneOf(clipToWorld, x, y, side))) {
         yield VirtualShadowPage(level, x, y, map: map.index);
       }
     }
   }
 }
+
+// The corners of the cone of page ([x], [y]) of a level with [side] pages along
+// each side, from near the light to the end of its reach.
+List<Vector3> _coneOf(Matrix4 clipToWorld, int x, int y, int side) => [
+  for (final z in const [0.0, 1.0])
+    for (final cy in [y, y + 1])
+      for (final cx in [x, x + 1])
+        clipToWorld.perspectiveTransform(
+          Vector3(2.0 * cx / side - 1.0, 2.0 * cy / side - 1.0, z),
+        ),
+];
 
 // The planes of a view, facing in.
 class _FrustumPlanes {
