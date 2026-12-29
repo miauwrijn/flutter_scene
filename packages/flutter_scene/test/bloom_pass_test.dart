@@ -113,7 +113,7 @@ void main() {
       expect(main, isNot(contains('firefly_scale')));
       // Weights stay local to aligned 2x2 groups, so a uniformly bright region
       // keeps its full brightness.
-      expect(source, contains('const int kMaxGroups = kMaxTaps / 2 + 1;'));
+      expect(source, contains('floor(floor(lo) * 0.5)'));
     },
   );
 
@@ -121,7 +121,7 @@ void main() {
     expect(BloomSettings().highlight, 1000.0);
     final source = _thresholdSource();
     // Compression runs before the threshold, within each texel's tap.
-    final early = source.indexOf('vec3 Threshold(');
+    final early = source.indexOf('mat4x3 Threshold(');
     final compress = source.indexOf(
       '1.0 / (1.0 + brightness / threshold_info.highlight)',
     );

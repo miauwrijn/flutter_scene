@@ -41,28 +41,32 @@ out vec4 frag_color;
 // Matches kMaxBloomThresholdTaps in bloom_pass.dart.
 const int kMaxTaps = 16;
 
-vec3 Threshold(vec2 uv) {
-  vec4 s = texture(source, uv);
+// The bright parts of four texels. A column is a texel.
+mat4x3 Threshold(mat4x3 color) {
   // Bound to [0, half-float max] before anything else: an infinite sample makes
   // the contribution below Inf/Inf = NaN. The floor comes first so a NaN maps
   // to 0; min(NaN, x) returns x on most GPUs, which would bloom a NaN pixel at
   // full strength across the screen.
-  vec3 color = min(max(s.rgb, vec3(0.0)), vec3(65504.0));
-  float brightness = max(color.r, max(color.g, color.b));
+  vec4 brightness;
+  for (int i = 0; i < 4; i++) {
+    color[i] = min(max(color[i], vec3(0.0)), vec3(65504.0));
+    brightness[i] = max(color[i].r, max(color[i].g, color[i].b));
+  }
+  vec4 compression = vec4(1.0);
   if (threshold_info.highlight > 0.0) {
-    float compression = 1.0 / (1.0 + brightness / threshold_info.highlight);
-    color *= compression;
+    compression = 1.0 / (1.0 + brightness / threshold_info.highlight);
     brightness *= compression;
   }
 
   // Soft knee around the threshold so the bloom fades in gradually.
   float knee = threshold_info.knee;
-  float soft =
+  vec4 soft =
       clamp(brightness - threshold_info.threshold + knee, 0.0, 2.0 * knee);
   soft = soft * soft / (4.0 * knee + 1e-4);
-  float contribution =
+  vec4 contribution = compression *
       max(soft, brightness - threshold_info.threshold) / max(brightness, 1e-4);
-  return color * contribution;
+  return mat4x3(color[0] * contribution.x, color[1] * contribution.y,
+                color[2] * contribution.z, color[3] * contribution.w);
 }
 
 // The intermediate target is an integer multiple of the first mip. Each
@@ -85,54 +89,37 @@ vec3 ReduceBox(vec2 origin, vec2 size, vec2 footprint) {
   return sum / (footprint.x * footprint.y);
 }
 
-// Source texel groups per axis: a box of up to kMaxTaps texels straddles at
-// most this many aligned 2x2 groups.
-const int kMaxGroups = kMaxTaps / 2 + 1;
-
 vec3 ThresholdBox(vec2 lo, vec2 size) {
   vec2 hi = lo + threshold_info.footprint;
   // The aligned 2x2 groups the box touches. Groups align to even source
   // texels, so neighboring bloom texels group a shared texel the same way.
   vec2 first_group = floor(floor(lo) * 0.5);
   ivec2 groups = ivec2(floor((ceil(hi) - 1.0) * 0.5) - first_group) + 1;
-  float scale = threshold_info.firefly_scale;
+  ivec2 last = ivec2(size + 0.5) - 1;
+  // 0 where there is no suppression.
+  float falloff = threshold_info.firefly_scale > 0.0
+      ? 1.0 / threshold_info.firefly_scale : 0.0;
   vec3 sum = vec3(0.0);
-  for (int gy = 0; gy < kMaxGroups; gy++) {
-    if (gy >= groups.y) {
-      break;
-    }
-    for (int gx = 0; gx < kMaxGroups; gx++) {
-      if (gx >= groups.x) {
-        break;
-      }
+  for (int gy = 0; gy < groups.y; gy++) {
+    for (int gx = 0; gx < groups.x; gx++) {
+      // How much the box covers of the group's two columns and two rows.
+      vec2 corner = (first_group + vec2(float(gx), float(gy))) * 2.0;
+      vec2 first = max(min(hi, corner + 1.0) - max(lo, corner), 0.0);
+      vec2 second = max(min(hi, corner + 2.0) - max(lo, corner + 1.0), 0.0);
+      vec4 coverage = vec4(first.x, second.x, first.x, second.x) *
+                      vec4(first.y, first.y, second.y, second.y);
+      ivec2 a = clamp(ivec2(corner), ivec2(0), last);
+      ivec2 b = clamp(ivec2(corner) + 1, ivec2(0), last);
+      mat4x3 taps = Threshold(mat4x3(texelFetch(source, a, 0).rgb,
+                                     texelFetch(source, ivec2(b.x, a.y), 0).rgb,
+                                     texelFetch(source, ivec2(a.x, b.y), 0).rgb,
+                                     texelFetch(source, b, 0).rgb));
       // The group's Karis-weighted average, carried by the box coverage of
       // its texels. Unweighted, this is exactly the box average.
-      vec3 group_sum = vec3(0.0);
-      float group_weight = 0.0;
-      float group_coverage = 0.0;
-      for (int j = 0; j < 2; j++) {
-        for (int i = 0; i < 2; i++) {
-          vec2 t = (first_group + vec2(float(gx), float(gy))) * 2.0 +
-                   vec2(float(i), float(j));
-          float wx = min(hi.x, t.x + 1.0) - max(lo.x, t.x);
-          float wy = min(hi.y, t.y + 1.0) - max(lo.y, t.y);
-          if (wx <= 0.0 || wy <= 0.0) {
-            continue;
-          }
-          vec3 tap = Threshold((t + 0.5) / size);
-          float coverage = wx * wy;
-          float weight = coverage;
-          if (scale > 0.0) {
-            weight /= 1.0 + dot(tap, vec3(0.2126, 0.7152, 0.0722)) / scale;
-          }
-          group_sum += tap * weight;
-          group_weight += weight;
-          group_coverage += coverage;
-        }
-      }
-      if (group_weight > 0.0) {
-        sum += group_sum * (group_coverage / group_weight);
-      }
+      vec4 weight =
+          coverage / (1.0 + vec3(0.2126, 0.7152, 0.0722) * taps * falloff);
+      sum += taps * weight * (dot(coverage, vec4(1.0)) /
+                              max(dot(weight, vec4(1.0)), 1e-12));
     }
   }
   return sum / (threshold_info.footprint.x * threshold_info.footprint.y);
