@@ -91,6 +91,7 @@ FoliageBakeResult bakeFoliageJob(FoliageBakeRequest request) {
     voxelsPerTriangle: options.voxelsPerTriangle,
     maxVoxelShare: options.maxVoxelShare,
     minExposure: options.minExposure,
+    minVoxelCoverage: options.minVoxelCoverage,
     leafCoverage: request.leafCoverage,
     maxTrianglesPerCluster: options.trianglesPerCluster,
     maxClustersPerGroup: options.clustersPerGroup,

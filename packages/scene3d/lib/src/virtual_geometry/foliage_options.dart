@@ -15,6 +15,7 @@ class FoliageOptions {
     this.voxelsPerTriangle = 0.25,
     this.maxVoxelShare = 1 / 3,
     this.minExposure = 0.5,
+    this.minVoxelCoverage = 0.0,
     this.partErrorScale = 1.0,
     this.trianglesPerCluster = 128,
     this.clustersPerGroup = 8,
@@ -43,6 +44,14 @@ class FoliageOptions {
   /// The exposure below which leaves become no voxel, from 0 to 1. It only
   /// matters with the `exposureOfTriangle` of the bake.
   final double minExposure;
+
+  /// The share of its face, from 0 to below 1, under which a voxel gives its
+  /// leaves to the fullest voxel beside it.
+  ///
+  /// Thin foliage such as needles leaves many voxels almost empty, and each
+  /// still costs time wherever it is on screen. The whole stays as dense, in
+  /// fewer and fuller voxels, but looks less feathery up close.
+  final double minVoxelCoverage;
 
   /// How much of the error of merged leaves counts in a part that `placements`
   /// repeats, above 0 and at most 1.
@@ -101,6 +110,12 @@ class FoliageOptions {
       'must lie from 0 to 1',
     );
     check(
+      minVoxelCoverage >= 0 && minVoxelCoverage < 1,
+      minVoxelCoverage,
+      'minVoxelCoverage',
+      'must be at least 0 and below 1',
+    );
+    check(
       partErrorScale > 0 && partErrorScale <= 1,
       partErrorScale,
       'partErrorScale',
@@ -129,6 +144,7 @@ class FoliageOptions {
     voxelsPerTriangle,
     maxVoxelShare,
     minExposure,
+    minVoxelCoverage,
     partErrorScale,
     trianglesPerCluster,
     clustersPerGroup,
