@@ -22,7 +22,8 @@ import 'package:scene3d/src/virtual_geometry/format/cluster_mesh_trim.dart';
 ///
 /// [exposureOfTriangle], from 0 to 1, says how much of a leaf is seen from
 /// outside. Hidden leaves go first, and no voxel is made where all are below
-/// [minExposure].
+/// [minExposure]. A voxel whose leaves cover less than [minVoxelCoverage] of
+/// its face gives them to a neighbor.
 ///
 /// A leaf grows to at most [maxGrowth] times its size. Voxels take over once
 /// the leaves of a group have grown [voxelFromGrowth] times. [leafCoverage] is
@@ -46,6 +47,7 @@ ClusterMesh bakeAggregateMesh({
   double voxelsPerTriangle = 0.25,
   double maxVoxelShare = 1 / 3,
   double minExposure = 0.5,
+  double minVoxelCoverage = 0,
   double leafCoverage = 1.0,
   int maxTrianglesPerCluster = 128,
   int maxClustersPerGroup = 8,
@@ -67,6 +69,7 @@ ClusterMesh bakeAggregateMesh({
   voxelsPerTriangle: voxelsPerTriangle,
   maxVoxelShare: maxVoxelShare,
   minExposure: minExposure,
+  minVoxelCoverage: minVoxelCoverage,
   leafCoverage: leafCoverage,
   maxTrianglesPerCluster: maxTrianglesPerCluster,
   maxClustersPerGroup: maxClustersPerGroup,
@@ -100,6 +103,7 @@ ClusterMesh bakeAggregateMesh({
   double voxelsPerTriangle = 0.25,
   double maxVoxelShare = 1 / 3,
   double minExposure = 0.5,
+  double minVoxelCoverage = 0,
   double leafCoverage = 1.0,
   int maxTrianglesPerCluster = 128,
   int maxClustersPerGroup = 8,
@@ -132,6 +136,7 @@ ClusterMesh bakeAggregateMesh({
         ..voxelsPerTriangle = voxelsPerTriangle
         ..maxVoxelShare = maxVoxelShare
         ..minExposure = minExposure
+        ..minVoxelCoverage = minVoxelCoverage
         ..errorScale = errorScale;
   final mesh = bake.run();
   return (mesh: mesh, partGroups: bake.partGroups);
@@ -180,6 +185,27 @@ class _Vox {
 
   /// A place on the texture of its most exposed leaf.
   double u = 0, v = 0;
+
+  /// Adds the leaves of [other].
+  void take(_Vox other) {
+    area += other.area;
+    cx += other.cx;
+    cy += other.cy;
+    cz += other.cz;
+    nx += other.nx;
+    ny += other.ny;
+    nz += other.nz;
+    weight += other.weight;
+    r += other.r;
+    g += other.g;
+    b += other.b;
+    alpha += other.alpha;
+    if (other.exposure > exposure) {
+      exposure = other.exposure;
+      u = other.u;
+      v = other.v;
+    }
+  }
 }
 
 class _Cluster {
@@ -229,6 +255,7 @@ class _FoliageBake {
   double voxelsPerTriangle = 0.25;
   double maxVoxelShare = 1 / 3;
   double minExposure = 0.5;
+  double minVoxelCoverage = 0;
 
   /// What the errors are multiplied by as they are written.
   double errorScale = 1;
@@ -1028,6 +1055,7 @@ class _FoliageBake {
         }
       }
     }
+    _mergeFaint(cells, cell, keyOf);
     final out = <_Leaf>[];
     for (final v in cells.values) {
       // Nothing outside sees a voxel deep inside.
@@ -1089,6 +1117,53 @@ class _FoliageBake {
       out.add(leaf);
     }
     return out;
+  }
+
+  /// Moves the leaves of each voxel that covers under [minVoxelCoverage] of its
+  /// face to the fullest voxel beside it.
+  ///
+  /// A brick costs a ray through its box wherever it is on screen, however
+  /// little it holds, so a few full voxels are far cheaper than many faint ones.
+  void _mergeFaint(
+    Map<int, _Vox> cells,
+    double cell,
+    int Function(int ix, int iy, int iz) keyOf,
+  ) {
+    if (minVoxelCoverage <= 0) return;
+    // The leaf area that covers this much, by the opacity in _voxelize.
+    final least = -2 * math.log(1 - minVoxelCoverage) * cell * cell;
+    final faint =
+        [
+          for (final entry in cells.entries)
+            if (entry.value.area < least) entry,
+        ]..sort((a, b) {
+          final byArea = a.value.area.compareTo(b.value.area);
+          return byArea != 0 ? byArea : a.key.compareTo(b.key);
+        });
+    for (final MapEntry(:key, value: v) in faint) {
+      if (v.area >= least || v.exposure < minExposure) continue;
+      _Vox? fullest;
+      for (var dz = -1; dz <= 1; dz++) {
+        for (var dy = -1; dy <= 1; dy++) {
+          for (var dx = -1; dx <= 1; dx++) {
+            final (x, y, z) = (v.ix + dx, v.iy + dy, v.iz + dz);
+            if (x < 0 || y < 0 || z < 0 || x > 1023 || y > 1023 || z > 1023) {
+              continue;
+            }
+            final beside = cells[keyOf(x, y, z)];
+            if (beside == null ||
+                identical(beside, v) ||
+                beside.exposure < minExposure) {
+              continue;
+            }
+            if (fullest == null || beside.area > fullest.area) fullest = beside;
+          }
+        }
+      }
+      if (fullest == null) continue;
+      fullest.take(v);
+      cells.remove(key);
+    }
   }
 
   /// [leaf] as an oval of four triangles in its own plane, with its own area

@@ -167,6 +167,40 @@ void main() {
     );
   });
 
+  test('faint voxels give their leaves to a fuller one beside them', () {
+    // How much of its face each voxel covers.
+    List<double> coverage(double least) {
+      final bricks = _bake(
+        leaves: 4000,
+        options: FoliageOptions(
+          voxelSize: 0.08,
+          voxelsPerTriangle: 1,
+          minVoxelCoverage: least,
+        ),
+      ).mesh.bricks!;
+      final voxels = <double>[];
+      for (var c = 0; c < bricks.clusterCount.length; c++) {
+        if (bricks.clusterCount[c] == 0) continue;
+        final from = bricks.clusterVoxel[c];
+        final to = c + 1 < bricks.clusterVoxel.length
+            ? bricks.clusterVoxel[c + 1]
+            : bricks.halfSize.length;
+        final cell = bricks.origin[bricks.clusterFirst[c] * 4 + 3];
+        for (var i = from; i < to; i++) {
+          voxels.add(math.pow(2 * bricks.halfSize[i] / cell, 2).toDouble());
+        }
+      }
+      return voxels;
+    }
+
+    double faint(List<double> all) =>
+        all.where((c) => c < 0.19).length / all.length;
+    final every = coverage(0), merged = coverage(0.2);
+    expect(faint(every), greaterThan(0.1));
+    expect(faint(merged), lessThan(0.02));
+    expect(merged.length, lessThan(every.length));
+  });
+
   test('the errors of a part count for as much as asked', () {
     FoliageBakeResult bake(double scale) => _bake(
       placements: _row(3),
@@ -220,6 +254,7 @@ void main() {
       FoliageOptions(voxelsPerTriangle: 0),
       FoliageOptions(maxVoxelShare: 2),
       FoliageOptions(minExposure: -1),
+      FoliageOptions(minVoxelCoverage: 1),
       FoliageOptions(partErrorScale: 0),
       FoliageOptions(trianglesPerCluster: 129),
       FoliageOptions(clustersPerGroup: 1),
