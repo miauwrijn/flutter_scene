@@ -806,7 +806,7 @@ class VirtualGeometryGpu {
     );
     final state = buffer(
       'state',
-      (6 * maxSoftwareClusters + 4 * maxHardwareClusters + _bigTriangles) * 4,
+      (9 * maxSoftwareClusters + 4 * maxHardwareClusters + _bigTriangles) * 4,
     );
 
     final info = Float32List(viewFloats)

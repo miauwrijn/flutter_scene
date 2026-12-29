@@ -15,8 +15,10 @@ uniform ClusterOcclusion {
 }
 occlusion;
 
-// Whether a sphere lies wholly behind the drawn depth.
-bool Occluded(vec4 s) {
+// Whether a sphere lies wholly behind the drawn depth, by the level where it
+// spans at most [most] texels more than one. A finer level sees past fewer of
+// the gaps around it, and takes more reads.
+bool OccludedWithin(vec4 s, float most) {
   if (occlusion.info.x < 0.5) return false;
   mat4 m = occlusion.view_projection;
   vec4 c = m * vec4(s.xyz, 1.0);
@@ -36,11 +38,10 @@ bool Occluded(vec4 s) {
       hi.y >= float(size.y)) {
     return false;
   }
-  // The level where the sphere touches at most 2 by 2 texels.
   int levels = int(occlusion.shape.x + 0.5);
   int first = 0;
   float span = max(hi.x - lo.x, hi.y - lo.y);
-  for (int l = 0; span > 1.0; l++) {
+  for (int l = 0; span > most; l++) {
     if (l + 1 >= levels) return false;
     first += size.x * size.y;
     size = max((size + 1) / 2, ivec2(1));
@@ -59,3 +60,5 @@ bool Occluded(vec4 s) {
   }
   return nearest > farthest;
 }
+
+bool Occluded(vec4 s) { return OccludedWithin(s, 1.0); }
