@@ -29,6 +29,9 @@ const int kCountBigDrawn = 20;
 const int kCountTilesDrawn = 21;
 // The branches of assemblies that the first occlusion pass held back.
 const int kCountHeldBranches = 22;
+// The large voxel bricks, and those whose depth was drawn before.
+const int kCountBigBricks = 23;
+const int kCountBigBricksDrawn = 24;
 const int kCounterWords = 32;
 
 // The buffer of what is held back: the drawable and the node of each held node of
@@ -49,6 +52,8 @@ const int kFirstJob = kFirstHeldBranch + 4 * kHeldBranchCapacity;
 // is of, the tile, and the tiles in a row, and then the material bits of the
 // screen's tiles.
 const int kBigCapacity = 1 << 20;
+// Large triangles fill the list from its start, and large bricks from its end.
+const int kBigHalf = kBigCapacity / 2;
 const int kTileCapacity = 1 << 18;
 const int kFirstBig = kCounterWords;
 const int kFirstTile = kFirstBig + kBigCapacity;

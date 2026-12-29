@@ -128,7 +128,7 @@ void main() {
       if (batch_brick[j] >= 0) {
         if (!RasterBrick(batch_drawable[j], batch_brick[j] + kBrickTriangles * i,
                          batch_first[j], kLaneBrickPixels, 0u)) {
-          ListLarge(kIdBrick | id);
+          ListLargeBrick(kIdBrick | id);
         }
       } else if (!RasterTriangle(batch_drawable[j], batch_first[j] + i,
                                  kLaneTrianglePixels, 0u)) {

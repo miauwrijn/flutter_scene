@@ -24,6 +24,9 @@ void main() {
   if (count_info.info.x == 2u && i == kCountBigDrawn) {
     counters.n[i] = counters.n[kCountBig];
   }
+  if (count_info.info.x == 2u && i == kCountBigBricksDrawn) {
+    counters.n[i] = counters.n[kCountBigBricks];
+  }
   if (count_info.info.x == 3u && i == kCountTilesDrawn) {
     counters.n[i] = counters.n[kCountTiles];
   }
