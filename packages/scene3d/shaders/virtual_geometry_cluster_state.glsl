@@ -1,17 +1,17 @@
 // What the depth kernels note of each software cluster: the last frame in which
-// it won a pixel, a bit for each of its items that did, and a bit for each group
+// it won a pixel, a bit for each of its items that did, and a bit for each item
 // that the first occlusion pass held back. The id kernels only draw what won.
 // After that come the same bits for each hardware cluster's triangles, and the
 // last frame in which each large triangle won a pixel.
 layout(binding = 7) buffer ClusterState { uint n[]; } state;
 
 int WonBitsWord(int slot) { return int(view.counts.z) + slot * 4; }
-int HeldWord(int slot) { return int(view.counts.z) * 5 + slot; }
+int HeldWord(int slot) { return int(view.counts.z) * 5 + slot * 4; }
 int HardwareWonBitsWord(int slot) {
-  return int(view.counts.z) * 6 + slot * 4;
+  return int(view.counts.z) * 9 + slot * 4;
 }
 int BigWonWord(int slot) {
-  return int(view.counts.z) * 6 + int(view.counts.w) * 4 + slot;
+  return int(view.counts.z) * 9 + int(view.counts.w) * 4 + slot;
 }
 
 // Lists what is too large for one lane, by its id.

@@ -47,7 +47,7 @@ shared int batch_first[kMostClusters];
 shared int batch_brick[kMostClusters];
 shared int batch_items[kMostClusters];
 shared uint batch_groups[kMostClusters];
-shared uint batch_held[kMostClusters];
+shared uint batch_held[kMostClusters * 4];
 shared uint group_list[kMostClusters * kClusterGroups];
 shared uint group_count;
 
@@ -70,6 +70,23 @@ bool GroupOccluded(int slot, int group) {
   return Occluded(bounds);
 }
 
+// Whether a brick lies behind what is drawn. Its pixels cost far more than this
+// test, and a group of bricks is seldom hidden as a whole.
+bool BrickOccluded(int drawable, int brick) {
+  if (occlusion.info.x < 0.5) return false;
+  int d = drawable * kDrawableTexels;
+  vec4 r0 = drawables.t[d], r1 = drawables.t[d + 1], r2 = drawables.t[d + 2];
+  vec4 cells = BrickTexel(brick, 0);
+  vec3 center = Apply(r0, r1, r2, cells.xyz + 2.0 * cells.w);
+  center += SwayAt(drawable, center, view.target.w);
+  // Half the diagonal of 4 by 4 by 4 cells.
+  return OccludedWithin(
+      vec4(center, 3.4641017 * cells.w * ScaleOf(r0, r1, r2)), 3.0);
+}
+
+// Leaves items of a cluster to the second pass.
+void Hold(int j, int word, uint bits) { atomicOr(batch_held[j * 4 + word], bits); }
+
 void main() {
   int lane = int(gl_LocalInvocationID.x);
   int workgroups = int(gl_NumWorkGroups.x);
@@ -84,9 +101,16 @@ void main() {
     int size = min(batch, count - base);
     if (lane < size) {
       int slot = base + lane;
-      uint groups = second && slot < before ? state.n[HeldWord(slot)] : 0xFFu;
+      uint groups = 0xFFu;
+      if (second && slot < before) {
+        groups = 0u;
+        for (int g = 0; g < kClusterGroups; g++) {
+          uint held = state.n[HeldWord(slot) + (g >> 1)] >> uint((g & 1) * 16);
+          if ((held & 0xFFFFu) != 0u) groups |= 1u << uint(g);
+        }
+      }
       batch_groups[lane] = groups;
-      batch_held[lane] = 0u;
+      for (int w = 0; w < 4; w++) batch_held[lane * 4 + w] = 0u;
       if (groups != 0u) {
         vec4 e = lists.t[slot];
         int o = int(e.y + 0.5) * kClusterTexels;
@@ -108,24 +132,32 @@ void main() {
       if ((batch_groups[j] & (1u << uint(group))) == 0u) continue;
       if (group * kGroupTriangles >= batch_items[j]) continue;
       if (GroupOccluded(base + j, group)) {
-        atomicOr(batch_held[j], 1u << uint(group));
+        if (!second) Hold(j, group >> 1, 0xFFFFu << uint((group & 1) * 16));
         continue;
       }
       group_list[atomicAdd(group_count, 1u)] = uint(q);
     }
     barrier();
-    if (!second && lane < size) state.n[HeldWord(base + lane)] = batch_held[lane];
     int total = int(group_count) * kGroupTriangles;
     for (int item = lane; item < total; item += 64) {
       int q = int(group_list[item / kGroupTriangles]);
       int j = q / kClusterGroups;
       int i = (q % kClusterGroups) * kGroupTriangles + item % kGroupTriangles;
       if (i >= batch_items[j]) continue;
+      if (second && base + j < before &&
+          ((state.n[HeldWord(base + j) + (i >> 5)] >> uint(i & 31)) & 1u) == 0u) {
+        continue;
+      }
       current_slot = base + j;
       current_item = i;
       item_won = false;
       uint id = (uint(current_slot) << 7) | uint(i);
       if (batch_brick[j] >= 0) {
+        if (BrickOccluded(batch_drawable[j],
+                          batch_brick[j] + kBrickTriangles * i)) {
+          if (!second) Hold(j, i >> 5, 1u << uint(i & 31));
+          continue;
+        }
         if (!RasterBrick(batch_drawable[j], batch_brick[j] + kBrickTriangles * i,
                          batch_first[j], kLaneBrickPixels, 0u)) {
           ListLargeBrick(kIdBrick | id);
@@ -133,6 +165,12 @@ void main() {
       } else if (!RasterTriangle(batch_drawable[j], batch_first[j] + i,
                                  kLaneTrianglePixels, 0u)) {
         ListLarge(id);
+      }
+    }
+    barrier();
+    if (!second && lane < size) {
+      for (int w = 0; w < 4; w++) {
+        state.n[HeldWord(base + lane) + w] = batch_held[lane * 4 + w];
       }
     }
     barrier();
