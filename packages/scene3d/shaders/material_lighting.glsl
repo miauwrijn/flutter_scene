@@ -938,9 +938,6 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
 #endif
   }
 #else
-<<<<<<< HEAD
-  vec2 punctual_slice = PunctualLightSlice();
-=======
   // Offsets pass 2048, where fp16 skips odd integers.
   bool combined = frag_info.punctual_dims.y < 0.0;
   highp vec4 combined_light = vec4(0.0);
@@ -954,7 +951,6 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
   } else {
     punctual_slice = PunctualLightSlice();
   }
->>>>>>> 956029da (Sum the point and spot lights once for each pixel)
   int punctual_offset = int(punctual_slice.x + 0.5);
   int punctual_count = int(punctual_slice.y + 0.5);
   // A dynamically bounded loop: every shader dialect this compiles to is

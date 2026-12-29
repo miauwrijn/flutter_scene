@@ -70,20 +70,13 @@ void main() {
       if (reach >= 1.0 || dot(offset, normal) <= 0.0) continue;
       to_light = offset * inversesqrt(max(distance_sq, 1e-8));
       highp vec4 l3 = FetchPunctualTexel(light_row, 3);
-      highp vec4 l11 = FetchPunctualTexel(light_row, 11);
       float window = 1.0 - reach * reach;
       radiance *= window * window /
           max(pow(max(distance_sq, l3.w * l3.w), l3.z * 0.5), 1e-4);
       highp vec4 l2 = FetchPunctualTexel(light_row, 2);
-      bool profiled = l11.x > -0.5;
-      if (profiled) {
-        radiance *= PhotometricProfile(
-            int(l11.x + 0.5),
-            dot(normalize(type > 1.5 ? l2.xyz : l11.yzw), -to_light));
-      }
       if (type > 1.5) {
-        float cone = profiled ? 1.0
-            : clamp(dot(normalize(l2.xyz), -to_light) * l2.w + l3.x, 0.0, 1.0);
+        float cone =
+            clamp(dot(normalize(l2.xyz), -to_light) * l2.w + l3.x, 0.0, 1.0);
         if (cone <= 0.0) continue;
         radiance *= cone * cone * EvaluateSpotCookie(light_row, v_position);
       }
