@@ -1050,6 +1050,64 @@ void main() {
     expect(redrawsWith(1), 3);
   });
 
+  test('a pose draws a shadow again only when it changes', () async {
+    // The scene's own pages are not needed, so this counts what is redrawn.
+    final item = RenderItem(
+      geometry: box.mesh!.primitives.first.geometry,
+      material: box.mesh!.primitives.first.material,
+    );
+    item
+      ..visible = true
+      ..worldBounds = vm.Aabb3.minMax(vm.Vector3.zero(), vm.Vector3.all(1));
+    await draw();
+    // The surface is 19 units from the eye.
+    int redrawsWith(double falloff, {required bool isMoving}) {
+      final casters = VirtualShadowCasters();
+      var redraws = 0;
+      for (var i = 0; i < 13; i++) {
+        for (final slot in pages().slots.values) {
+          slot.isStale = false;
+        }
+        item.morphWeights = Float32List.fromList([isMoving ? i / 13 : 0]);
+        casters.update(
+          [item],
+          0xFF,
+          pages(),
+          eye: vm.Vector3(0, 0, 20),
+          vertexAnimationDistance: 10,
+          vertexAnimationFalloff: falloff,
+        );
+        if (i > 0 && pages().slots.values.any((slot) => slot.isStale)) {
+          redraws++;
+        }
+      }
+      return redraws;
+    }
+
+    expect(redrawsWith(double.infinity, isMoving: false), 0);
+    // However far, unlike what a vertex stage moves.
+    expect(redrawsWith(double.infinity, isMoving: true), 12);
+    expect(redrawsWith(10, isMoving: true), 6);
+    expect(redrawsWith(1, isMoving: true), 3);
+
+    // A move that falls between two draws is not lost.
+    final casters = VirtualShadowCasters();
+    void update() => casters.update(
+      [item],
+      0xFF,
+      pages(),
+      eye: vm.Vector3(0, 0, 20),
+      vertexAnimationFalloff: 1,
+    );
+    item.morphWeights = Float32List(1);
+    update();
+    item.worldTransform.setTranslationRaw(1, 0, 0);
+    for (var i = 0; i < 4; i++) {
+      update();
+    }
+    expect(casters.dynamicCount, 1);
+  });
+
   test('a scene without one goes back to cascades', () async {
     await drawUntil((pixels) => isShadowedAt(pixels, 1));
     scene.virtualShadowMap = null;
