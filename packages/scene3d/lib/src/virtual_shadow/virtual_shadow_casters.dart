@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:scene_core/src/base/foundation.dart';
 import 'package:scene_core/src/gpu/frame_traffic.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -21,6 +22,11 @@ class _Caster {
   int mode = 0;
   int channels = 0;
   bool hasMorph = false;
+
+  /// The joints and the morph weights its shadow was drawn with last.
+  Float32List? joints;
+  Float32List? weights;
+  final Matrix4 transform = Matrix4.zero();
   bool isDynamic = false;
   int changed = 0;
   int seen = 0;
@@ -61,9 +67,9 @@ class VirtualShadowCasters {
   // The most frames between two draws of a shadow that a vertex stage moves.
   static const int _longestInterval = 4;
 
-  // Whether a morph or a vertex stage may move [item]'s surface with time, near
-  // enough to [eye] for its shadow to follow, and it is time to draw it again.
-  // A shadowStatic node promises it does not.
+  // Whether a vertex stage may move [item]'s surface with time, near enough to
+  // [eye] for its shadow to follow, and it is time to draw it again. A
+  // shadowStatic node promises it does not.
   bool _movesItsSurface(
     RenderItem item,
     Vector3? eye,
@@ -71,24 +77,37 @@ class VirtualShadowCasters {
     double falloff,
   ) {
     if (item.shadowStatic) return false;
-    if (item.morphWeights != null) return true;
     if (item.material.vertexShaderForGeometry(item.geometry) == null) {
       return false;
     }
+    final away = _distanceTo(item, eye);
+    return away <= distance && _isDue(item, away, falloff);
+  }
+
+  // How far [item] is from [eye], or 0 when that is not known.
+  static double _distanceTo(RenderItem item, Vector3? eye) {
     final bounds = item.worldBounds;
-    if (eye == null || bounds == null) return true;
+    if (eye == null || bounds == null) return 0;
     final nearest = Vector3(
       eye.x.clamp(bounds.min.x, bounds.max.x),
       eye.y.clamp(bounds.min.y, bounds.max.y),
       eye.z.clamp(bounds.min.z, bounds.max.z),
     );
-    final away = nearest.distanceTo(eye);
-    if (away > distance) return false;
-    if (!(away > falloff)) return true;
+    return nearest.distanceTo(eye);
+  }
+
+  // Whether the shadow of a surface that keeps moving is drawn again this
+  // frame. Past [falloff] that is only every few frames.
+  bool _isDue(RenderItem item, double away, double falloff) {
+    final bounds = item.worldBounds;
+    if (bounds == null || !(away > falloff)) return true;
     final interval = (away / math.max(falloff, 1e-3)).ceil().clamp(
       1,
       _longestInterval,
     );
+    // Those with a pose are few and take one frame together, as a frame that
+    // draws no page at all saves more than each page does.
+    if (_isPosed(item)) return _frame % interval == 0;
     // Neighbors take the same frame, since they share pages, and other places
     // another one.
     final place =
@@ -97,13 +116,35 @@ class VirtualShadowCasters {
     return (_frame + place) % interval == 0;
   }
 
+  // Whether joints or morph targets shape [item].
+  static bool _isPosed(RenderItem item) =>
+      item.jointsTexture != null || item.morphWeights != null;
+
+  // Whether [item] has another pose than its shadow was drawn with.
+  static bool _hasNewPose(RenderItem item, _Caster caster) =>
+      !listEquals(_jointsOf(item), caster.joints) ||
+      !listEquals(item.morphWeights, caster.weights) ||
+      // Joints place the surface in the world themselves.
+      (item.jointsTexture == null && item.worldTransform != caster.transform);
+
+  static Float32List? _jointsOf(RenderItem item) =>
+      item.jointsTexture == null ? null : item.skin?.currentJointMatrices;
+
+  static Float32List? _kept(Float32List? now, Float32List? last) {
+    if (now == null || last == null || now.length != last.length) {
+      return now == null ? null : Float32List.fromList(now);
+    }
+    return last..setAll(0, now);
+  }
+
   /// Compares [items] with the last call's.
   ///
   /// With [separatesStatic] a caster that changed counts as dynamic until it
   /// has kept still for [settleFrames], unless its node promises
   /// `shadowStatic`. Surfaces that a vertex stage moves count as still past
   /// [vertexAnimationDistance] from [eye], and past [vertexAnimationFalloff]
-  /// they count as changed only every few frames.
+  /// they count as changed only every few frames. So do those with joints or
+  /// morph targets, which follow at any distance.
   void update(
     Iterable<RenderItem> items,
     int casterChannelMask,
@@ -129,10 +170,15 @@ class VirtualShadowCasters {
       caster.seen = _frame;
       final bounds = item.worldBounds;
       final behavior = item.shadowInvalidation;
+      final isPosed = _isPosed(item);
       final changed =
           isNew ||
           behavior == ShadowInvalidation.always ||
-          item.isMoving ||
+          // A skin counts as moving whether or not its joints do.
+          (isPosed
+              ? _hasNewPose(item, caster) &&
+                    _isDue(item, _distanceTo(item, eye), vertexAnimationFalloff)
+              : item.isMoving) ||
           (behavior == ShadowInvalidation.auto &&
               _movesItsSurface(
                 item,
@@ -148,6 +194,7 @@ class VirtualShadowCasters {
           caster.channels != item.lightChannelMask ||
           caster.isBounded != (bounds != null) ||
           (bounds != null &&
+              !isPosed &&
               (caster.bounds.min != bounds.min ||
                   caster.bounds.max != bounds.max));
       final wasDynamic = caster.isDynamic;
@@ -196,7 +243,10 @@ class VirtualShadowCasters {
         ..instanceRevision = item.instanceRevision
         ..mode = item.shadowCastingMode.index
         ..channels = item.lightChannelMask
-        ..hasMorph = item.morphWeights != null;
+        ..hasMorph = item.morphWeights != null
+        ..joints = _kept(_jointsOf(item), caster.joints)
+        ..weights = _kept(item.morphWeights, caster.weights)
+        ..transform.setFrom(item.worldTransform);
       if (bounds != null) caster.bounds.copyFrom(bounds);
     }
     if (debugFrameTraffic != null && _frame % 120 == 0) {
