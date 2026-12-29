@@ -17,5 +17,13 @@ int BigWonWord(int slot) {
 // Lists what is too large for one lane, by its id.
 void ListLarge(uint id) {
   uint slot = atomicAdd(counters.n[kCountBig], 1u);
-  if (int(slot) < kBigCapacity) counters.n[kFirstBig + int(slot)] = id;
+  if (int(slot) < kBigHalf) counters.n[kFirstBig + int(slot)] = id;
+}
+
+// The entry of a large brick in that list.
+int BrickEntry(int i) { return kBigCapacity - 1 - i; }
+
+void ListLargeBrick(uint id) {
+  int i = int(atomicAdd(counters.n[kCountBigBricks], 1u));
+  if (i < kBigHalf) counters.n[kFirstBig + BrickEntry(i)] = id;
 }
