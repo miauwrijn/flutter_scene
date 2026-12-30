@@ -1,5 +1,6 @@
 import 'package:scene_core/src/base/foundation.dart';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:scene3d/src/render/engine_compute_shaders.dart';
@@ -156,6 +157,28 @@ class GlobalIlluminationSettings {
   /// above, the cache uses [enabled], [intensity], [fireflyClamp], and
   /// [emissiveGiBoost]. The others belong to the irradiance field.
   final SurfaceCacheSettings surfaceCache = SurfaceCacheSettings();
+
+  /// Keeps what tracing sorts of large meshes, so that a later run of the app
+  /// reads it back instead of sorting them again. Null, the default, keeps
+  /// nothing. Used by [GlobalIlluminationTechnique.surfaceCache] and
+  /// [IrradianceFeed.rayTraced].
+  TracedMeshStore? tracedMeshStore;
+}
+
+/// Storage for [GlobalIlluminationSettings.tracedMeshStore], such as files in a
+/// cache directory.
+///
+/// Meshes are prepared on other isolates and the store is sent along, so an
+/// implementation has to be sendable: no open files, ports, or closures over
+/// them. Entries are named by the content of their mesh and never change. Any of
+/// them can be deleted at any time.
+/// {@category Lighting and environment}
+abstract interface class TracedMeshStore {
+  /// The entry kept as [key], or null.
+  Future<Uint8List?> read(String key);
+
+  /// Keeps [bytes] as [key].
+  Future<void> write(String key, Uint8List bytes);
 }
 
 /// How a scene's indirect light is found and kept.

@@ -224,6 +224,7 @@ class SurfaceCacheScene {
       _frame = _scene.prepare(
         renderScene,
         emissiveBoost: settings.emissiveGiBoost,
+        store: settings.tracedMeshStore,
       );
       final (lights, lightCount) = GiScene.packLights(renderScene);
       _lightCount = lightCount;

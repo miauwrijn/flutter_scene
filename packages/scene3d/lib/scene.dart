@@ -139,7 +139,8 @@ export 'src/global_illumination.dart'
         IrradianceFieldReceiver,
         IrradianceInjectionResolution,
         IrradianceProbeGrid,
-        IrradianceVolumeMode;
+        IrradianceVolumeMode,
+        TracedMeshStore;
 export 'src/surface_cache_settings.dart'
     show SurfaceCacheDebugView, SurfaceCacheSettings;
 export 'src/render/irradiance_bake.dart'
