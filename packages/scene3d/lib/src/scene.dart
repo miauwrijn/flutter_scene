@@ -6421,8 +6421,9 @@ base class Scene implements SceneGraph {
             projection: projection,
             dimensions: pixelSize,
             shadowEnd: effectiveCascades.isEmpty
-                ? 0.0
+                ? virtualSun.shadowMaxDistance
                 : effectiveCascades.last.splitDistance,
+            jitterNdc: currentJitterNdc,
             hasOcclusion: wantAo,
             hasBentNormals: ambientOcclusionCarriesBentNormals(
               ambientOcclusion,

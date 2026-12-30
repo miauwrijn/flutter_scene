@@ -970,6 +970,19 @@ void main() {
     expect(hasFiner(), isFalse);
   });
 
+  test('shadows end at their distance', () async {
+    await drawUntil((pixels) => isShadowedAt(pixels, 1));
+    // The ground is 10 from the eye. Pages drawn before are still there.
+    sun.shadowMaxDistance = 9.5;
+    await drawUntil((pixels) => isWhole(pixels) && !isShadowedAt(pixels, 1));
+    for (var i = 0; i < 20; i++) {
+      final pixels = await draw();
+      if (isWhole(pixels)) expect(isShadowedAt(pixels, 1), isFalse);
+    }
+    sun.shadowMaxDistance = 30;
+    await drawUntil((pixels) => isShadowedAt(pixels, 1));
+  });
+
   test('what lies past the end of the shadows asks for no pages', () async {
     // The shaders may still be on their way.
     await drawUntil((_) => fine().isNotEmpty);
