@@ -134,6 +134,7 @@ const _frameworkShaderFiles = <String>[
   'canvas_shape_vertex.glsl',
   'canvas_text_atlas.glsl',
   'color_glyph_paint.glsl',
+  'combined_light.glsl',
   'contact_shadow.glsl',
   'depth_bias.glsl',
   'depth_mask.glsl',
