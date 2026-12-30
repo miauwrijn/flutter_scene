@@ -40,6 +40,7 @@ class SunShadowMaskPass extends RenderGraphPass {
     required this.projection,
     required this.dimensions,
     required this.shadowEnd,
+    required this.jitterNdc,
     required this.hasOcclusion,
     required this.hasBentNormals,
     required this.hasContactShadows,
@@ -54,6 +55,10 @@ class SunShadowMaskPass extends RenderGraphPass {
 
   /// The view depth where the shadows end, or 0 for never.
   final double shadowEnd;
+
+  /// How far the prepass was moved for temporal anti-aliasing, in normalized
+  /// device coordinates. Far away, a part of a pixel is more than the bias.
+  final Vector2 jitterNdc;
 
   /// What the occlusion pass left on the blackboard.
   final bool hasOcclusion;
@@ -128,8 +133,8 @@ class SunShadowMaskPass extends RenderGraphPass {
           ? 2.0
           : 1.0
       ..[91] = hasContactShadows ? 1.0 : 0.0
-      ..[92] = projection.offsetX
-      ..[93] = projection.offsetY
+      ..[92] = projection.offsetX + jitterNdc.x
+      ..[93] = projection.offsetY + jitterNdc.y
       ..[94] = projection.orthographic ? 1.0 : 0.0
       ..[95] = projection.far * 0.999
       ..[96] = shadowEnd

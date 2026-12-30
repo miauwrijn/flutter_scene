@@ -89,4 +89,12 @@ void main() {
     expect(change(const [sun]), 1);
     expect(surfaceCacheLightChange(const [], const []), 0);
   });
+
+  test('rays have no limit unless one is set', () {
+    final settings = SurfaceCacheSettings();
+    expect(settings.maxRaySteps, 0);
+    settings.maxRaySteps = 256;
+    expect(settings.maxRaySteps, 256);
+    expect(() => settings.maxRaySteps = -1, throwsA(isA<Error>()));
+  });
 }

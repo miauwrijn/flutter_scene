@@ -303,6 +303,9 @@ void main() {
     return;
   }
   uint frame = CacheFrame();
+  if (cache_info.camera_position.w > 0.5) {
+    trace_steps = int(cache_info.camera_position.w + 0.5);
+  }
 
   vec4 origin = patch_geometry.data[slot * 2];
   vec3 normal = UnpackNormal(origin.w);

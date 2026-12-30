@@ -295,8 +295,10 @@ vec3 EnvironmentReflectionScale(float depth, highp vec2 depth_slope,
       highp vec3 sky =
           max(EvaluateDiffuseSH(irradiance_field, env_normal, 0), vec3(0.0)) *
           composite.params.z;
-      scale = SurfaceCacheReflectionScale(
-          EvaluateSurfaceCache(light, world_normal), sky);
+      scale = mix(vec3(1.0),
+                  SurfaceCacheReflectionScale(
+                      EvaluateSurfaceCache(light, world_normal), sky),
+                  light.coverage);
     }
   }
   return scale;

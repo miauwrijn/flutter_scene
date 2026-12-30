@@ -3,7 +3,8 @@
 // two rows. Rows 0 and 1 hold the environment's diffuse coefficients. Below
 // them are four images: the constant harmonic of each channel with the view
 // depth (negative without cached light), then the linear harmonics of red,
-// green, and blue. Also draws the debug views.
+// green, and blue, those of red with how much of the light to take. Also draws
+// the debug views.
 
 layout(local_size_x = 64) in;
 
@@ -123,6 +124,8 @@ void main() {
   ivec2 pixel = ivec2(index % size.x, index / size.x);
   ScreenLight light = UnpackScreenLight(screen_input.data[index * 2],
                                         screen_input.data[index * 2 + 1]);
+  float share = CascadeFade(ViewToWorld(
+      ViewPositionOf(LightSource(pixel, light), abs(light.depth))));
   int view = int(cache_info.camera_forward.w);
   bool is_ring = view == 2 && float(pixel.y) > 0.975 * float(size.y);
   bool is_background = IsBackground(abs(light.depth));
@@ -141,11 +144,12 @@ void main() {
     light.green = vec4(color.g, vec3(0.0));
     light.blue = vec4(color.b, vec3(0.0));
     depth = max(abs(depth), 1e-3);
+    share = 1.0;
   }
   int row = 2 + pixel.y;
   WriteTexel(pixel.x, row,
              vec4(light.red.x, light.green.x, light.blue.x, depth));
-  WriteTexel(size.x + pixel.x, row, vec4(light.red.yzw, 0.0));
+  WriteTexel(size.x + pixel.x, row, vec4(light.red.yzw, share));
   WriteTexel(pixel.x, size.y + row, vec4(light.green.yzw, 0.0));
   WriteTexel(size.x + pixel.x, size.y + row, vec4(light.blue.yzw, 0.0));
 }

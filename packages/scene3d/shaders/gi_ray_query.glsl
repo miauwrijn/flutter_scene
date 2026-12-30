@@ -26,6 +26,10 @@
 
 const float kNoHit = 1e30;
 
+// The nodes a ray may still visit. A kernel that limits its rays sets it first.
+// One that runs out keeps the nearest hit so far, or misses.
+int trace_steps = 0x7FFFFFFF;
+
 struct Hit {
   float t;
   int triangle;
@@ -97,7 +101,8 @@ void WalkMesh(int node, int node_base, int triangle_base, int instance,
               bool any_hit, inout Hit hit) {
   // The walk is over at the first node after the subtree.
   int end = int(BlasNodeRow((node_base + node) * 2).w);
-  while (node != end) {
+  while (node != end && trace_steps > 0) {
+    trace_steps--;
     vec4 low = BlasNodeRow((node_base + node) * 2);
     vec4 high = BlasNodeRow((node_base + node) * 2 + 1);
     if (EnterBox(origin, inverse_direction, low.xyz, high.xyz, hit.t) >= 0.0) {
@@ -136,7 +141,8 @@ void TraceInstance(int instance, vec3 origin, vec3 direction, bool any_hit,
     return;
   }
   int top = bottom;
-  while (true) {
+  while (trace_steps > 0) {
+    trace_steps--;
     int packed = int(BlasNodeRow((node_base + node) * 2 + 1).w);
     if (packed >= 0) {
       TraceLeaf(packed, triangle_base, instance, o, d, hit);
@@ -197,7 +203,8 @@ void TraceInstances(int packed, vec3 origin, vec3 direction, bool any_hit,
 void WalkScene(int node, vec3 origin, vec3 direction, vec3 inverse_direction,
                bool any_hit, inout Hit hit) {
   int end = int(TlasNodeRow(node * 2).w);
-  while (node != end) {
+  while (node != end && trace_steps > 0) {
+    trace_steps--;
     vec4 low = TlasNodeRow(node * 2);
     vec4 high = TlasNodeRow(node * 2 + 1);
     if (EnterBox(origin, inverse_direction, low.xyz, high.xyz, hit.t) >= 0.0) {
@@ -217,7 +224,8 @@ void TraceScene(vec3 origin, vec3 direction, vec3 inverse_direction,
                 inout Hit hit) {
   int node = 0;
   int top = 0;
-  while (true) {
+  while (trace_steps > 0) {
+    trace_steps--;
     int packed = int(TlasNodeRow(node * 2 + 1).w);
     if (packed >= 0) {
       TraceInstances(packed, origin, direction, false, top, hit);

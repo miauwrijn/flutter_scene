@@ -950,6 +950,8 @@ void main() async {
       );
       var last = 0, same = 0;
       final clock = Stopwatch()..start();
+      // The first clusters wait for their shaders, which can take long.
+      final loading = Stopwatch()..start();
       while (same < 40 && clock.elapsed < const Duration(seconds: 20)) {
         final recorder = ui.PictureRecorder();
         scene.render(
@@ -964,6 +966,12 @@ void main() async {
         final count = wall.pool.requestedCount;
         same = count > 1 && count == last && wall.isSettled ? same + 1 : 0;
         last = count;
+        if (clusters &&
+            scene.virtualGeometry.statistics.triangles == 0 &&
+            loading.elapsed < const Duration(seconds: 60)) {
+          clock.reset();
+          same = 0;
+        }
       }
       if (clusters) {
         expect(scene.virtualGeometry.statistics.triangles, greaterThan(0));

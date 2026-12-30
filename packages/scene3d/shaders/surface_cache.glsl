@@ -45,7 +45,8 @@ uniform CacheInfo {
   vec4 camera_up;
   // xyz: the camera's forward axis. w: the debug view.
   vec4 camera_forward;
-  // xyz: the camera's position.
+  // xyz: the camera's position. w: the nodes a ray may visit, or 0 for any
+  // number.
   vec4 camera_position;
   // xy: where the view axis lands in normalized device coordinates. z: 1 for
   // an orthographic camera.
@@ -244,6 +245,18 @@ int CascadeOf(vec3 position, vec3 normal) {
     }
   }
   return found;
+}
+
+// How much of the cache's light a point takes, from 1 to 0 at the edge of the
+// coarsest cascade, where the environment's light takes over.
+float CascadeFade(vec3 position) {
+  // The box moves in whole cells, and PatchCell() looks along the normal.
+  const float margin = 1.35;
+  float reach = 0.5 * cache_info.grid.y;
+  vec3 from = abs(position - cache_info.focus.xyz) /
+              PatchSize(CascadeCount() - 1);
+  float inside = reach - margin - max(from.x, max(from.y, from.z));
+  return smoothstep(0.0, 0.2 * reach, inside);
 }
 
 // One of 16 directions: a 4x4 grid on the octahedral map. The world axes lie on

@@ -208,6 +208,41 @@ void main() {
     }
   });
 
+  test('fades into the environment at the end of its reach', () async {
+    // A closed box is dark where the cache reaches and lit by the sky beyond.
+    final white = _matte(0.8, 0.8, 0.8);
+    void wall(vm.Vector3 size, vm.Vector3 center) => scene.add(
+      Node(
+        mesh: Mesh(CuboidGeometry(size), white),
+        localTransform: vm.Matrix4.translation(center),
+      ),
+    );
+    for (final side in const [-1.0, 1.0]) {
+      wall(vm.Vector3(1, 30, 62), vm.Vector3(30.5 * side, 0, 0));
+      wall(vm.Vector3(62, 1, 62), vm.Vector3(0, 15.5 * side, 0));
+      wall(vm.Vector3(62, 30, 1), vm.Vector3(0, 0, 30.5 * side));
+    }
+    // Reaches 16 m, which ends in the middle of the wall in view.
+    scene.globalIllumination.surfaceCache
+      ..cascadeCount = 3
+      ..focus = vm.Vector3(-14, 0, -30);
+    camera = PerspectiveCamera(
+      position: vm.Vector3(0, 0, -5),
+      target: vm.Vector3(0, 0, -30),
+    );
+    final pixels = await drawFrames(150, 'fade');
+    final columns = [
+      for (var x = 0; x < 32; x++)
+        mean(pixels, x / 32, 0.4, (x + 1) / 32, 0.6).g,
+    ];
+    printOnFailure('$columns');
+    final range = columns.last - columns.first;
+    expect(range, greaterThan(0.1));
+    for (var i = 1; i < columns.length; i++) {
+      expect(columns[i] - columns[i - 1], lessThan(0.5 * range));
+    }
+  });
+
   test('lights every compartment of a bookcase', () async {
     // Boards closer together than a patch is wide, in the room where the light
     // is 0.4 on every surface.

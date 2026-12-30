@@ -422,9 +422,11 @@ void main() {
     final scene = Scene()..add(Node(mesh: Mesh(coarse, material)));
     addTearDown(scene.dispose);
     addTearDown(() => coarse.tracedError = null);
-    final traced = GiScene();
     int triangles() {
       scene.update(0);
+      // A new one each time, since the buffer keeps a mesh that was replaced for
+      // the frames that may still read it.
+      final traced = GiScene();
       traced.prepare(scene.renderScene);
       return traced.blasTriangles!.sizeInBytes ~/ (kGiTriangleStride * 4);
     }
