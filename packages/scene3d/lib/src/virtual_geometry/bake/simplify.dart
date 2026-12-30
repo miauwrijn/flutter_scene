@@ -322,8 +322,9 @@ class _Simplifier {
     }
   }
 
+  // A product, as the web shifts 32 bits only.
   static int _cellKey(int x, int y, int z) =>
-      (x & 0x1fffff) | ((y & 0x1fffff) << 21) | ((z & 0x1ff) << 42);
+      ((z & 0x1ff) * 0x200000 + (y & 0x1fffff)) * 0x200000 + (x & 0x1fffff);
 
   // --- The collapse ----------------------------------------------------------
 
