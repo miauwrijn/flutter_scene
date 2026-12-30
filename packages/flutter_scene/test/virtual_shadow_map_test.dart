@@ -970,6 +970,45 @@ void main() {
     expect(hasFiner(), isFalse);
   });
 
+  test('what lies past the end of the shadows asks for no pages', () async {
+    // The shaders may still be on their way.
+    await drawUntil((_) => fine().isNotEmpty);
+    scene.virtualShadowMap = null;
+    await drawUntil((_) => scene.debugVirtualShadowPages == null);
+    // Predicted pages end there by themselves.
+    scene.virtualShadowMap = VirtualShadowMap(
+      texelSize: 0.01,
+      maxPages: 256,
+      predictsPages: false,
+    );
+    scene.remove(box);
+    final view = PerspectiveCamera(
+      position: vm.Vector3(0, 3, 0),
+      target: vm.Vector3(0, 0, 60),
+    );
+    // The levels of the pages, once the ground starts [from] away.
+    Future<Set<int>> levelsFor(double from) async {
+      ground.localTransform = vm.Matrix4.translationValues(0, 0, from + 20);
+      for (var i = 0; i < 40; i++) {
+        final recorder = ui.PictureRecorder();
+        scene.render(
+          view,
+          ui.Canvas(recorder),
+          viewport: ui.Rect.fromLTWH(0, 0, _size * 1.0, _size * 1.0),
+        );
+        final picture = recorder.endRecording();
+        (await picture.toImage(_size, _size)).dispose();
+        picture.dispose();
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      return {for (final page in pages().slots.keys) page.level};
+    }
+
+    // They end at 30. The coarsest pages are always there.
+    expect(await levelsFor(45), hasLength(1));
+    expect((await levelsFor(5)).length, greaterThan(1));
+  });
+
   test('blur under the depth of field asks for coarser pages', () async {
     int finest() => pages().slots.values
         .where((slot) => slot.isDrawn)

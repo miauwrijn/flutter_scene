@@ -1079,6 +1079,7 @@ class _VirtualShadowRequestPass extends RenderGraphPass {
       ..[52] = localLights.lightCount.toDouble()
       ..[53] = frame.hasDirectional ? 1.0 : 0.0
       ..[54] = filterReach
+      ..[55] = _renderer._cache?.clipmap.maxDistance ?? projection.far
       ..[56] = width.toDouble()
       ..[57] = height.toDouble()
       ..[58] = _renderer._frame % 64
