@@ -123,16 +123,33 @@ bool GroupOccluded(int slot, int group) {
 
 // Whether a brick lies behind what is drawn. Its pixels cost far more than this
 // test, and a group of bricks is seldom hidden as a whole.
-bool BrickOccluded(int drawable, int brick) {
-  if (occlusion.info.x < 0.5) return false;
-  int d = drawable * kDrawableTexels;
-  vec4 r0 = drawables.t[d], r1 = drawables.t[d + 1], r2 = drawables.t[d + 2];
-  vec4 cells = BrickTexel(brick, 0);
-  vec3 center = Apply(r0, r1, r2, cells.xyz + 2.0 * cells.w);
-  center += SwayAt(drawable, center, view.target.w);
+bool BrickOccluded(vec3 center, float cell, float scale) {
   // Half the diagonal of 4 by 4 by 4 cells.
-  return OccludedWithin(
-      vec4(center, 3.4641017 * cells.w * ScaleOf(r0, r1, r2)), 3.0);
+  return OccludedWithin(vec4(center, 3.4641017 * cell * scale), 3.0);
+}
+
+// Draws brick [i] of cluster [j] of the batch. False when it is occluded.
+bool DrawKeptBrick(int j, int i, uint id) {
+  vec4 r0 = batch_rows[j * 3], r1 = batch_rows[j * 3 + 1],
+       r2 = batch_rows[j * 3 + 2];
+  int brick = batch_brick[j] + kBrickTriangles * i;
+  vec4 t0 = BrickTexel(brick, 0);
+  vec3 center = Apply(r0, r1, r2, t0.xyz + 2.0 * t0.w), moved = vec3(0.0);
+  vec4 anchor = batch_sway[j * 4];
+  if (anchor.w > 0.0) {
+    moved = SurfaceSwayOffset(center, anchor.xyz, batch_sway[j * 4 + 1],
+                              batch_sway[j * 4 + 2], batch_sway[j * 4 + 3],
+                              view.target.w);
+  }
+  // A brick's cluster has no use for the grid of positions.
+  if (BrickOccluded(center + moved, t0.w, batch_grid[j].x)) return false;
+  Brick b = BrickIn(r0, r1, r2, int(batch_look[j].w + 0.5), moved, t0, brick,
+                    batch_first[j]);
+  if (!RasterBrickOf(b, kLaneBrickPixels, 0u) &&
+      !ListLargeBrick(kIdBrick | id)) {
+    RasterBrickOf(b, 1e30, 0u);
+  }
+  return true;
 }
 
 // Leaves items of a cluster to the second pass.
@@ -174,7 +191,12 @@ void main() {
         batch_first[lane] = UnpackIndex(info.z);
         batch_brick[lane] = bricks ? UnpackIndex(b.x) : -1;
         batch_items[lane] = bricks ? int(b.y + 0.5) : int(info.w + 0.5);
-        if (!bricks) KeepCluster(lane, int(e.x + 0.5));
+        KeepCluster(lane, int(e.x + 0.5));
+        if (bricks) {
+          batch_grid[lane].x =
+              ScaleOf(batch_rows[lane * 3], batch_rows[lane * 3 + 1],
+                      batch_rows[lane * 3 + 2]);
+        }
       }
     }
     if (lane == 0) group_count = 0u;
@@ -205,16 +227,8 @@ void main() {
       item_won = false;
       uint id = (uint(current_slot) << 7) | uint(i);
       if (batch_brick[j] >= 0) {
-        if (BrickOccluded(batch_drawable[j],
-                          batch_brick[j] + kBrickTriangles * i)) {
-          if (!second) Hold(j, i >> 5, 1u << uint(i & 31));
-          continue;
-        }
-        if (!RasterBrick(batch_drawable[j], batch_brick[j] + kBrickTriangles * i,
-                         batch_first[j], kLaneBrickPixels, 0u) &&
-            !ListLargeBrick(kIdBrick | id)) {
-          RasterBrick(batch_drawable[j], batch_brick[j] + kBrickTriangles * i,
-                      batch_first[j], 1e30, 0u);
+        if (!DrawKeptBrick(j, i, id) && !second) {
+          Hold(j, i >> 5, 1u << uint(i & 31));
         }
       } else if (!RasterKept(j, batch_first[j] + i, kLaneTrianglePixels, 0u) &&
                  !ListLarge(id)) {
