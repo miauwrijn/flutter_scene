@@ -9,8 +9,11 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter_scene/gpu.dart' as gpu;
 import 'package:flutter_scene/scene.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:scene3d/src/render/render_graph.dart';
+import 'package:scene3d/src/render/taa_pass.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 import 'support/gpu_available.dart';
@@ -140,5 +143,48 @@ void main() {
     printOnFailure('$sharp sharpened, $soft without');
     expect(sharp, greaterThan(soft));
     expect(sharp, lessThan(soft * 1.12));
+  });
+
+  test('the depth of the last frame is kept without a copy', () {
+    final pool = TransientTexturePool();
+    final state = TaaHistoryState()..ensureSize(8, 4);
+    const depth = TransientTextureDescriptor.color(
+      width: 8,
+      height: 4,
+      format: gpu.PixelFormat.r32Float,
+      debugName: 'depth',
+    );
+    for (var frame = 0; frame < 4; frame++) {
+      pool.beginFrame();
+      final before = state.previousLinearDepth(pool);
+      final now = pool.acquire(depth);
+      expect(before, isNot(same(now)));
+      expect(before, frame == 0 ? isNull : isNotNull);
+      expect(state.keepDepth(pool, now), isNull);
+    }
+  });
+
+  test('views that share a depth texture copy it instead', () {
+    final pool = TransientTexturePool();
+    final views = [
+      for (var i = 0; i < 2; i++) TaaHistoryState()..ensureSize(8, 4),
+    ];
+    const depth = TransientTextureDescriptor.color(
+      width: 8,
+      height: 4,
+      format: gpu.PixelFormat.r32Float,
+      debugName: 'depth',
+    );
+    for (var frame = 0; frame < 4; frame++) {
+      pool.beginFrame();
+      for (final view in views) {
+        final before = view.previousLinearDepth(pool);
+        final copy = view.keepDepth(pool, pool.acquire(depth));
+        if (view == views.last) continue;
+        // The other view drew over it in the first frame.
+        expect(copy, frame == 0 ? isNull : isNotNull);
+        expect(before, frame < 2 ? isNull : same(copy));
+      }
+    }
   });
 }

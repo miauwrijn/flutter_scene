@@ -66,7 +66,50 @@ class TaaHistoryState {
 
   gpu.Texture get currentHistory => _historyIsA ? _historyA! : _historyB!;
   gpu.Texture get writeHistory => _historyIsA ? _historyB! : _historyA!;
-  gpu.Texture? get previousLinearDepth => _previousLinearDepth;
+  // When the pool handed out the depth of the last frame, or null where it is a
+  // copy of our own.
+  int? _depthHandedOut;
+  bool _copiesDepth = false;
+
+  /// The depth of the last frame, or null without one.
+  gpu.Texture? previousLinearDepth(TransientTexturePool pool) {
+    final depth = _previousLinearDepth;
+    if (depth == null || _depthHandedOut == null) return depth;
+    final handedOut = pool.handedOut(depth);
+    if (handedOut == _depthHandedOut) return depth;
+    // Another view of this size draws into the same texture.
+    if (handedOut != null) _copiesDepth = true;
+    _previousLinearDepth = null;
+    return null;
+  }
+
+  /// Remembers [depth] for the next frame. The pool draws the next frame into
+  /// another texture, so this one keeps what it holds. Returns the texture to
+  /// copy it into where that does not go, or null.
+  gpu.Texture? keepDepth(TransientTexturePool pool, gpu.Texture depth) {
+    final handedOut = pool.framesInFlight > 1 && !_copiesDepth
+        ? pool.handedOut(depth)
+        : null;
+    if (handedOut != null) {
+      if (_depthHandedOut == null && _previousLinearDepth != null) {
+        gpu.gpuHost.releaseTexture(_previousLinearDepth!);
+      }
+      _previousLinearDepth = depth;
+      _depthHandedOut = handedOut;
+      return null;
+    }
+    if (_depthHandedOut != null) _previousLinearDepth = null;
+    _depthHandedOut = null;
+    return _previousLinearDepth ??= gpu.gpuContext.createTexture(
+      gpu.StorageMode.devicePrivate,
+      _width,
+      _height,
+      format: gpu.PixelFormat.r32Float,
+      enableRenderTargetUsage: true,
+      enableShaderReadUsage: true,
+    );
+  }
+
   bool get hasHistory => _hasHistory;
 
   void ensureSize(int width, int height) {
@@ -89,14 +132,10 @@ class TaaHistoryState {
       enableRenderTargetUsage: true,
       enableShaderReadUsage: true,
     );
-    _previousLinearDepth = gpu.gpuContext.createTexture(
-      gpu.StorageMode.devicePrivate,
-      width,
-      height,
-      format: gpu.PixelFormat.r32Float,
-      enableRenderTargetUsage: true,
-      enableShaderReadUsage: true,
-    );
+    if (_previousLinearDepth case final copy? when _depthHandedOut == null) {
+      gpu.gpuHost.releaseTexture(copy);
+    }
+    _previousLinearDepth = null;
     _historyIsA = true;
     _hasHistory = false;
   }
@@ -142,7 +181,9 @@ class TaaPass extends RenderGraphPass {
 
   static final gpu.Shader _vertexShader =
       baseShaderLibrary['FullscreenVertex']!;
-  static final gpu.Shader _fragmentShader = baseShaderLibrary['TaaFragment']!;
+  static final gpu.Shader _sharpening = baseShaderLibrary['TaaFragment']!;
+  static final gpu.Shader _unsharpened =
+      baseShaderLibrary['TaaUnsharpenedFragment']!;
 
   @override
   String get name => 'TaaPass';
@@ -168,23 +209,28 @@ class TaaPass extends RenderGraphPass {
 
     final writeHistory = state.writeHistory;
     final readHistory = state.hasHistory ? state.currentHistory : currentColor;
-    final prevDepth = state.previousLinearDepth ?? depthNormal;
+    final prevDepth =
+        state.previousLinearDepth(context.texturePool) ?? depthNormal;
 
     // The rest of the frame reads this one, the next frame the unsharpened
-    // history.
-    final sharpenedColor = context.texturePool.acquireScoped(
-      TransientTextureDescriptor.color(
-        width: width,
-        height: height,
-        format: gpu.PixelFormat.r16g16b16a16Float,
-      ),
-    );
+    // history. They are the same without sharpening.
+    final sharpens = settings.sharpness > 0;
+    final fragmentShader = sharpens ? _sharpening : _unsharpened;
+    final sharpenedColor = sharpens
+        ? context.texturePool.acquireScoped(
+            TransientTextureDescriptor.color(
+              width: width,
+              height: height,
+              format: gpu.PixelFormat.r16g16b16a16Float,
+            ),
+          )
+        : writeHistory;
 
     final commandBuffer = context.beginCommandBuffer();
     final renderPass = commandBuffer.createRenderPass(
       gpu.RenderTarget(
         colorAttachments: [
-          for (final texture in [sharpenedColor, writeHistory])
+          for (final texture in {sharpenedColor, writeHistory})
             gpu.ColorAttachment(
               texture: texture,
               loadAction: gpu.LoadAction.clear,
@@ -195,10 +241,12 @@ class TaaPass extends RenderGraphPass {
     );
 
     renderPass.setColorBlendEnable(false);
-    renderPass.setColorBlendEnable(false, colorAttachmentIndex: 1);
+    if (sharpens) {
+      renderPass.setColorBlendEnable(false, colorAttachmentIndex: 1);
+    }
     renderPass.setCullMode(gpu.CullMode.none);
     renderPass.setPrimitiveType(gpu.PrimitiveType.triangle);
-    renderPass.bindPipeline(resolvePipeline(_vertexShader, _fragmentShader));
+    renderPass.bindPipeline(resolvePipeline(_vertexShader, fragmentShader));
     bindVertexBufferCompat(renderPass, _taaFullscreenView, 6);
 
     final infoData = Float32List(36);
@@ -226,39 +274,39 @@ class TaaPass extends RenderGraphPass {
     infoData[34] = projection.orthographicFlag;
 
     renderPass.bindUniform(
-      _fragmentShader.cachedUniformSlot('TaaInfo'),
+      fragmentShader.cachedUniformSlot('TaaInfo'),
       context.transientsBuffer.emplace(ByteData.sublistView(infoData)),
     );
 
     renderPass.bindTexture(
-      _fragmentShader.cachedUniformSlot('current_color'),
+      fragmentShader.cachedUniformSlot('current_color'),
       currentColor,
       sampler: _nearestClamp,
     );
     renderPass.bindTexture(
-      _fragmentShader.cachedUniformSlot('history_color'),
+      fragmentShader.cachedUniformSlot('history_color'),
       readHistory,
       sampler: _linearClamp,
     );
     renderPass.bindTexture(
-      _fragmentShader.cachedUniformSlot('velocity_texture'),
+      fragmentShader.cachedUniformSlot('velocity_texture'),
       velocity,
       sampler: _nearestClamp,
     );
     renderPass.bindTexture(
-      _fragmentShader.cachedUniformSlot('current_depth'),
+      fragmentShader.cachedUniformSlot('current_depth'),
       depthNormal,
       sampler: _nearestClamp,
     );
     renderPass.bindTexture(
-      _fragmentShader.cachedUniformSlot('previous_depth'),
+      fragmentShader.cachedUniformSlot('previous_depth'),
       prevDepth,
       sampler: _nearestClamp,
     );
 
     drawCompat(renderPass, 6);
 
-    final prevDepthTexture = state.previousLinearDepth;
+    final prevDepthTexture = state.keepDepth(context.texturePool, depthNormal);
     if (prevDepthTexture != null) {
       final depthCopyPass = commandBuffer.createRenderPass(
         gpu.RenderTarget.singleColor(

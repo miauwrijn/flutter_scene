@@ -404,6 +404,8 @@ class TransientTexturePool {
   final Map<TransientTextureDescriptor, List<gpu.Texture?>> _rings = {};
   final Map<TransientTextureDescriptor, List<_AliasedSlot>> _aliasedPools = {};
   final Map<gpu.Texture, _AliasedSlot> _activeScopedSlots = Map.identity();
+  final Map<gpu.Texture, int> _handedOut = Map.identity();
+  int _acquired = 0;
   int _frame = 0;
   int _epoch = 0;
 
@@ -448,8 +450,16 @@ class TransientTexturePool {
       descriptor,
       () => List<gpu.Texture?>.filled(framesInFlight, null),
     );
-    return ring[_frame] ??= _allocate(descriptor);
+    final texture = ring[_frame] ??= _allocate(descriptor);
+    _handedOut[texture] = ++_acquired;
+    return texture;
   }
+
+  /// When [acquire] last handed out [texture], as a number that only grows, or
+  /// null for a texture that is not from there. While it stays the same nobody
+  /// has drawn over what the texture held.
+  @internal
+  int? handedOut(gpu.Texture texture) => _handedOut[texture];
 
   /// Acquires an intra-frame aliasable texture matching [descriptor]'s
   /// physical properties (ignoring [TransientTextureDescriptor.debugName],
@@ -537,6 +547,7 @@ class TransientTexturePool {
       }
     }
     _rings.clear();
+    _handedOut.clear();
     for (final slots in _aliasedPools.values) {
       for (final slot in slots) {
         for (final texture in slot.ring) {

@@ -30,10 +30,14 @@ uniform sampler2D previous_depth;
 
 in vec2 v_uv;
 
+#ifdef TAA_UNSHARPENED
+out vec4 out_history;
+#else
 layout(location = 0) out vec4 frag_color;
 // The history the next frame reads. It stays unsharpened, or sharpening would
 // accumulate over the frames.
 layout(location = 1) out vec4 out_history;
+#endif
 
 // How fast the weight of a sample falls off with its squared distance in pixels.
 const float kFilterFalloff = 4.0;
@@ -288,6 +292,7 @@ void main() {
       weight);
   out_history = vec4(UnToneMapClamped(resolved_tm), resolved_alpha);
 
+#ifndef TAA_UNSHARPENED
   // 8. Optional sharpening of luminance only, against the neighboring history,
   // applied as one scale on every channel so the hue cannot change.
   float sharpness = info.taa_settings.z;
@@ -303,4 +308,5 @@ void main() {
     resolved_tm *= sharpened / max(luma, 1e-6);
   }
   frag_color = vec4(UnToneMapClamped(resolved_tm), resolved_alpha);
+#endif
 }
