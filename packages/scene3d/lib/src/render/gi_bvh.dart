@@ -39,6 +39,27 @@ class GiBvhNodes {
   /// Each node's depth below the root.
   final Int32List depths;
 
+  /// A tree that [GiBvhNodes.build] made before, from its [nodes] and [order].
+  factory GiBvhNodes.fromStored(
+    Float32List nodes,
+    Int32List order,
+    int nodeCount,
+  ) {
+    // In preorder a node's subtree ends at its miss link, so the open subtrees
+    // around a node are its ancestors.
+    final depths = Int32List(nodeCount);
+    final ends = <int>[];
+    for (var n = 0; n < nodeCount; n++) {
+      while (ends.isNotEmpty && ends.last <= n) {
+        ends.removeLast();
+      }
+      depths[n] = ends.length;
+      final miss = nodes[n * kGiBvhNodeStride + 3];
+      ends.add(miss < 0 ? nodeCount : miss.toInt());
+    }
+    return GiBvhNodes._(nodes, order, nodeCount, depths);
+  }
+
   /// Builds over [input], 6 floats (`min.xyz, max.xyz`) per primitive.
   ///
   /// Splits by binned surface area heuristic on the longest centroid axis,
@@ -170,6 +191,8 @@ class GiBlasInput {
 
   /// Triangle list indices, or null for a non-indexed mesh.
   final Int32List? indices;
+
+  int get triangleCount => (indices?.length ?? positions.length ~/ 3) ~/ 3;
 }
 
 /// A bottom-level BVH over one mesh's triangles in object space.
@@ -218,14 +241,12 @@ class GiBlas {
   );
 }
 
-/// Builds the BLAS for [input]. Top level so `compute` can run it on another
-/// isolate.
-GiBlas buildGiBlas(GiBlasInput input) {
+/// Sorts the triangles of [input] into a tree, which is most of building a
+/// bottom level.
+GiBvhNodes sortGiTriangles(GiBlasInput input) {
   final positions = input.positions;
-  final uvs = input.uvs;
   final indices = input.indices;
-  final vertexCount = positions.length ~/ 3;
-  final count = (indices?.length ?? vertexCount) ~/ 3;
+  final count = input.triangleCount;
   int corner(int t, int k) => indices == null ? t * 3 + k : indices[t * 3 + k];
 
   final boxes = Float32List(count * 6);
@@ -241,7 +262,18 @@ GiBlas buildGiBlas(GiBlasInput input) {
       boxes[t * 6 + 3 + axis] = math.max(x, math.max(y, z));
     }
   }
-  final tree = GiBvhNodes.build(boxes);
+  return GiBvhNodes.build(boxes);
+}
+
+/// Builds the BLAS for [input], over [tree] when its triangles are sorted
+/// already. Top level so `compute` can run it on another isolate.
+GiBlas buildGiBlas(GiBlasInput input, {GiBvhNodes? tree}) {
+  tree ??= sortGiTriangles(input);
+  final positions = input.positions;
+  final uvs = input.uvs;
+  final indices = input.indices;
+  final count = input.triangleCount;
+  int corner(int t, int k) => indices == null ? t * 3 + k : indices[t * 3 + k];
 
   final triangles = Float32List(count * kGiTriangleStride);
   final corners = Int32List(count * 3);

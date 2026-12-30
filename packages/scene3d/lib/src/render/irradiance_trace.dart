@@ -228,6 +228,7 @@ class IrradianceTracePass extends RenderGraphPass {
     final scene = trace._scene.prepare(
       renderScene,
       emissiveBoost: settings.emissiveGiBoost,
+      store: settings.tracedMeshStore,
     );
     trace._sceneCompute!.renderMaterialAtlas(trace._scene.atlas, frame);
 

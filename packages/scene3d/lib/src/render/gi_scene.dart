@@ -6,11 +6,13 @@ import 'dart:typed_data';
 import 'package:scene_core/src/base/foundation.dart';
 import 'package:scene3d/src/geometry/geometry.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
+import 'package:scene3d/src/global_illumination.dart';
 import 'package:scene3d/src/material/material.dart';
 import 'package:scene3d/src/material/physically_based_material.dart';
 import 'package:scene3d/src/material/unlit_material.dart';
 import 'package:scene3d/src/render/gi_bvh.dart';
 import 'package:scene3d/src/render/gi_piece_tree.dart';
+import 'package:scene3d/src/render/gi_tree_codec.dart';
 import 'package:scene3d/src/render/punctual_lights.dart';
 import 'package:scene3d/src/render/range_buffer.dart';
 import 'package:scene3d/src/render/render_scene.dart';
@@ -65,8 +67,15 @@ class GiScene {
   // Meshes that wait for a turn to be built, and how many are being built.
   static const int _buildsAtOnce = 4;
   final Queue<(Geometry, _BlasEntry)> _waiting = Queue();
+  TracedMeshStore? _store;
   int _building = 0;
   int _frame = 0;
+
+  // Built, but not in the scene yet. Every mesh that enters has the top level
+  // joined again, so while more are built they enter together.
+  final List<(Geometry, _BlasEntry, GiBlas)> _built = [];
+  final Stopwatch _sinceEntered = Stopwatch()..start();
+  static const Duration _enterEvery = Duration(milliseconds: 500);
 
   /// Whether a mesh of the scene still waits for its bottom level.
   bool get isBuilding => _blases.values.any((entry) => entry.blas == null);
@@ -105,9 +114,17 @@ class GiScene {
 
   /// Gathers this frame's instances, building bottom levels for meshes seen
   /// for the first time and uploading those that got ready.
-  GiSceneFrame prepare(RenderScene scene, {double emissiveBoost = 1.0}) {
+  ///
+  /// [store] keeps their trees for a later run.
+  GiSceneFrame prepare(
+    RenderScene scene, {
+    double emissiveBoost = 1.0,
+    TracedMeshStore? store,
+  }) {
     atlas.reset();
     _frame++;
+    _store = store;
+    _enterBuilt();
     final statics = <(RenderItem, _BlasEntry)>[];
     final skinned = <(RenderItem, _BlasEntry)>[];
     for (final item in scene.items) {
@@ -460,6 +477,16 @@ class GiScene {
     );
   }
 
+  void _enterBuilt() {
+    if (_built.isEmpty) return;
+    if (_building > 0 && _sinceEntered.elapsed < _enterEvery) return;
+    for (final (geometry, entry, blas) in _built) {
+      if (identical(_blases[geometry], entry)) entry.blas = blas;
+    }
+    _built.clear();
+    _sinceEntered.reset();
+  }
+
   void _buildNext() {
     while (_building < _buildsAtOnce && _waiting.isNotEmpty) {
       final (geometry, entry) = _waiting.removeFirst();
@@ -472,13 +499,12 @@ class GiScene {
   Future<void> _build(Geometry geometry, _BlasEntry entry) async {
     try {
       final watch = Stopwatch()..start();
-      final blas = await compute(
-        buildGiBlas,
+      final blas = await compute(buildStoredGiBlas, (
         _inputOf(geometry),
-        debugLabel: 'gi bottom level',
-      );
+        _store,
+      ), debugLabel: 'gi bottom level');
       debugLastBuild = watch.elapsed;
-      if (identical(_blases[geometry], entry)) entry.blas = blas;
+      _built.add((geometry, entry, blas));
     } catch (error, stack) {
       reportEngineError(
         error,
