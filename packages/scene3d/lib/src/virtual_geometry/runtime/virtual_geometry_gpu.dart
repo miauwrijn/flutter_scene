@@ -901,6 +901,7 @@ class VirtualGeometryGpu {
     final before = occlusionInfo(
       usesOcclusion && hasLast ? _lastViewProjection : null,
     );
+    final noOcclusion = occlusionInfo(null);
     final now = occlusionInfo(usesOcclusion ? view.viewProjection : null);
     Float32List vec4(double x, [double y = 0, double z = 0, double w = 0]) =>
         Float32List.fromList([x, y, z, w]);
@@ -1042,7 +1043,11 @@ class VirtualGeometryGpu {
         'ClusterOcclusion': occlusion,
       },
     );
-    void rasterIds(int mode, [String kernel = 'RasterIds']) => pass.dispatch(
+    void rasterIds(
+      int mode, [
+      String kernel = 'RasterIds',
+      Float32List? occlusion,
+    ]) => pass.dispatch(
       kernel,
       _listWorkgroups,
       label: '$kernel$mode',
@@ -1050,15 +1055,17 @@ class VirtualGeometryGpu {
       uniforms: {
         ...viewInfo,
         'GeometryRasterIds': vec4(mode.toDouble(), stamp),
+        'ClusterOcclusion': ?occlusion,
       },
     );
 
     // Draws the depth of what was listed as too large for a lane since the last
     // time.
-    void drawLarge() {
+    // [occlusion] is of depth that this frame drew.
+    void drawLarge([Float32List? occlusion]) {
       copyCounts(drawsLarge: true);
       rasterIds(7, 'RasterLarge');
-      rasterIds(7, 'RasterLargeBricks');
+      rasterIds(7, 'RasterLargeBricks', occlusion ?? noOcclusion);
       copyCounts(drawsTiles: true);
       rasterIds(3, 'RasterLarge');
     }
@@ -1116,8 +1123,10 @@ class VirtualGeometryGpu {
     rasterDepth(0, before);
     drawPieces(0, before);
     if (usesOcclusion) {
-      // What this found too large for a lane also hides what is behind it.
-      drawLarge();
+      // What this found too large for a lane also hides what is behind it, and
+      // the depth so far hides much of that in turn.
+      buildPyramid();
+      drawLarge(now);
       buildPyramid();
       pass.dispatch(
         'Retest',
@@ -1142,11 +1151,11 @@ class VirtualGeometryGpu {
     // the large ones, and the tiles. The last mode clears which triangles won.
     copyCounts();
     rasterIds(0);
-    drawLarge();
+    drawLarge(now);
     rasterIds(1);
     rasterIds(2);
     rasterIds(8, 'RasterLarge');
-    rasterIds(8, 'RasterLargeBricks');
+    rasterIds(8, 'RasterLargeBricks', noOcclusion);
     rasterIds(4, 'RasterLarge');
     rasterIds(6);
 

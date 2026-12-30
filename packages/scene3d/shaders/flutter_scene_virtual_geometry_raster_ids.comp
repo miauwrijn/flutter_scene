@@ -13,6 +13,9 @@
 #include <virtual_geometry_ids.glsl>
 
 #include <virtual_geometry_cluster_state.glsl>
+#ifdef VIRTUAL_GEOMETRY_LARGE_BRICKS
+#include <virtual_geometry_occlusion.glsl>
+#endif
 
 layout(binding = 6) readonly buffer ListCounts { uint n[]; } counts;
 
@@ -464,6 +467,28 @@ void TraceKept(int at, ivec2 pixel, int entry) {
   if (lane_won) state.n[BigWonWord(entry)] = uint(id_pass.info.y + 0.5);
 }
 
+// Narrows a brick's box to the 8 by 8 blocks of pixels where the depth drawn so
+// far does not hide all of it. False when none are left.
+bool ClipToVisible(inout vec2 lo, inout vec2 hi, float nearest) {
+  if (occlusion.info.x < 0.5) return true;
+  ivec2 from = ivec2(lo) / 8, to = ivec2(hi) / 8;
+  // A brick this large is near, and little is in front of it.
+  if (max(to.x - from.x, to.y - from.y) > 7) return true;
+  ivec2 low = to + 1, high = from - 1;
+  int across = int(occlusion.info.y + 0.5);
+  uint bits = floatBitsToUint(nearest);
+  for (int y = from.y; y <= to.y; y++) {
+    for (int x = from.x; x <= to.x; x++) {
+      if (bits > screen.d[y * across + x]) continue;
+      low = min(low, ivec2(x, y));
+      high = max(high, ivec2(x, y));
+    }
+  }
+  lo = max(lo, vec2(low * 8));
+  hi = min(hi, vec2(high * 8 + 7));
+  return high.x >= low.x;
+}
+
 void RasterLargeBricks(bool ids, int from, int lane, int groups) {
   int count = min(int(counts.n[kCountBigBricks]), kBigHalf);
   int gathered = kRounds * kRoundPixels;
@@ -481,7 +506,8 @@ void RasterLargeBricks(bool ids, int from, int lane, int groups) {
                           of.first);
         vec2 lo, hi;
         float nearest, farthest;
-        if (BrickBox(b, lo, hi, nearest, farthest)) {
+        if (BrickBox(b, lo, hi, nearest, farthest) &&
+            ClipToVisible(lo, hi, nearest)) {
           vec2 across = floor(hi - lo + 1.5);
           brick_box[lane] = vec4(lo, across);
           brick_range[lane] = vec2(nearest, farthest);
