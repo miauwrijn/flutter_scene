@@ -34,7 +34,8 @@ uniform VirtualShadowRequestInfo {
   highp vec4 pixel;
   highp vec4 eye;
   // x the rows of local_lights, y whether the primary directional light has
-  // pages, z how far its filter reaches in the world.
+  // pages, z how far its filter reaches in the world, w the depth where the
+  // shadows of directional lights end.
   highp vec4 lights;
   // xy the blocks across the screen, z the frame, w whether translucent_depth
   // holds anything.
@@ -84,7 +85,9 @@ VirtualShadowRequest RequestSun(int index, highp vec3 view) {
       VirtualShadowLevel(width, position - sun.xy, info.grid.y, info.grid.x);
   request.position = position;
   request.reach = sun.z;
-  request.wanted = sun.w > 0.5;
+  // Past their end nothing reads the pages. A view to the horizon would ask for
+  // thousands.
+  request.wanted = sun.w > 0.5 && view.z < info.lights.w;
   return request;
 }
 
