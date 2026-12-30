@@ -788,6 +788,7 @@ class SurfaceCachePass extends RenderGraphPass {
       ..[40] = cameraPosition.x
       ..[41] = cameraPosition.y
       ..[42] = cameraPosition.z
+      ..[43] = cache.maxRaySteps.toDouble()
       ..[44] = projection.offsetX
       ..[45] = projection.offsetY
       ..[46] = projection.orthographic ? 1.0 : 0.0;

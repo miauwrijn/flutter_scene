@@ -155,6 +155,16 @@ class SurfaceCacheSettings {
   set updateInterval(int value) =>
       _updateInterval = _intInRange(value, 'updateInterval', 1, 4);
 
+  /// The most boxes of the traced scene a ray visits, or 0 for no limit.
+  ///
+  /// The slowest ray holds up all others, so in a dense scene such as a forest
+  /// a few of them take most of the time. A ray that runs out keeps the nearest
+  /// hit so far, or sees the sky, so a low limit lets light leak in.
+  int get maxRaySteps => _maxRaySteps;
+  int _maxRaySteps = 0;
+  set maxRaySteps(int value) =>
+      _maxRaySteps = _intInRange(value, 'maxRaySteps', 0, 1 << 20);
+
   /// Neighboring patches averaged into each patch, from 0 for none to 32.
   int get spatialSampleCount => _spatialSampleCount;
   int _spatialSampleCount = 8;

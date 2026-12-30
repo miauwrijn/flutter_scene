@@ -10,7 +10,8 @@ struct SurfaceCacheLight {
   highp vec4 red;
   highp vec4 green;
   highp vec4 blue;
-  // 0 where the cache has no light and the environment is used.
+  // How much of this light to take, and the rest from the environment. 0 where
+  // the cache has none.
   float coverage;
 };
 
@@ -57,26 +58,30 @@ SurfaceCacheLight SampleSurfaceCacheAt(highp vec2 inverse_resolution,
   light.red = vec4(0.0);
   light.green = vec4(0.0);
   light.blue = vec4(0.0);
+  light.coverage = 0.0;
+  highp float read = 0.0;
   for (int i = 0; i < 4; i++) {
     // Skips texels from another surface, which saves three reads each.
     if (weights[i] < 0.01) continue;
     ivec2 corner = ivec2(i - (i / 2) * 2, i / 2);
     ivec2 coord = clamp(ivec2(base) + corner, ivec2(0), size - ivec2(1));
     highp vec4 any = texels[i];
-    highp vec3 red =
-        texelFetch(irradiance_field, coord + ivec2(size.x, 2), 0).rgb;
+    highp vec4 red =
+        texelFetch(irradiance_field, coord + ivec2(size.x, 2), 0);
     highp vec3 green =
         texelFetch(irradiance_field, coord + ivec2(0, 2 + size.y), 0).rgb;
     highp vec3 blue =
         texelFetch(irradiance_field, coord + ivec2(size.x, 2 + size.y), 0).rgb;
-    light.red += vec4(any.r, red) * weights[i];
+    light.red += vec4(any.r, red.rgb) * weights[i];
+    light.coverage += red.a * weights[i];
+    read += weights[i];
     light.green += vec4(any.g, green) * weights[i];
     light.blue += vec4(any.b, blue) * weights[i];
   }
   light.red *= intensity;
   light.green *= intensity;
   light.blue *= intensity;
-  light.coverage = weight_sum > 0.0 ? 1.0 : 0.0;
+  light.coverage /= max(read, 1e-6);
   return light;
 }
 
