@@ -188,19 +188,26 @@ vec3 CornerAt(int drawable, int triangle, int c, out vec2 uv, out vec4 p0,
   return w;
 }
 
-// Whether a triangle shows the eye a back that its material leaves out.
-bool IsHiddenBack(int drawable, int triangle, vec3 a, vec3 b, vec3 c) {
+// Which side of a drawable's triangles its material leaves out: 1 the back, -1
+// what is the back in a mirrored drawable, 0 neither.
+float HiddenSide(int drawable) {
   int o = drawable * kDrawableTexels;
   int mesh = int(drawables.t[o + 3].z + 0.5);
   int material = int(MeshTexel(mesh * kMeshTexels + 1).x + 0.5);
-  if (MaterialTexel(material * kMaterialTexels).y > 0.5 ||
-      TriangleAt(triangle).code != 0) {
-    return false;
-  }
+  if (MaterialTexel(material * kMaterialTexels).y > 0.5) return 0.0;
   vec3 r0 = drawables.t[o].xyz, r1 = drawables.t[o + 1].xyz,
        r2 = drawables.t[o + 2].xyz;
-  bool mirrored = dot(cross(r0, r1), r2) < 0.0;
-  return (dot(cross(b - a, c - a), a - view.eye.xyz) > 0.0) != mirrored;
+  return dot(cross(r0, r1), r2) < 0.0 ? -1.0 : 1.0;
+}
+
+// The same for one triangle. The squares of voxels have no back.
+float HiddenSideOf(int drawable, int triangle) {
+  return TriangleAt(triangle).code != 0 ? 0.0 : HiddenSide(drawable);
+}
+
+bool IsHiddenBack(float side, vec3 a, vec3 b, vec3 c) {
+  return side != 0.0 &&
+         (dot(cross(b - a, c - a), a - view.eye.xyz) > 0.0) == (side > 0.0);
 }
 
 // The mask of a triangle, or -1. Voxels have none.

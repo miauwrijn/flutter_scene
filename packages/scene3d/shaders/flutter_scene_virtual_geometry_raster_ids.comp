@@ -4,7 +4,11 @@
 //
 // Most triangles in those clusters face away or are small after all, so a lane
 // takes each one first. What is too large for a lane goes to the list of large
-// triangles, which get a workgroup each, or of large bricks, which share one.
+// triangles or of large bricks, which workgroups take a batch at a time.
+//
+// The large triangles and the large bricks have kernels of their own, compiled
+// with VIRTUAL_GEOMETRY_LARGE and VIRTUAL_GEOMETRY_LARGE_BRICKS. A GPU runs fewer
+// workgroups at once the more memory they share, used or not.
 #include <virtual_geometry_raster.glsl>
 #include <virtual_geometry_ids.glsl>
 
@@ -25,6 +29,7 @@ const int kModeTileIds = 4;
 const int kModeEarlyDepth = 5;
 const int kModeForget = 6;
 const int kModeLargeDepth = 7;
+const int kModeLargeIds = 8;
 
 uniform GeometryRasterIds {
   // x the mode, y the frame's stamp.
@@ -86,17 +91,23 @@ bool HasWon(int slot) {
   return state.n[BigWonWord(slot)] == uint(id_pass.info.y + 0.5);
 }
 
-// A triangle clipped at the near plane, which leaves up to two.
-shared vec2 large_corner[6];
-shared vec2 large_uv[6];
-shared float large_iw[6];
-shared vec4 large_box[2];
-shared float large_inverse[2];
-shared int large_count;
-shared int large_mask;
-shared uint tile_base;
+#ifdef VIRTUAL_GEOMETRY_LARGE
+// The large triangles that a workgroup takes at a time. Each is clipped at the
+// near plane, which leaves up to two.
+const int kLargeBatch = 16;
+shared vec2 large_corner[kLargeBatch * 6];
+shared vec2 large_uv[kLargeBatch * 6];
+shared float large_iw[kLargeBatch * 6];
+shared vec4 large_box[kLargeBatch * 2];
+shared float large_inverse[kLargeBatch * 2];
+shared int large_count[kLargeBatch];
+shared int large_mask[kLargeBatch];
+shared uint tile_base[kLargeBatch];
+// Where the rows of each start among those of all.
+shared int large_start[kLargeBatch * 2 + 1];
 
-void SetUpLarge(int drawable, int triangle) {
+// Sets up a triangle as number [j] of the batch.
+void SetUpLarge(int j, int drawable, int triangle) {
   vec4 clip[4], corners[3];
   vec3 world[3];
   vec2 clip_uv[4], uvs[3];
@@ -105,8 +116,11 @@ void SetUpLarge(int drawable, int triangle) {
     world[c] = CornerAt(drawable, triangle, c, uvs[c], p0, p1);
     corners[c] = view.view_projection * vec4(world[c], 1.0);
   }
-  large_count = 0;
-  if (IsHiddenBack(drawable, triangle, world[0], world[1], world[2])) return;
+  large_count[j] = 0;
+  if (IsHiddenBack(HiddenSideOf(drawable, triangle), world[0], world[1],
+                   world[2])) {
+    return;
+  }
   float near = view.rule.z;
   int n = 0;
   for (int c = 0; c < 3; c++) {
@@ -122,7 +136,7 @@ void SetUpLarge(int drawable, int triangle) {
       clip_uv[n++] = mix(uvs[c], uvs[next], s);
     }
   }
-  large_mask = TriangleMask(drawable, triangle);
+  large_mask[j] = TriangleMask(drawable, triangle);
   int count = 0;
   vec2 size = view.target.xy;
   for (int f = 1; f + 1 < n; f++) {
@@ -131,29 +145,31 @@ void SetUpLarge(int drawable, int triangle) {
     for (int c = 0; c < 3; c++) {
       vec4 q = clip[fan[c]];
       sp[c] = vec2(q.x / q.w * 0.5 + 0.5, 0.5 - q.y / q.w * 0.5) * size;
-      large_corner[count * 3 + c] = sp[c];
-      large_iw[count * 3 + c] = 1.0 / q.w;
-      large_uv[count * 3 + c] = clip_uv[fan[c]];
+      large_corner[(j * 2 + count) * 3 + c] = sp[c];
+      large_iw[(j * 2 + count) * 3 + c] = 1.0 / q.w;
+      large_uv[(j * 2 + count) * 3 + c] = clip_uv[fan[c]];
     }
     vec2 lo = max(ceil(min(sp[0], min(sp[1], sp[2])) - 0.5), vec2(0.0));
     vec2 hi = min(floor(max(sp[0], max(sp[1], sp[2])) - 0.5), size - 1.0);
     float area = (sp[1].x - sp[0].x) * (sp[2].y - sp[0].y) -
                  (sp[1].y - sp[0].y) * (sp[2].x - sp[0].x);
     if (hi.x < lo.x || hi.y < lo.y || abs(area) < 1e-12) continue;
-    large_box[count] = vec4(lo, hi - lo + 1.0);
-    large_inverse[count] = 1.0 / area;
+    large_box[j * 2 + count] = vec4(lo, hi - lo + 1.0);
+    large_inverse[j * 2 + count] = 1.0 / area;
     count++;
   }
-  large_count = count;
+  large_count[j] = count;
 }
 
 // The box around what is left of the triangle, as an origin and a size.
-vec4 LargeBox() {
-  if (large_count == 0) return vec4(0.0);
-  vec2 lo = large_box[0].xy, hi = large_box[0].xy + large_box[0].zw;
-  if (large_count > 1) {
-    lo = min(lo, large_box[1].xy);
-    hi = max(hi, large_box[1].xy + large_box[1].zw);
+vec4 LargeBox(int j) {
+  if (large_count[j] == 0) return vec4(0.0);
+  vec4 box = large_box[j * 2];
+  vec2 lo = box.xy, hi = box.xy + box.zw;
+  if (large_count[j] > 1) {
+    box = large_box[j * 2 + 1];
+    lo = min(lo, box.xy);
+    hi = max(hi, box.xy + box.zw);
   }
   return vec4(lo, hi - lo);
 }
@@ -162,91 +178,106 @@ ivec2 TilesOf(vec4 box) {
   return (ivec2(box.zw + 0.5) + kTileSize - 1) / kTileSize;
 }
 
-// Sets up a large triangle with the first lane, and room for its tiles where it
-// is split. One that won no pixel is left out of the id passes.
-void SetUpEntry(int drawable, int triangle, bool ids, bool has_won) {
+// Sets up a large triangle, and room for its tiles where it is split. One that won no pixel is left out of the id passes.
+void SetUpEntry(int j, int drawable, int triangle, bool ids, bool has_won) {
   if (ids && !has_won) {
-    large_count = 0;
+    large_count[j] = 0;
     return;
   }
-  SetUpLarge(drawable, triangle);
-  vec4 box = LargeBox();
+  SetUpLarge(j, drawable, triangle);
+  vec4 box = LargeBox(j);
   if (ids || box.z * box.w <= kSplitArea) return;
   ivec2 tiles = TilesOf(box);
-  tile_base = atomicAdd(counters.n[kCountTiles], uint(tiles.x * tiles.y));
+  tile_base[j] = atomicAdd(counters.n[kCountTiles], uint(tiles.x * tiles.y));
 }
 
-void ListTiles(int slot, int lane) {
-  ivec2 tiles = TilesOf(LargeBox());
-  for (int j = lane; j < tiles.x * tiles.y; j += 64) {
-    int at = int(tile_base) + j;
+void ListTiles(int j, int slot, int lane) {
+  ivec2 tiles = TilesOf(LargeBox(j));
+  for (int k = lane; k < tiles.x * tiles.y; k += 64) {
+    int at = int(tile_base[j]) + k;
     if (at >= kTileCapacity) break;
     int o = kFirstTile + at * 4;
     counters.n[o] = uint(slot);
-    counters.n[o + 1] = uint(j);
+    counters.n[o + 1] = uint(k);
     counters.n[o + 2] = uint(tiles.x);
   }
 }
 
 void ClipToTile(int tile, int across) {
-  vec2 lo = LargeBox().xy +
+  vec2 lo = LargeBox(0).xy +
             vec2(float(tile % across), float(tile / across)) * float(kTileSize);
-  for (int s = 0; s < large_count; s++) {
+  for (int s = 0; s < large_count[0]; s++) {
     vec2 a = max(large_box[s].xy, lo);
     vec2 b = min(large_box[s].xy + large_box[s].zw, lo + float(kTileSize));
     large_box[s] = vec4(a, max(b - a, vec2(0.0)));
   }
 }
 
-// Draws the triangle that was set up, a lane to a row.
+int LargeRows(int s) {
+  return large_box[s].z < 0.5 ? 0 : int(large_box[s].w + 0.5);
+}
+
+// Draws a row of part [s] of the batch. Whether its depth won a pixel.
+bool RasterLargeRow(bool ids, int s, int row, uint id) {
+  vec2 a = large_corner[s * 3], b = large_corner[s * 3 + 1],
+       c = large_corner[s * 3 + 2];
+  float inv = large_inverse[s];
+  int mask = large_mask[s / 2];
+  vec3 iw = vec3(large_iw[s * 3], large_iw[s * 3 + 1], large_iw[s * 3 + 2]);
+  vec3 dx = vec3(b.y - c.y, c.y - a.y, a.y - b.y) * inv;
+  vec4 box = large_box[s];
+  float y = box.y + float(row), py = y + 0.5;
+  float first = box.x, last = first + box.z - 1.0;
+  bool won = false;
+  SpanClip(a, b, c, py, inv, dx, 1.0, first, last);
+  for (float x = first; x <= last; x += 1.0) {
+    vec2 p = vec2(x + 0.5, py);
+    vec3 w;
+    w.x = ((b.x - p.x) * (c.y - p.y) - (b.y - p.y) * (c.x - p.x)) * inv;
+    w.y = ((c.x - p.x) * (a.y - p.y) - (c.y - p.y) * (a.x - p.x)) * inv;
+    w.z = 1.0 - w.x - w.y;
+    if (min(w.x, min(w.y, w.z)) < 0.0) continue;
+    w *= iw;
+    float dist = 1.0 / (w.x + w.y + w.z);
+    w *= dist;
+    if (mask >= 0 &&
+        !MaskBit(mask, w.x * large_uv[s * 3] + w.y * large_uv[s * 3 + 1] +
+                           w.z * large_uv[s * 3 + 2])) {
+      continue;
+    }
+    int at = int(y) * int(view.target.x) + int(x);
+    if (ids) {
+      DrawPixel(at, dist, id);
+      continue;
+    }
+    uint bits = floatBitsToUint(dist);
+    int word = DepthWord(at);
+    if (bits <= screen.d[word] && bits <= atomicMin(screen.d[word], bits)) {
+      won = true;
+    }
+  }
+  return won;
+}
+
+// Draws the first triangle of the batch, a lane to a row.
 void RasterLarge(bool ids, int slot, int lane) {
   uint id = counters.n[kFirstBig + slot];
   bool won = false;
-  for (int s = 0; s < large_count; s++) {
-    vec2 a = large_corner[s * 3], b = large_corner[s * 3 + 1],
-         c = large_corner[s * 3 + 2];
-    float inv = large_inverse[s];
-    vec3 iw = vec3(large_iw[s * 3], large_iw[s * 3 + 1], large_iw[s * 3 + 2]);
-    vec3 dx = vec3(b.y - c.y, c.y - a.y, a.y - b.y) * inv;
-    int rows = large_box[s].z < 0.5 ? 0 : int(large_box[s].w + 0.5);
+  for (int s = 0; s < large_count[0]; s++) {
+    int rows = LargeRows(s);
     for (int row = lane; row < rows; row += 64) {
-      float y = large_box[s].y + float(row), py = y + 0.5;
-      float first = large_box[s].x, last = first + large_box[s].z - 1.0;
-      SpanClip(a, b, c, py, inv, dx, 1.0, first, last);
-      for (float x = first; x <= last; x += 1.0) {
-        vec2 p = vec2(x + 0.5, py);
-        vec3 w;
-        w.x = ((b.x - p.x) * (c.y - p.y) - (b.y - p.y) * (c.x - p.x)) * inv;
-        w.y = ((c.x - p.x) * (a.y - p.y) - (c.y - p.y) * (a.x - p.x)) * inv;
-        w.z = 1.0 - w.x - w.y;
-        if (min(w.x, min(w.y, w.z)) < 0.0) continue;
-        w *= iw;
-        float dist = 1.0 / (w.x + w.y + w.z);
-        w *= dist;
-        if (large_mask >= 0 &&
-            !MaskBit(large_mask, w.x * large_uv[s * 3] +
-                                     w.y * large_uv[s * 3 + 1] +
-                                     w.z * large_uv[s * 3 + 2])) {
-          continue;
-        }
-        int at = int(y) * int(view.target.x) + int(x);
-        if (ids) {
-          DrawPixel(at, dist, id);
-          continue;
-        }
-        uint bits = floatBitsToUint(dist);
-        int word = DepthWord(at);
-        if (bits <= screen.d[word] && bits <= atomicMin(screen.d[word], bits)) {
-          won = true;
-        }
-      }
+      if (RasterLargeRow(ids, s, row, id)) won = true;
     }
   }
   if (won) state.n[BigWonWord(slot)] = uint(id_pass.info.y + 0.5);
 }
 
-// Draws the ids of the small triangles, from batches of clusters.
+#endif
+
 const int kBatch = 64;
+
+#if !defined(VIRTUAL_GEOMETRY_LARGE) && !defined(VIRTUAL_GEOMETRY_LARGE_BRICKS)
+// Draws the ids of the small triangles, from batches of clusters.
 shared int batch_drawable[kBatch];
 shared int batch_first[kBatch];
 shared int batch_brick[kBatch];
@@ -313,6 +344,9 @@ void RasterSoftwareIds(int lane, int groups, uint stamp) {
   }
 }
 
+#endif
+
+#ifdef VIRTUAL_GEOMETRY_LARGE
 void RasterTiles(bool ids, int from, int lane, int groups) {
   int count = min(int(counts.n[kCountTiles]), kTileCapacity);
   for (int i = from + int(gl_WorkGroupID.x); i < count; i += groups) {
@@ -320,10 +354,10 @@ void RasterTiles(bool ids, int from, int lane, int groups) {
     int slot = int(counters.n[tile]);
     if (lane == 0) {
       if (ids && !HasWon(slot)) {
-        large_count = 0;
+        large_count[0] = 0;
       } else {
         Listed of = ListedAt(slot);
-        SetUpLarge(of.drawable, of.first + of.item);
+        SetUpLarge(0, of.drawable, of.first + of.item);
         ClipToTile(int(counters.n[tile + 1]), int(counters.n[tile + 2]));
       }
     }
@@ -333,22 +367,106 @@ void RasterTiles(bool ids, int from, int lane, int groups) {
   }
 }
 
+#endif
+
+#ifdef VIRTUAL_GEOMETRY_LARGE_BRICKS
 // Draws the large voxel bricks from one on. A workgroup takes 64 at a time: each
-// lane finds the box of one, and then all of them share the pixels, a run each.
-// A lane so sets up a brick or two, and not every lane each brick.
+// lane sets up one, and then all of them share the pixels.
+//
+// Few of the pixels are not hidden yet, and a ray through a brick costs far more
+// than finding that out. Lanes wait for each other, so they first gather the
+// pixels that need a ray, and then trace those, as many each.
+const int kRoundPixels = 1024;
+// Pixels past these rounds are traced where they are found. The rounds are a
+// constant, as the WGSL translator wants of a loop with barriers.
+const int kRounds = 4;
 shared vec4 brick_box[kBatch];
 shared vec2 brick_range[kBatch];
 shared int brick_start[kBatch + 1];
+shared vec4 brick_rows[kBatch * 4];
+shared uvec4 brick_bits[kBatch * 2];
+shared uint traced[kRoundPixels];
+shared uint traced_count;
 
-Brick ListedBrick(int entry, out uint id) {
-  Listed of = ListedAt(entry);
-  id = of.id;
-  int bricks = UnpackIndex(ClusterTexel(of.cluster * kClusterTexels + 4).x);
-  return BrickAt(of.drawable, bricks + kBrickTriangles * of.item, of.first);
+void KeepBrick(int at, Brick b, uint id) {
+  brick_rows[at * 4] = b.row_x;
+  brick_rows[at * 4 + 1] = b.row_y;
+  brick_rows[at * 4 + 2] = b.row_w;
+  brick_rows[at * 4 + 3] = vec4(b.eye, b.cell);
+  uvec3 lo = uvec3(b.box_lo + 0.5), hi = uvec3(b.box_hi + 0.5);
+  brick_bits[at * 2] = uvec4(b.lo, b.hi, b.seed, id);
+  brick_bits[at * 2 + 1] =
+      uvec4(uint(b.first_voxel), uint(b.first_triangle), uint(b.mesh),
+            lo.x | (lo.y << 4u) | (lo.z << 8u) | (hi.x << 12u) |
+                (hi.y << 16u) | (hi.z << 20u));
+}
+
+// What BrickTrace() reads of a brick.
+Brick KeptBrick(int at) {
+  Brick b;
+  b.world_from_grid = mat4(1.0);
+  b.row_x = brick_rows[at * 4];
+  b.row_y = brick_rows[at * 4 + 1];
+  b.row_w = brick_rows[at * 4 + 2];
+  b.eye = brick_rows[at * 4 + 3].xyz;
+  b.cell = brick_rows[at * 4 + 3].w;
+  uvec4 q = brick_bits[at * 2], r = brick_bits[at * 2 + 1];
+  b.lo = q.x;
+  b.hi = q.y;
+  b.seed = q.z;
+  b.first_voxel = int(r.x);
+  b.first_triangle = int(r.y);
+  b.mesh = int(r.z);
+  b.box_lo = vec3(float(r.w & 15u), float((r.w >> 4u) & 15u),
+                  float((r.w >> 8u) & 15u));
+  b.box_hi = vec3(float((r.w >> 12u) & 15u), float((r.w >> 16u) & 15u),
+                  float((r.w >> 20u) & 15u));
+  return b;
+}
+
+// The last brick that starts at or before a pixel. One without pixels starts
+// where the next does.
+int BrickOfPixel(int p, int size) {
+  int low = 0, high = size - 1;
+  while (low < high) {
+    int mid = (low + high + 1) / 2;
+    if (brick_start[mid] <= p) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return low;
+}
+
+// The pixel [i] of a brick's box.
+ivec2 PixelOfBrick(int at, int i) {
+  vec4 box = brick_box[at];
+  int wide = int(box.z + 0.5);
+  return ivec2(int(box.x) + i % wide, int(box.y) + i / wide);
+}
+
+bool MayDrawBrick(int at, ivec2 pixel) {
+  return MayDraw(pixel.y * int(view.target.x) + pixel.x, brick_range[at].x,
+                 brick_range[at].y);
+}
+
+void TraceKept(int at, ivec2 pixel, int entry) {
+  Brick b = KeptBrick(at);
+  float dist;
+  int voxel;
+  vec3 hit;
+  lane_won = false;
+  if (BrickTrace(b, vec2(pixel) + 0.5, dist, voxel, hit)) {
+    DrawPixel(pixel.y * int(view.target.x) + pixel.x, dist,
+              brick_bits[at * 2].w);
+  }
+  if (lane_won) state.n[BigWonWord(entry)] = uint(id_pass.info.y + 0.5);
 }
 
 void RasterLargeBricks(bool ids, int from, int lane, int groups) {
   int count = min(int(counts.n[kCountBigBricks]), kBigHalf);
+  int gathered = kRounds * kRoundPixels;
   lane_draws_ids = ids;
   for (int base = from + int(gl_WorkGroupID.x) * kBatch; base < count;
        base += groups * kBatch) {
@@ -357,8 +475,10 @@ void RasterLargeBricks(bool ids, int from, int lane, int groups) {
       int entry = BrickEntry(base + lane);
       brick_start[lane] = 0;
       if (!ids || HasWon(entry)) {
-        uint id;
-        Brick b = ListedBrick(entry, id);
+        Listed of = ListedAt(entry);
+        int bricks = UnpackIndex(ClusterTexel(of.cluster * kClusterTexels + 4).x);
+        Brick b = BrickAt(of.drawable, bricks + kBrickTriangles * of.item,
+                          of.first);
         vec2 lo, hi;
         float nearest, farthest;
         if (BrickBox(b, lo, hi, nearest, farthest)) {
@@ -366,6 +486,7 @@ void RasterLargeBricks(bool ids, int from, int lane, int groups) {
           brick_box[lane] = vec4(lo, across);
           brick_range[lane] = vec2(nearest, farthest);
           brick_start[lane] = int(across.x * across.y + 0.5);
+          KeepBrick(lane, b, of.id);
         }
       }
     }
@@ -381,74 +502,106 @@ void RasterLargeBricks(bool ids, int from, int lane, int groups) {
     }
     barrier();
     int total = brick_start[size];
-    int run = (total + 63) / 64;
-    int p = lane * run, end = min(p + run, total);
-    // The last brick that starts at or before the pixel. One without pixels
-    // starts where the next does.
-    int at_brick = 0, high = size - 1;
-    while (at_brick < high) {
-      int mid = (at_brick + high + 1) / 2;
-      if (brick_start[mid] <= p) {
-        at_brick = mid;
-      } else {
-        high = mid - 1;
-      }
-    }
-    int set_up = -1;
-    uint id = 0u;
-    Brick b;
-    lane_won = false;
-    for (; p < end; p++) {
-      while (p >= brick_start[at_brick + 1]) at_brick++;
-      int i = p - brick_start[at_brick];
-      vec4 box = brick_box[at_brick];
-      int wide = int(box.z + 0.5);
-      int x = int(box.x) + i % wide, y = int(box.y) + i / wide;
-      int at = y * int(view.target.x) + x;
-      if (!MayDraw(at, brick_range[at_brick].x, brick_range[at_brick].y)) continue;
-      if (set_up != at_brick) {
-        if (lane_won) {
-          state.n[BigWonWord(BrickEntry(base + set_up))] =
-              uint(id_pass.info.y + 0.5);
+    for (int r = 0; r < kRounds; r++) {
+      if (lane == 0) traced_count = 0u;
+      barrier();
+      int p = r * kRoundPixels + lane * (kRoundPixels / 64);
+      int end = min(p + kRoundPixels / 64, min(total, gathered));
+      if (p < end) {
+        int at = BrickOfPixel(p, size);
+        for (; p < end; p++) {
+          while (p >= brick_start[at + 1]) at++;
+          int i = p - brick_start[at];
+          if (MayDrawBrick(at, PixelOfBrick(at, i))) {
+            traced[atomicAdd(traced_count, 1u)] = (uint(at) << 26u) | uint(i);
+          }
         }
-        lane_won = false;
-        set_up = at_brick;
-        b = ListedBrick(BrickEntry(base + at_brick), id);
       }
-      float dist;
-      int voxel;
-      vec3 hit;
-      if (BrickTrace(b, vec2(float(x) + 0.5, float(y) + 0.5), dist, voxel, hit)) {
-        DrawPixel(at, dist, id);
+      barrier();
+      int rays = int(traced_count);
+      for (int s = lane; s < rays; s += 64) {
+        int at = int(traced[s] >> 26u);
+        TraceKept(at, PixelOfBrick(at, int(traced[s] & 0x3FFFFFFu)),
+                  BrickEntry(base + at));
       }
+      barrier();
     }
-    if (lane_won) {
-      state.n[BigWonWord(BrickEntry(base + set_up))] =
-          uint(id_pass.info.y + 0.5);
+    int run = (total - gathered + 63) / 64;
+    int p = gathered + lane * run, end = min(p + run, total);
+    if (p < end) {
+      int at = BrickOfPixel(p, size);
+      for (; p < end; p++) {
+        while (p >= brick_start[at + 1]) at++;
+        ivec2 pixel = PixelOfBrick(at, p - brick_start[at]);
+        if (MayDrawBrick(at, pixel)) TraceKept(at, pixel, BrickEntry(base + at));
+      }
     }
     barrier();
   }
 }
 
-// Draws the large triangles from one on, a workgroup each, or lists their tiles.
+#endif
+
+#ifdef VIRTUAL_GEOMETRY_LARGE
+// Draws the large triangles from one on, or lists their tiles. A workgroup takes
+// 16 at a time: a lane sets up each, and then all lanes share the rows. Most
+// have far fewer rows than there are lanes.
 void RasterListed(bool ids, int from, int lane, int groups) {
   int count = min(int(counts.n[kCountBig]), kBigHalf);
-  for (int i = from + int(gl_WorkGroupID.x); i < count; i += groups) {
-    if (lane == 0) {
-      Listed of = ListedAt(i);
-      SetUpEntry(of.drawable, of.first + of.item, ids, HasWon(i));
+  for (int base = from + int(gl_WorkGroupID.x) * kLargeBatch; base < count;
+       base += groups * kLargeBatch) {
+    int size = min(kLargeBatch, count - base);
+    if (lane < size) {
+      Listed of = ListedAt(base + lane);
+      SetUpEntry(lane, of.drawable, of.first + of.item, ids,
+                 HasWon(base + lane));
     }
     barrier();
-    vec4 box = LargeBox();
-    if (box.z * box.w <= kSplitArea) {
-      RasterLarge(ids, i, lane);
-    } else if (!ids) {
-      ListTiles(i, lane);
+    if (lane == 0) {
+      int at = 0;
+      for (int j = 0; j < size; j++) {
+        vec4 box = LargeBox(j);
+        bool is_whole = box.z * box.w <= kSplitArea;
+        for (int s = 0; s < 2; s++) {
+          large_start[j * 2 + s] = at;
+          if (is_whole && s < large_count[j]) at += LargeRows(j * 2 + s);
+        }
+      }
+      large_start[size * 2] = at;
+    }
+    barrier();
+    int total = large_start[size * 2];
+    for (int item = lane; item < total; item += 64) {
+      // The last part that starts at or before the row. One without rows starts
+      // where the next does.
+      int low = 0, high = size * 2 - 1;
+      while (low < high) {
+        int mid = (low + high + 1) / 2;
+        if (large_start[mid] <= item) {
+          low = mid;
+        } else {
+          high = mid - 1;
+        }
+      }
+      int entry = base + low / 2;
+      if (RasterLargeRow(ids, low, item - large_start[low],
+                         counters.n[kFirstBig + entry])) {
+        state.n[BigWonWord(entry)] = uint(id_pass.info.y + 0.5);
+      }
+    }
+    if (!ids) {
+      for (int j = 0; j < size; j++) {
+        vec4 box = LargeBox(j);
+        if (box.z * box.w > kSplitArea) ListTiles(j, base + j, lane);
+      }
     }
     barrier();
   }
 }
 
+#endif
+
+#if !defined(VIRTUAL_GEOMETRY_LARGE) && !defined(VIRTUAL_GEOMETRY_LARGE_BRICKS)
 // Draws the triangles of the clusters with large ones, a lane each, with room
 // for 128 in each cluster.
 void RasterHardware(bool ids, int from, int listed, int groups) {
@@ -472,24 +625,28 @@ void RasterHardware(bool ids, int from, int listed, int groups) {
   }
 }
 
+#endif
+
 void main() {
   int lane = int(gl_LocalInvocationID.x);
   int groups = int(gl_NumWorkGroups.x);
   int mode = int(id_pass.info.x + 0.5);
-  if (mode == kModeSoftwareIds) {
-    RasterSoftwareIds(lane, groups, uint(id_pass.info.y + 0.5));
-    return;
-  }
+#if defined(VIRTUAL_GEOMETRY_LARGE)
   if (mode == kModeTileDepth || mode == kModeTileIds) {
     bool draws_ids = mode == kModeTileIds;
     RasterTiles(draws_ids, draws_ids ? 0 : int(counts.n[kCountTilesDrawn]), lane,
                 groups);
     return;
   }
-  if (mode == kModeLargeDepth) {
-    RasterListed(false, int(counts.n[kCountBigDrawn]), lane, groups);
-    barrier();
-    RasterLargeBricks(false, int(counts.n[kCountBigBricksDrawn]), lane, groups);
+  bool ids = mode == kModeLargeIds;
+  RasterListed(ids, ids ? 0 : int(counts.n[kCountBigDrawn]), lane, groups);
+#elif defined(VIRTUAL_GEOMETRY_LARGE_BRICKS)
+  bool ids = mode == kModeLargeIds;
+  RasterLargeBricks(ids, ids ? 0 : int(counts.n[kCountBigBricksDrawn]), lane,
+                    groups);
+#else
+  if (mode == kModeSoftwareIds) {
+    RasterSoftwareIds(lane, groups, uint(id_pass.info.y + 0.5));
     return;
   }
   int listed = min(int(counts.n[kCountHardware]), int(view.counts.w));
@@ -499,13 +656,8 @@ void main() {
     }
     return;
   }
-  bool ids = mode == kModeIds;
-  RasterHardware(ids, mode == kModeDepth ? int(counts.n[kCountHardwareEarly]) : 0,
+  RasterHardware(mode == kModeIds,
+                 mode == kModeDepth ? int(counts.n[kCountHardwareEarly]) : 0,
                  listed, groups);
-  barrier();
-  if (ids) {
-    RasterListed(true, 0, lane, groups);
-    barrier();
-    RasterLargeBricks(true, 0, lane, groups);
-  }
+#endif
 }

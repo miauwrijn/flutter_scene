@@ -45,6 +45,20 @@
         "type": "compute",
         "file": "shaders/flutter_scene_virtual_geometry_raster_ids.comp"
     },
+    "VirtualGeometryRasterLarge": {
+        "type": "compute",
+        "file": "shaders/flutter_scene_virtual_geometry_raster_ids.comp",
+        "defines": [
+            "VIRTUAL_GEOMETRY_LARGE"
+        ]
+    },
+    "VirtualGeometryRasterLargeBricks": {
+        "type": "compute",
+        "file": "shaders/flutter_scene_virtual_geometry_raster_ids.comp",
+        "defines": [
+            "VIRTUAL_GEOMETRY_LARGE_BRICKS"
+        ]
+    },
     "VirtualGeometrySplit": {
         "type": "compute",
         "file": "shaders/flutter_scene_virtual_geometry_split.comp"

@@ -37,14 +37,24 @@ PackedTriangle TriangleAt(int t) {
   return r;
 }
 
-// The step is a power of two, so meshes that share a vertex place it alike.
-vec3 VertexPosition(int mesh, int v) {
+// A vertex on the grid of its mesh, (origin, step). The step is a power of two,
+// so meshes that share a vertex place it alike.
+vec3 GridPosition(vec4 grid, int v) {
   uint a = VertexWord(v * kVertexWords);
   uint b = VertexWord(v * kVertexWords + 1);
-  vec4 grid = MeshTexel(mesh * kMeshTexels + 3);
   return grid.xyz + vec3(float(a & 0x1FFFFFu),
                          float((a >> 21u) | ((b & 1023u) << 11u)),
                          float((b >> 10u) & 0x1FFFFFu)) * grid.w;
+}
+
+vec3 VertexPosition(int mesh, int v) {
+  return GridPosition(MeshTexel(mesh * kMeshTexels + 3), v);
+}
+
+vec2 UvAt(int mesh, int v) {
+  vec4 uv = MeshTexel(mesh * kMeshTexels + 4);
+  uint word = VertexWord(v * kVertexWords + 4);
+  return uv.xy + vec2(float(word & 0xFFFFu), float(word >> 16u)) * uv.zw;
 }
 
 vec3 UnpackNormal(float packed) {

@@ -38,27 +38,65 @@ HeightMap HeightMapAt(int header) {
   return map;
 }
 
-float HeightTexel(int first, ivec2 size, ivec2 p) {
-  p -= size * ivec2(floor(vec2(p) / vec2(size)));
-  int i = p.y * size.x + p.x;
-  return MaskTexel(first + (i >> 2))[i & 3] / 65535.0;
+int Wrapped(int p, int size) {
+  return p - size * int(floor(float(p) / float(size)));
 }
 
-float LevelHeight(HeightMap map, vec2 uv, int level) {
+// The heights of so many texels of a row next to each other, of which 4 share a
+// read.
+vec4 HeightRow(int first, ivec2 size, ivec2 p, int count) {
+  int row = first * 4 + Wrapped(p.y, size.y) * size.x;
+  int at = -1;
+  vec4 texel = vec4(0.0), heights = vec4(0.0);
+  for (int k = 0; k < count; k++) {
+    int i = row + Wrapped(p.x + k, size.x);
+    if (i >> 2 != at) {
+      at = i >> 2;
+      texel = MaskTexel(at);
+    }
+    heights[k] = texel[i & 3];
+  }
+  return heights / 65535.0;
+}
+
+// Where a level of the map starts, and its size.
+int LevelStart(HeightMap map, int level, out ivec2 size) {
   int first = map.first;
-  ivec2 size = map.size;
+  size = map.size;
   for (int l = 0; l < level; l++) {
     first += (size.x * size.y + 3) >> 2;
     size = max(size >> 1, ivec2(1));
   }
+  return first;
+}
+
+float LevelHeight(HeightMap map, vec2 uv, int level) {
+  ivec2 size;
+  int first = LevelStart(map, level, size);
   vec2 at = uv * vec2(size) - 0.5;
   ivec2 p = ivec2(floor(at));
   vec2 f = at - vec2(p);
-  return mix(mix(HeightTexel(first, size, p),
-                 HeightTexel(first, size, p + ivec2(1, 0)), f.x),
-             mix(HeightTexel(first, size, p + ivec2(0, 1)),
-                 HeightTexel(first, size, p + ivec2(1, 1)), f.x),
-             f.y);
+  vec2 low = HeightRow(first, size, p, 2).xy;
+  vec2 high = HeightRow(first, size, p + ivec2(0, 1), 2).xy;
+  return mix(mix(low.x, low.y, f.x), mix(high.x, high.y, f.x), f.y);
+}
+
+// How the height changes along the map at a level, from the texels on either
+// side.
+vec2 LevelSlope(HeightMap map, vec2 uv, int level) {
+  ivec2 size;
+  int first = LevelStart(map, level, size);
+  vec2 at = uv * vec2(size) - 0.5;
+  ivec2 p = ivec2(floor(at));
+  vec2 f = at - vec2(p);
+  vec2 below = HeightRow(first, size, p - ivec2(0, 1), 2).xy;
+  vec4 low = HeightRow(first, size, p - ivec2(1, 0), 4);
+  vec4 high = HeightRow(first, size, p + ivec2(-1, 1), 4);
+  vec2 above = HeightRow(first, size, p + ivec2(0, 2), 2).xy;
+  vec4 across = mix(low, high, f.y);
+  vec2 along = mix(high.yz - below, above - low.yz, f.y);
+  return vec2(mix(across.z - across.x, across.w - across.y, f.x),
+              mix(along.x, along.y, f.x)) * 0.5 * vec2(size);
 }
 
 // How far a point moves along its normal, in local units.
@@ -218,12 +256,13 @@ vec3 DisplacedNormal(vec3 b) {
   vec3 n = SplitNormal(split_n[0] * b.x + split_n[1] * b.y + split_n[2] * b.z);
   vec2 uv = split_uv[0] * b.x + split_uv[1] * b.y + split_uv[2] * b.z;
   float level = SplitLevel(p);
-  vec2 texel = exp2(level) / (split_map.repeat * vec2(split_map.size));
-  vec2 slope = vec2(OffsetAt(split_map, uv + vec2(texel.x, 0.0), level) -
-                        OffsetAt(split_map, uv - vec2(texel.x, 0.0), level),
-                    OffsetAt(split_map, uv + vec2(0.0, texel.y), level) -
-                        OffsetAt(split_map, uv - vec2(0.0, texel.y), level)) /
-               (2.0 * texel);
+  vec2 at = fract(uv * split_map.repeat);
+  int low = int(level);
+  vec2 slope = LevelSlope(split_map, at, low);
+  if (level > float(low)) {
+    slope = mix(slope, LevelSlope(split_map, at, low + 1), level - float(low));
+  }
+  slope *= split_map.scale * split_map.repeat;
   vec3 e1 = split_p[1] - split_p[0], e2 = split_p[2] - split_p[0];
   vec3 face = cross(e1, e2);
   float along1 = dot(slope, split_uv[1] - split_uv[0]);

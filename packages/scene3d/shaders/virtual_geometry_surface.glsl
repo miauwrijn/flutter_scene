@@ -4,6 +4,9 @@
 //   { type: sampler2d, name: geometry_surface_a },
 //   { type: sampler2d, name: geometry_surface_b },
 //   { type: float, name: geometry_material },
+//   { type: vec3, name: geometry_screen_corner },
+//   { type: vec3, name: geometry_screen_right },
+//   { type: vec3, name: geometry_screen_down },
 //
 // and sets `writable_varyings` and `writes_depth_override`. GetUV0() is the
 // position on the screen, from the top left.
@@ -43,11 +46,20 @@ highp vec3 GeometryOctDecode(highp float packed, highp float steps) {
   return normalize(n);
 }
 
+// The bits that flutter_scene_virtual_geometry_resolve.comp packs in a float.
+uint GeometryCode(highp float packed) {
+  return floatBitsToUint(packed) - 0x00800000u;
+}
+
 // The change over one pixel along `axis`, from whichever neighbor of the same
-// material lies closer. Returns the side it was on, or 0 for neither.
+// material lies closer. Returns the side it was on, or 0 for neither. `ray` goes
+// from the eye to depth 1 at the pixel, and changes by `ray_step` to the next.
 int GeometryStep(ivec2 pixel, ivec2 axis, ivec2 size, highp vec4 a,
-                  highp vec4 b, out highp vec3 position_step,
-                  out highp vec2 uv_step) {
+                 highp vec3 ray, highp vec3 ray_step,
+                 out highp vec3 position_step, out highp vec2 uv_step) {
+  // The back and the material.
+  const uint kSame = 0x3FD00000u;
+  uint same = GeometryCode(a.y) & kSame;
   position_step = vec3(0.0);
   uv_step = vec2(0.0);
   highp float nearest = -1.0;
@@ -57,16 +69,16 @@ int GeometryStep(ivec2 pixel, ivec2 axis, ivec2 size, highp vec4 a,
     if (any(lessThan(at, ivec2(0))) || any(greaterThanEqual(at, size))) {
       continue;
     }
-    highp vec4 other_a = texelFetch(geometry_surface_a, at, 0);
-    highp vec4 other_b = texelFetch(geometry_surface_b, at, 0);
-    if (other_a.w < 0.5 || other_b.y != b.y) continue;
-    highp vec3 step = (other_a.xyz - a.xyz) * float(side);
+    highp vec4 other = texelFetch(geometry_surface_a, at, 0);
+    if (other.x <= 0.0 || (GeometryCode(other.y) & kSame) != same) continue;
+    highp vec3 step =
+        ray * ((other.x - a.x) * float(side)) + ray_step * other.x;
     highp float distance_squared = dot(step, step);
     if (nearest < 0.0 || distance_squared < nearest) {
       nearest = distance_squared;
       found = side;
       position_step = step;
-      uv_step = (other_b.zw - b.zw) * float(side);
+      uv_step = (other.zw - a.zw) * float(side);
     }
   }
   return found;
@@ -77,19 +89,33 @@ GeometrySurface ReadGeometrySurface() {
   ivec2 size = textureSize(geometry_surface_b, 0);
   ivec2 pixel = clamp(ivec2(GetUV0() * vec2(size)), ivec2(0), size - 1);
   highp vec4 a = texelFetch(geometry_surface_a, pixel, 0);
-  highp vec4 b = texelFetch(geometry_surface_b, pixel, 0);
-  if (a.w < 0.5 || floor(b.y) != material_params.geometry_material) discard;
+  if (a.x <= 0.0) discard;
+  vec4 b = texelFetch(geometry_surface_b, pixel, 0);
+  uint code = GeometryCode(a.y);
+  int owner = int((code >> 22u) & 255u) + 256 * int(b.a * 255.0 + 0.5);
+  if (owner != int(material_params.geometry_material + 0.5)) discard;
   GeometrySurface surface;
-  surface.position = a.xyz;
-  surface.debug = a.w >= 2097152.0;
-  surface.normal = GeometryOctDecode(mod(a.w, 1048576.0), 1024.0);
-  surface.color = vec3(floor(b.x / 65536.0), mod(floor(b.x / 256.0), 256.0),
-                       mod(b.x, 256.0)) / 255.0;
-  surface.front_facing = fract(b.y) < 0.25;
-  surface.uv = b.zw;
-  int x_side = GeometryStep(pixel, ivec2(1, 0), size, a, b,
+  // The proxy is a rectangle at one depth all over. The ray goes through the
+  // pixel that was read, which is not the fragment's own in a smaller target.
+  highp vec3 across = material_params.geometry_screen_right;
+  highp vec3 down = material_params.geometry_screen_down;
+  highp vec3 eye = v_position + v_viewvector;
+  highp vec2 at = (vec2(pixel) + 0.5) / vec2(size);
+  highp vec3 ray = material_params.geometry_screen_corner - eye +
+                   across * at.x + down * at.y;
+  highp float to_unit = 1.0 / abs(dot(normalize(cross(across, down)), ray));
+  ray *= to_unit;
+  surface.position = eye + ray * a.x;
+  surface.debug = ((code >> 21u) & 1u) != 0u;
+  surface.normal = GeometryOctDecode(float(code & 0xFFFFFu), 1024.0);
+  surface.color = b.rgb;
+  surface.front_facing = ((code >> 20u) & 1u) == 0u;
+  surface.uv = a.zw;
+  int x_side = GeometryStep(pixel, ivec2(1, 0), size, a, ray,
+                            across * (to_unit / float(size.x)),
                             surface.position_dx, surface.uv_dx);
-  int y_side = GeometryStep(pixel, ivec2(0, 1), size, a, b,
+  int y_side = GeometryStep(pixel, ivec2(0, 1), size, a, ray,
+                            down * (to_unit / float(size.y)),
                             surface.position_dy, surface.uv_dy);
   // A strip one pixel wide still picks a mip from the direction it has.
   if (x_side == 0) surface.uv_dx = surface.uv_dy;
