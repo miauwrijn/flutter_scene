@@ -14,16 +14,19 @@ int BigWonWord(int slot) {
   return int(view.counts.z) * 9 + int(view.counts.w) * 4 + slot;
 }
 
-// Lists what is too large for one lane, by its id.
-void ListLarge(uint id) {
-  uint slot = atomicAdd(counters.n[kCountBig], 1u);
-  if (int(slot) < kBigHalf) counters.n[kFirstBig + int(slot)] = id;
+// Lists a triangle that is too large for one lane, by its id. False when the
+// list is full, and the lane has to draw it after all.
+bool ListLarge(uint id) {
+  int slot = int(atomicAdd(counters.n[kCountBig], 1u));
+  if (slot >= kBigHalf) return false;
+  counters.n[kFirstBig + slot] = id;
+  return true;
 }
 
 // The entry of a large brick in that list.
 int BrickEntry(int i) { return kBigCapacity - 1 - i; }
 
-// False when the list is full, and the lane has to draw the brick after all.
+// The same for a brick.
 bool ListLargeBrick(uint id) {
   int i = int(atomicAdd(counters.n[kCountBigBricks], 1u));
   if (i >= kBigHalf) return false;

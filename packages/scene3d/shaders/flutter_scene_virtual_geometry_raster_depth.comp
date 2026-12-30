@@ -76,11 +76,11 @@ void KeepCluster(int j, int drawable) {
 }
 
 // RasterTriangle() for triangle [t] of cluster [j] of the batch.
-bool RasterKept(int j, int t, uint id) {
+bool RasterKept(int j, int t, float most, uint id) {
   vec4 look = batch_look[j];
   PackedTriangle tri = TriangleAt(t);
   if (tri.code != 0 || look.z > 0.5) {
-    return RasterTriangle(batch_drawable[j], t, kLaneTrianglePixels, id);
+    return RasterTriangle(batch_drawable[j], t, most, id);
   }
   int mask = int(floor(look.y + 0.5)), mesh = int(look.w + 0.5);
   vec4 r0 = batch_rows[j * 3], r1 = batch_rows[j * 3 + 1],
@@ -99,7 +99,7 @@ bool RasterKept(int j, int t, uint id) {
     corners[c] = at;
     uvs[c] = mask >= 0 ? UvAt(mesh, v) : vec2(0.0);
   }
-  return RasterCorners(look.x, corners, uvs, mask, kLaneTrianglePixels, id);
+  return RasterCorners(look.x, corners, uvs, mask, most, id);
 }
 
 bool GroupOccluded(int slot, int group) {
@@ -216,8 +216,9 @@ void main() {
           RasterBrick(batch_drawable[j], batch_brick[j] + kBrickTriangles * i,
                       batch_first[j], 1e30, 0u);
         }
-      } else if (!RasterKept(j, batch_first[j] + i, 0u)) {
-        ListLarge(id);
+      } else if (!RasterKept(j, batch_first[j] + i, kLaneTrianglePixels, 0u) &&
+                 !ListLarge(id)) {
+        RasterKept(j, batch_first[j] + i, 1e30, 0u);
       }
     }
     barrier();

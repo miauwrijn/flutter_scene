@@ -685,7 +685,7 @@ class VirtualGeometryGpu {
 
   /// The raster kernels index their slots with these.
   static const int maxHardwareClusters = 1 << 20;
-  static const int _bigTriangles = 1 << 20;
+  static const int _bigTriangles = 1 << 21;
   static const int _bigTiles = 1 << 18;
   static const int _occludedNodes = 1 << 20;
   static const int _heldBranches = 1 << 18;
