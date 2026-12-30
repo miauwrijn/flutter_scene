@@ -19,7 +19,7 @@
 * Shadows draw on devices whose texture size limit is below 8192, such as a Raspberry Pi 5, where a large shadow atlas failed to allocate.
 * `scaledResolutionDimension`, `createTransientTarget`, and `getHistoryTarget` accept an optional `minSize` (default `1`) so tiny glow chains can keep at least 2 px levels.
 * `RenderView.reversedDepth` and `RenderView.fitNearPlane` override the scene depth settings for one view, so a custom offscreen view can use the standard depth range and its camera's own near plane while the main view stays fitted and reversed.
-* `GlobalIlluminationSettings.technique` can be `GlobalIlluminationTechnique.surfaceCache`, which keeps indirect light in small patches on the surfaces, lit by tracing rays on devices with compute. `SurfaceCacheSettings` tunes it. The irradiance field stays the default.
+* `GlobalIlluminationSettings.technique` can be `GlobalIlluminationTechnique.surfaceCache`, which keeps indirect light in small patches on the surfaces, lit by tracing rays on devices with compute. `SurfaceCacheSettings` tunes it, and its `updateInterval` updates the patches in only some of the frames. The irradiance field stays the default.
 * `GlobalIlluminationSettings.tracedMeshStore` keeps what traced global illumination sorts of large meshes, so later runs of an app start faster.
 
 ## 0.25.1

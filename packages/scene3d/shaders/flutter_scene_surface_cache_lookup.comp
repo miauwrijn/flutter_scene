@@ -61,6 +61,10 @@ void Store(int index, ScreenLight light) {
   screen_output.data[index * 2 + 1] = high;
 }
 
+// The cosine and sine of the golden angle.
+const float kGoldenCos = -0.73736887;
+const float kGoldenSin = -0.67549029;
+
 void main() {
   ivec2 size = ivec2(cache_info.screen.xy);
   int index = int(gl_GlobalInvocationID.x);
@@ -98,24 +102,32 @@ void main() {
   float turn = RandomUnit(seed);
   float reach = PatchSize(cascade);
   float weight_sum = 0.0;
+  uint bin = DirectionBin(normal);
   ivec3 cell = PatchCell(position, normal, cascade);
-  int own = FindPatchIn(position, normal, cascade);
+  int own = FindPatchAt(cell, cascade, bin);
+  // Each point of the spiral is the one before it turned by the golden angle.
+  float angle = 6.28318531 * turn;
+  vec2 around = vec2(cos(angle), sin(angle));
   // Without samples, only the patch under the pixel is read.
   for (int i = 0; i < max(samples, 1); i++) {
     vec3 at = position;
     if (samples > 0) {
-      vec2 offset = DiskPoint(i, samples, turn) * reach;
+      vec2 offset =
+          around * (sqrt((float(i) + 0.5) / float(samples)) * reach);
+      around = vec2(around.x * kGoldenCos - around.y * kGoldenSin,
+                    around.x * kGoldenSin + around.y * kGoldenCos);
       at += tangent * offset.x + bitangent * offset.y;
     }
     int from = CascadeOf(at, normal);
     if (from < 0) continue;
-    int slot = FindPatchIn(at, normal, from);
+    ivec3 at_cell = PatchCell(at, normal, from);
+    bool beside = own >= 0 && from == cascade;
+    // The own patch knows which neighbors are behind a wall.
+    if (beside && !IsNeighborOpen(own, at_cell - cell)) continue;
+    int slot = beside && at_cell == cell ? own : FindPatchAt(at_cell, from, bin);
     if (slot < 0) continue;
     float settled = patch_geometry.data[slot * 2 + 1].w;
-    if (own >= 0 && from == cascade) {
-      if (!IsNeighborOpen(own, PatchCell(at, normal, from) - cell)) continue;
-      settled = abs(settled);
-    }
+    if (beside) settled = abs(settled);
     // Neighbor visibility is only known within a cascade. In another one,
     // patches the camera does not see (negative) are skipped, since they may
     // lie behind a wall.

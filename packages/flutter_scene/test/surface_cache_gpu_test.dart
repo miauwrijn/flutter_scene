@@ -355,6 +355,19 @@ void main() {
     expect(await traced(), 8);
   });
 
+  test('gives the same light when it updates every other frame', () async {
+    final glow = _matte(0.5, 0.5, 0.5, glow: 0.2);
+    _addRoom(scene, glow, glow, glow);
+    scene.globalIllumination.surfaceCache
+      ..updateInterval = 2
+      ..debugView = SurfaceCacheDebugView.irradiance;
+    final updated = await drawFrames(480);
+    final skipped = await draw();
+    for (final pixels in [updated, skipped]) {
+      expect(mean(pixels, 0.4, 0.4, 0.5, 0.5).g, closeTo(0.4, 0.02));
+    }
+  });
+
   test('keeps its light when the ray budget changes', () async {
     final glow = _matte(0.5, 0.5, 0.5, glow: 0.2);
     _addRoom(scene, glow, glow, glow);

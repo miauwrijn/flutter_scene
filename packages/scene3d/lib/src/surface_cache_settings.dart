@@ -145,6 +145,16 @@ class SurfaceCacheSettings {
   set temporalSmoothing(double value) =>
       _temporalSmoothing = _inRange(value, 'temporalSmoothing', 0.0, 1.0);
 
+  /// How many frames share one update of the patches, from 1 to 4. The screen
+  /// still reads them in every frame.
+  ///
+  /// At 2 the rays cost half as much on average, and light takes twice as many
+  /// frames to settle. A change of the light always updates them at once.
+  int get updateInterval => _updateInterval;
+  int _updateInterval = 1;
+  set updateInterval(int value) =>
+      _updateInterval = _intInRange(value, 'updateInterval', 1, 4);
+
   /// Neighboring patches averaged into each patch, from 0 for none to 32.
   int get spatialSampleCount => _spatialSampleCount;
   int _spatialSampleCount = 8;
