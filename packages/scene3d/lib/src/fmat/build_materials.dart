@@ -179,6 +179,7 @@ const _frameworkShaderFiles = <String>[
   'texture.glsl',
   'tone_mapping.glsl',
   'virtual_geometry_surface.glsl',
+  'virtual_geometry_sway.glsl',
   'virtual_geometry_tile_cull.glsl',
   'triplanar.glsl',
   'view_projection.glsl',

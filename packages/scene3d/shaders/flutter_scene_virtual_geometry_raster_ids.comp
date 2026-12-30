@@ -109,8 +109,8 @@ shared uint tile_base[kLargeBatch];
 // Where the rows of each start among those of all.
 shared int large_start[kLargeBatch * 2 + 1];
 
-// Sets up a triangle as number [j] of the batch.
-void SetUpLarge(int j, int drawable, int triangle) {
+// Sets up a triangle as number [j] of the batch, and returns its parts.
+int SetUpLarge(int j, int drawable, int triangle) {
   vec4 clip[4], corners[3];
   vec3 world[3];
   vec2 clip_uv[4], uvs[3];
@@ -119,10 +119,9 @@ void SetUpLarge(int j, int drawable, int triangle) {
     world[c] = CornerAt(drawable, triangle, c, uvs[c], p0, p1);
     corners[c] = view.view_projection * vec4(world[c], 1.0);
   }
-  large_count[j] = 0;
   if (IsHiddenBack(HiddenSideOf(drawable, triangle), world[0], world[1],
                    world[2])) {
-    return;
+    return 0;
   }
   float near = view.rule.z;
   int n = 0;
@@ -161,20 +160,21 @@ void SetUpLarge(int j, int drawable, int triangle) {
     large_inverse[j * 2 + count] = 1.0 / area;
     count++;
   }
-  large_count[j] = count;
+  return count;
 }
 
 // The box around what is left of the triangle, as an origin and a size.
 vec4 LargeBox(int j) {
-  if (large_count[j] == 0) return vec4(0.0);
-  vec4 box = large_box[j * 2];
+  // Without an early return. The WGSL translator cannot use what is looked up
+  // before one again after it.
+  vec4 box = large_box[j * 2], other = large_box[j * 2 + 1];
+  int parts = large_count[j];
   vec2 lo = box.xy, hi = box.xy + box.zw;
-  if (large_count[j] > 1) {
-    box = large_box[j * 2 + 1];
-    lo = min(lo, box.xy);
-    hi = max(hi, box.xy + box.zw);
+  if (parts > 1) {
+    lo = min(lo, other.xy);
+    hi = max(hi, other.xy + other.zw);
   }
-  return vec4(lo, hi - lo);
+  return parts == 0 ? vec4(0.0) : vec4(lo, hi - lo);
 }
 
 ivec2 TilesOf(vec4 box) {
@@ -183,11 +183,9 @@ ivec2 TilesOf(vec4 box) {
 
 // Sets up a large triangle, and room for its tiles where it is split. One that won no pixel is left out of the id passes.
 void SetUpEntry(int j, int drawable, int triangle, bool ids, bool has_won) {
-  if (ids && !has_won) {
-    large_count[j] = 0;
-    return;
-  }
-  SetUpLarge(j, drawable, triangle);
+  int parts = 0;
+  if (!ids || has_won) parts = SetUpLarge(j, drawable, triangle);
+  large_count[j] = parts;
   vec4 box = LargeBox(j);
   if (ids || box.z * box.w <= kSplitArea) return;
   ivec2 tiles = TilesOf(box);
@@ -356,13 +354,13 @@ void RasterTiles(bool ids, int from, int lane, int groups) {
     int tile = kFirstTile + i * 4;
     int slot = int(counters.n[tile]);
     if (lane == 0) {
-      if (ids && !HasWon(slot)) {
-        large_count[0] = 0;
-      } else {
+      int parts = 0;
+      if (!ids || HasWon(slot)) {
         Listed of = ListedAt(slot);
-        SetUpLarge(0, of.drawable, of.first + of.item);
-        ClipToTile(int(counters.n[tile + 1]), int(counters.n[tile + 2]));
+        parts = SetUpLarge(0, of.drawable, of.first + of.item);
       }
+      large_count[0] = parts;
+      ClipToTile(int(counters.n[tile + 1]), int(counters.n[tile + 2]));
     }
     barrier();
     RasterLarge(ids, slot, lane);

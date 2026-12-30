@@ -230,9 +230,15 @@ void main() {
         if (!DrawKeptBrick(j, i, id) && !second) {
           Hold(j, i >> 5, 1u << uint(i & 31));
         }
-      } else if (!RasterKept(j, batch_first[j] + i, kLaneTrianglePixels, 0u) &&
-                 !ListLarge(id)) {
-        RasterKept(j, batch_first[j] + i, 1e30, 0u);
+      } else {
+        // A large triangle that the list has no room for is drawn here. One
+        // call in a loop, since Tint rejects what two inlined calls share.
+        float most = kLaneTrianglePixels;
+        for (int attempt = 0; attempt < 2; attempt++) {
+          if (RasterKept(j, batch_first[j] + i, most, 0u)) break;
+          if (attempt == 0 && ListLarge(id)) break;
+          most = 1e30;
+        }
       }
     }
     barrier();
