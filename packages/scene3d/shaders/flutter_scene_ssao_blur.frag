@@ -12,9 +12,10 @@
 // resolution.
 
 #include <ssao_depth_pack.glsl>
+#include <depth_split.glsl>
 
-uniform sampler2D ao_texture;
-uniform sampler2D linear_depth;
+uniform highp sampler2D ao_texture;
+uniform highp sampler2D linear_depth;
 
 uniform BlurInfo {
   // xy: texel size (reciprocal of the occlusion target size). z: minimum
@@ -25,7 +26,8 @@ uniform BlurInfo {
   // the depth into ba for the material's upsample.
   vec4 axis;
   // x: 1 for an orthographic camera. y: 1 when rgb carries indirect light and
-  // a the visibility. zw: unused.
+  // a the visibility. z: 1 when ba of ao_texture carries the depth, which saves
+  // reading it from linear_depth. w: unused.
   vec4 params;
 }
 blur;
@@ -53,7 +55,9 @@ float GaussianWeight(int offset) {
 }
 
 highp float DepthAt(ivec2 coord, ivec2 size) {
-  return texelFetch(linear_depth, clamp(coord, ivec2(0), size - ivec2(1)), 0).r;
+  ivec2 at = clamp(coord, ivec2(0), size - ivec2(1));
+  return blur.params.z > 0.5 ? JoinDepth(texelFetch(ao_texture, at, 0).ba)
+                             : texelFetch(linear_depth, at, 0).r;
 }
 
 // Depth in the space where a plane is linear across the screen.
@@ -84,16 +88,25 @@ void main() {
     highp float plane = center_plane + slope * float(i);
     // Behind a perspective eye the plane has no depth, so the tap is rejected.
     highp float expected = orthographic ? plane : 1.0 / max(plane, 1e-12);
-    highp float depth = DepthAt(center + step_axis * i, size);
+    ivec2 at = clamp(center + step_axis * i, ivec2(0), size - ivec2(1));
+    highp vec4 tap;
+    highp float depth;
+    if (blur.params.z > 0.5) {
+      tap = texelFetch(ao_texture, at, 0);
+      depth = JoinDepth(tap.ba);
+    } else {
+      tap = texture(ao_texture, v_uv + blur.axis.xy * float(i) * blur.texel.xy);
+      depth = texelFetch(linear_depth, at, 0).r;
+    }
     float delta = abs(depth - expected);
     float weight =
         GaussianWeight(i) * clamp(1.25 - delta / tolerance, 0.0, 1.0);
-    vec2 uv = v_uv + blur.axis.xy * float(i) * blur.texel.xy;
-    ao_sum += texture(ao_texture, uv) * weight;
+    ao_sum += tap * weight;
     weight_sum += weight;
   }
 
   vec4 result = ao_sum / max(weight_sum, kEpsilon);
+  if (blur.params.z > 0.5) result.ba = SplitDepth(center_depth);
   if (blur.texel.w > 0.5) {
     if (blur.axis.z > 0.5) {
       // Filtering octahedral coordinates off-lattice skews the direction

@@ -331,6 +331,10 @@
     "type": "fragment",
     "file": "shaders/flutter_scene_taa.frag"
   },
+  "TaaUnsharpenedFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_taa_unsharpened.frag"
+  },
   "DisplayReferredCompositeFragment": {
     "type": "fragment",
     "file": "shaders/flutter_scene_display_referred_composite.frag"

@@ -680,12 +680,14 @@ class TranslucentDepthPatchPass extends RenderGraphPass {
     List<Plane> cullingPlanes = const [],
     Frustum? cullingFrustum,
     bool primaryView = false,
+    bool keepNormals = false,
   }) : _camera = camera,
        _renderScene = renderScene,
        _cameraForward = cameraForward,
        _layerMask = layerMask,
        _cullingPlanes = cullingPlanes,
        _cullingFrustum = cullingFrustum,
+       _keepNormals = keepNormals,
        _primaryView = primaryView;
 
   final Camera _camera;
@@ -694,6 +696,9 @@ class TranslucentDepthPatchPass extends RenderGraphPass {
   final int _layerMask;
   final List<Plane> _cullingPlanes;
   final Frustum? _cullingFrustum;
+  // Whether a later pass reads the prepass normals, which take the depth from 4
+  // to 16 bytes a pixel.
+  final bool _keepNormals;
   // Whether this is a screen view, for mesh draw selectors, so the patch
   // draws what the color pass drew.
   final bool _primaryView;
@@ -743,7 +748,7 @@ class TranslucentDepthPatchPass extends RenderGraphPass {
       TransientTextureDescriptor.color(
         width: linearDepth.width,
         height: linearDepth.height,
-        format: linearDepth.format,
+        format: _keepNormals ? linearDepth.format : gpu.PixelFormat.r32Float,
         debugName: 'linear_depth_patched',
       ),
     );

@@ -334,6 +334,22 @@ class SurfaceCacheState {
   bool _forget = true;
   int _frame = _firstFrame;
 
+  // Frames since the patches were updated.
+  int _sinceUpdate = 0;
+
+  /// Starts a frame, and returns whether it updates the patches. [now] does not
+  /// wait for [SurfaceCacheSettings.updateInterval].
+  bool _beginFrame(int interval, {required bool now}) {
+    if (++_sinceUpdate < interval && !now && !_forget) return false;
+    _sinceUpdate = 0;
+    // Patches count their age in updates.
+    if (++_frame >= _lastFrame) {
+      _frame = _firstFrame;
+      invalidate();
+    }
+    return true;
+  }
+
   final Map<String, gpu.BufferView> _buffers = {};
   final List<gpu.BufferView> _screens = [];
   gpu.BufferView? _texels;
@@ -373,10 +389,6 @@ class SurfaceCacheState {
     gpu.BufferView zeroed(int bytes) =>
         wholeBuffer(gpu.gpuContext.createDeviceBufferWithCopy(ByteData(bytes)));
 
-    if (++_frame >= _lastFrame) {
-      _frame = _firstFrame;
-      invalidate();
-    }
     // Virtual patches index the grid, so a new grid invalidates all of them.
     final gridKey = <Object>[cache.size, cache.resolution, cache.cascadeCount];
     final virtualPatches =
@@ -390,6 +402,7 @@ class SurfaceCacheState {
         _rayBudget > _rayCapacity ||
         !listEquals(gridKey, _gridKey)) {
       _gridKey = gridKey;
+      invalidate();
       _rayCapacity = math.max(
         _rayBudget,
         math.max(_rayCapacity, _minRayCapacity),
@@ -497,6 +510,10 @@ class SurfaceCachePass extends RenderGraphPass {
     );
     final transients = context.transientsBuffer;
     final cache = settings.surfaceCache;
+    final updates = state._beginFrame(
+      cache.updateInterval,
+      now: scene._lightChange > 0,
+    );
     final cacheInfo = transients.emplace(
       ByteData.sublistView(_packCacheInfo(depth)),
     );
@@ -559,103 +576,105 @@ class SurfaceCachePass extends RenderGraphPass {
     final prepass = {'linear_depth': (depth, _nearestClamp)};
     final coefficients = (environment.diffuseShTexture, _nearestClamp);
 
-    run(kernels.evict, patches, const ['PatchLookup', 'PatchRing']);
-    run(kernels.begin, 1, const ['PatchRing']);
-    run(kernels.defrag, _patchMoves, const [
-      'PatchLookup',
-      'PatchRing',
-      'PatchGeometry',
-      'PatchLight',
-      'PatchEstimates',
-    ]);
-    run(
-      kernels.allocate,
-      ((depth.width + 3) ~/ 4) * ((depth.height + 3) ~/ 4),
-      const ['PatchLookup', 'PatchRing', 'PatchGeometry'],
-      textures: prepass,
-    );
-
-    final atlas =
-        scene._scene.atlas.texture ?? Material.getWhitePlaceholderTexture();
-    final sceneBuffers = {
-      'BlasNodes': wholeBuffer(scene._scene.blasNodes),
-      'BlasTriangles': wholeBuffer(scene._scene.blasTriangles),
-      'SceneRecords': scene._records!,
-    };
-    final sceneInfo = transients.emplace(
-      ByteData.sublistView(_packSceneInfo(atlas)),
-    );
-    if (scene._lightRays > 0) {
-      run(
-        kernels.lights,
-        scene._lightRays,
-        const ['PatchEstimates'],
-        extraBuffers: sceneBuffers,
-        uniforms: {'TraceSceneInfo': sceneInfo},
-        textures: {'material_atlas': (atlas, giLinearClampSampler)},
-      );
-    }
-    run(
-      kernels.select,
-      patches,
-      const ['PatchLookup', 'PatchRing', 'PatchGeometry'],
-      extraBuffers: sceneBuffers,
-      uniforms: {
-        'TraceSceneInfo': sceneInfo,
-        'SelectInfo': transients.emplace(
-          ByteData.sublistView(
-            Float32List(4)
-              ..[0] = scene._lightRays > 0 ? 1.0 : 0.0
-              ..[1] = scene._frame!.emissiveTriangles > 0 ? 1.0 : 0.0,
-          ),
-        ),
-      },
-    );
-    final cube = environment.usesCubeRadianceLayout;
-    run(
-      cube ? kernels.traceCube : kernels.trace,
-      state._rayBudget,
-      const [
+    if (updates) {
+      run(kernels.evict, patches, const ['PatchLookup', 'PatchRing']);
+      run(kernels.begin, 1, const ['PatchRing']);
+      run(kernels.defrag, _patchMoves, const [
         'PatchLookup',
         'PatchRing',
         'PatchGeometry',
         'PatchLight',
         'PatchEstimates',
-      ],
-      extraBuffers: sceneBuffers,
-      uniforms: {
-        'TraceSceneInfo': sceneInfo,
-        if (!cube)
-          'RadianceLayoutInfo': transients.emplace(
+      ]);
+      run(
+        kernels.allocate,
+        ((depth.width + 3) ~/ 4) * ((depth.height + 3) ~/ 4),
+        const ['PatchLookup', 'PatchRing', 'PatchGeometry'],
+        textures: prepass,
+      );
+
+      final atlas =
+          scene._scene.atlas.texture ?? Material.getWhitePlaceholderTexture();
+      final sceneBuffers = {
+        'BlasNodes': wholeBuffer(scene._scene.blasNodes),
+        'BlasTriangles': wholeBuffer(scene._scene.blasTriangles),
+        'SceneRecords': scene._records!,
+      };
+      final sceneInfo = transients.emplace(
+        ByteData.sublistView(_packSceneInfo(atlas)),
+      );
+      if (scene._lightRays > 0) {
+        run(
+          kernels.lights,
+          scene._lightRays,
+          const ['PatchEstimates'],
+          extraBuffers: sceneBuffers,
+          uniforms: {'TraceSceneInfo': sceneInfo},
+          textures: {'material_atlas': (atlas, giLinearClampSampler)},
+        );
+      }
+      run(
+        kernels.select,
+        patches,
+        const ['PatchLookup', 'PatchRing', 'PatchGeometry'],
+        extraBuffers: sceneBuffers,
+        uniforms: {
+          'TraceSceneInfo': sceneInfo,
+          'SelectInfo': transients.emplace(
             ByteData.sublistView(
               Float32List(4)
-                ..[0] = environment.usesMipRadianceLayout ? 1.0 : 0.0,
+                ..[0] = scene._lightRays > 0 ? 1.0 : 0.0
+                ..[1] = scene._frame!.emissiveTriangles > 0 ? 1.0 : 0.0,
             ),
           ),
-      },
-      textures: {
-        'prefiltered_radiance': (
-          environment.prefilteredRadiance,
-          giRadianceSampler(cube: cube),
-        ),
-        'material_atlas': (atlas, giLinearClampSampler),
-        'diffuse_coefficients': coefficients,
-      },
-    );
-    run(kernels.estimate, patches, const [
-      'PatchLookup',
-      'PatchRing',
-      'PatchGeometry',
-      'PatchLight',
-      'PatchEstimates',
-    ]);
-    run(kernels.filter, patches, const [
-      'PatchLookup',
-      'PatchRing',
-      'PatchGeometry',
-      'PatchLight',
-      'PatchEstimates',
-    ]);
+        },
+      );
+      final cube = environment.usesCubeRadianceLayout;
+      run(
+        cube ? kernels.traceCube : kernels.trace,
+        state._rayBudget,
+        const [
+          'PatchLookup',
+          'PatchRing',
+          'PatchGeometry',
+          'PatchLight',
+          'PatchEstimates',
+        ],
+        extraBuffers: sceneBuffers,
+        uniforms: {
+          'TraceSceneInfo': sceneInfo,
+          if (!cube)
+            'RadianceLayoutInfo': transients.emplace(
+              ByteData.sublistView(
+                Float32List(4)
+                  ..[0] = environment.usesMipRadianceLayout ? 1.0 : 0.0,
+              ),
+            ),
+        },
+        textures: {
+          'prefiltered_radiance': (
+            environment.prefilteredRadiance,
+            giRadianceSampler(cube: cube),
+          ),
+          'material_atlas': (atlas, giLinearClampSampler),
+          'diffuse_coefficients': coefficients,
+        },
+      );
+      run(kernels.estimate, patches, const [
+        'PatchLookup',
+        'PatchRing',
+        'PatchGeometry',
+        'PatchLight',
+        'PatchEstimates',
+      ]);
+      run(kernels.filter, patches, const [
+        'PatchLookup',
+        'PatchRing',
+        'PatchGeometry',
+        'PatchLight',
+        'PatchEstimates',
+      ]);
+    }
 
     var screen = 0;
     run(

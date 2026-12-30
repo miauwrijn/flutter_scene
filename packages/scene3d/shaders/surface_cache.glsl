@@ -255,13 +255,26 @@ uint DirectionBin(vec3 n) {
   return uint(bin.y * 4 + bin.x);
 }
 
-// The lookup index of a cell and direction. Cells wrap around the edges of the
-// cascade, so patches that stay inside keep their index when it moves.
-int VirtualPatch(ivec3 cell, int cascade, uint bin) {
+// A cell's place in its cascade, whose edges wrap around so patches that stay
+// inside keep their index when it moves. Dividing whole numbers is slow, and
+// floats are exact for cells within 2^23 of the origin once the ends are
+// corrected.
+ivec3 WrapCell(ivec3 cell) {
   int edge = int(cache_info.grid.y);
-  uvec3 c = uvec3(cell + ivec3(edge * 65536)) % uvec3(uint(edge));
-  uint index = (uint(cascade * edge) + c.z) * uint(edge) + c.y;
-  return int(((index * uint(edge)) + c.x) * 16u + bin);
+  ivec3 at = cell - edge * ivec3(floor(vec3(cell) / cache_info.grid.y));
+  at += edge * ivec3(lessThan(at, ivec3(0)));
+  return at - edge * ivec3(greaterThanEqual(at, ivec3(edge)));
+}
+
+// The lookup index of a wrapped cell and direction.
+int WrappedPatch(ivec3 at, int cascade, uint bin) {
+  int edge = int(cache_info.grid.y);
+  return (((cascade * edge + at.z) * edge + at.y) * edge + at.x) * 16 +
+         int(bin);
+}
+
+int VirtualPatch(ivec3 cell, int cascade, uint bin) {
+  return WrappedPatch(WrapCell(cell), cascade, bin);
 }
 
 int VirtualCascade(uint virtual_patch) {

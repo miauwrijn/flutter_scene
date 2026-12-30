@@ -1,5 +1,9 @@
-// Draws the pieces of displaced triangles, a lane to each: their depth, and
-// once all depth is there the ids of their triangles.
+// Draws the pieces of displaced triangles, a lane to each: their depth and the
+// ids of their triangles.
+//
+// Whatever else covers a pixel writes its id once all depth is there, so an id
+// that is written here can only be replaced too late by that of another piece.
+// Then the pixel has the right depth and a triangle next to its own.
 #define VIRTUAL_GEOMETRY_NO_COUNTERS
 #ifdef VIRTUAL_GEOMETRY_PAGES
 #include <virtual_geometry_triangles.glsl>
@@ -21,29 +25,25 @@ piece_pass;
 
 const int kModeDepth = 0;
 const int kModeSecondDepth = 1;
-const int kModeIds = 2;
 
 #ifndef VIRTUAL_GEOMETRY_PAGES
 
 bool MayDraw(int at, float nearest, float farthest) {
-  // Without a branch, which the WGSL translator cannot place.
-  uint drawn = screen.d[DepthWord(at)];
-  return piece_pass.info.z > 1.5
-      ? nearest <= uintBitsToFloat(drawn) * 1.00001
-      : floatBitsToUint(nearest) < drawn;
+  return floatBitsToUint(nearest) < screen.d[DepthWord(at)];
 }
 
 void DrawPixel(int at, float dist, uint id) {
-  if (piece_pass.info.z > 1.5) {
+  uint bits = floatBitsToUint(dist);
+  if (bits < atomicMin(screen.d[DepthWord(at)], bits) &&
+      screen.d[DepthWord(at)] == bits) {
     screen.d[IdWord(at)] = id;
-  } else {
-    atomicMin(screen.d[DepthWord(at)], floatBitsToUint(dist));
   }
 }
 #endif
 
 void DrawTriangle(int drawable, int triangle, vec3 a, vec3 b, vec3 c,
-                  vec2 uv_a, vec2 uv_b, vec2 uv_c, int mask, uint id) {
+                  vec2 uv_a, vec2 uv_b, vec2 uv_c, int mask, float hidden,
+                  uint id) {
   vec3 corners[3];
   vec2 uvs[3];
   corners[0] = a;
@@ -55,12 +55,17 @@ void DrawTriangle(int drawable, int triangle, vec3 a, vec3 b, vec3 c,
 #ifdef VIRTUAL_GEOMETRY_PAGES
   RasterPageTriangle(drawable, triangle, corners, uvs, mask);
 #else
-  RasterCorners(drawable, triangle, corners, uvs, mask, 1e30, id);
+  RasterCorners(hidden, corners, uvs, mask, 1e30, id);
 #endif
 }
 
 void DrawPiece(int drawable, int triangle, uint shape, uint id) {
   int mask = TriangleMask(drawable, triangle);
+#ifdef VIRTUAL_GEOMETRY_PAGES
+  float hidden = 0.0;
+#else
+  float hidden = HiddenSideOf(drawable, triangle);
+#endif
   int side = int((shape >> 8u) & 255u), segments = int(shape >> 16u);
   ivec3 a, b, c;
   PieceCorners(int(shape & 255u), side, a, b, c);
@@ -73,10 +78,11 @@ void DrawPiece(int drawable, int triangle, uint shape, uint id) {
     }
     for (int k = 0; k < row; k++) {
       DrawTriangle(drawable, triangle, last[k], now[k], now[k + 1],
-                   last_uv[k], now_uv[k], now_uv[k + 1], mask, id);
+                   last_uv[k], now_uv[k], now_uv[k + 1], mask, hidden, id);
       if (k + 1 < row) {
         DrawTriangle(drawable, triangle, last[k], now[k + 1], last[k + 1],
-                     last_uv[k], now_uv[k + 1], last_uv[k + 1], mask, id);
+                     last_uv[k], now_uv[k + 1], last_uv[k + 1], mask, hidden,
+                     id);
       }
     }
     for (int k = 0; k <= row; k++) {

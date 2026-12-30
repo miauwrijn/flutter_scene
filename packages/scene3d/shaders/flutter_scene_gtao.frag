@@ -72,7 +72,8 @@ uniform GtaoInfo {
   // full-resolution prepass.
   vec4 depth_uv;
   // x: 1 when linear_depth and its mips carry octahedral view-space normals
-  // in gb (encoded in [-1, 1] by LinearDepthNormalFragment). yzw: unused.
+  // in gb (encoded in [-1, 1] by LinearDepthNormalFragment). y: 1 to carry the
+  // depth in ba, for the blur (depth_split.glsl). zw: unused.
   vec4 params4;
 }
 gtao;
@@ -96,6 +97,7 @@ const uint kSectorCount = 32u;
 #include <ssao_geometry.glsl>
 #include <octahedral.glsl>
 #include <contact_shadow.glsl>
+#include <depth_split.glsl>
 
 // Closed-form integral of cosine-weighted visibility over the arc from the
 // slice-plane normal angle [gamma] up to the horizon angle [h].
@@ -189,7 +191,8 @@ uint SectorMask(vec3 delta, vec3 view_dir, float side, float gamma,
   return mask;
 }
 
-void main() {
+// Everything main() writes but the depth.
+void ShadeOcclusion() {
   float radius = gtao.params.x;
   float intensity = gtao.params.y;
   float power = gtao.params.z;
@@ -422,5 +425,12 @@ void main() {
         frag_color = vec4(ao, contact_visibility, ao, 1.0);
       }
     }
+  }
+}
+
+void main() {
+  ShadeOcclusion();
+  if (gtao.params4.y > 0.5) {
+    frag_color.ba = SplitDepth(texture(linear_depth, v_uv).r);
   }
 }

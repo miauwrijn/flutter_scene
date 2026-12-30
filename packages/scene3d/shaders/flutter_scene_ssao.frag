@@ -33,7 +33,8 @@ uniform SsaoInfo {
   // x: sample count. y: mip level count. z: minimum horizon sine term.
   // w: final visibility power.
   vec4 params2;
-  // x: immediate-neighbour detail intensity. yzw: unused.
+  // x: immediate-neighbour detail intensity. y: 1 to carry the depth in ba, for
+  // the blur (depth_split.glsl). zw: unused.
   vec4 params3;
   // xyz: view-space direction toward the sun. w: the contact-shadow march
   // distance in world units, 0 when contact shadows are off.
@@ -64,6 +65,7 @@ const float kNumericEpsilon = 0.0001;
 #define AO_INFO ssao
 #include <ssao_geometry.glsl>
 #include <contact_shadow.glsl>
+#include <depth_split.glsl>
 
 float SampleObscurance(vec3 normal, vec3 delta, float falloff_scale,
                        float horizon) {
@@ -74,7 +76,8 @@ float SampleObscurance(vec3 normal, vec3 delta, float falloff_scale,
   return max(0.0, normal_dot_delta - horizon) * falloff;
 }
 
-void main() {
+// Everything main() writes but the depth.
+void ShadeOcclusion() {
   float radius = ssao.params.x;
   float bias = ssao.params.y;
   float intensity = ssao.params.z;
@@ -197,4 +200,11 @@ void main() {
   float ao = pow(clamp(1.0 - obscurance, 0.0, 1.0), power);
 
   frag_color = vec4(ao, contact_visibility, ao, 1.0);
+}
+
+void main() {
+  ShadeOcclusion();
+  if (ssao.params3.y > 0.5) {
+    frag_color.ba = SplitDepth(texture(linear_depth, v_uv).r);
+  }
 }

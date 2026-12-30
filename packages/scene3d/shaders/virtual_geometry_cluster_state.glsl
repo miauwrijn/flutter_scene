@@ -23,7 +23,10 @@ void ListLarge(uint id) {
 // The entry of a large brick in that list.
 int BrickEntry(int i) { return kBigCapacity - 1 - i; }
 
-void ListLargeBrick(uint id) {
+// False when the list is full, and the lane has to draw the brick after all.
+bool ListLargeBrick(uint id) {
   int i = int(atomicAdd(counters.n[kCountBigBricks], 1u));
-  if (i < kBigHalf) counters.n[kFirstBig + BrickEntry(i)] = id;
+  if (i >= kBigHalf) return false;
+  counters.n[kFirstBig + BrickEntry(i)] = id;
+  return true;
 }

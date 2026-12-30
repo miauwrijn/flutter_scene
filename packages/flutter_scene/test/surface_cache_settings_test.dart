@@ -30,6 +30,8 @@ void main() {
       () => cache.resolution = 33,
       () => cache.cascadeCount = 0,
       () => cache.cascadeCount = 9,
+      () => cache.updateInterval = 0,
+      () => cache.updateInterval = 5,
       () => cache.raysPerPatch = 0,
       () => cache.raysPerPatch = 65,
       () => cache.warmUpRayMultiplier = 0,

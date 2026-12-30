@@ -2,10 +2,11 @@
 // it, by casting the pixel's ray at that triangle again. The materials shade
 // from the result (virtual_geometry_surface.glsl):
 //
-// A: the world position, and in w 2^20 (2^21 when a debug view replaces the
-//    material) plus the octahedral normal, 10 bits a component. 0 is empty.
-// B: the vertex color packed in 24 bits, the material's index plus 0.5 where
-//    its back shows, the texture coordinates.
+// A: the depth, which says where on the pixel's ray the surface is, or 0 where
+//    it is empty. Then the bits of the octahedral normal, 10 a component, 1 for
+//    a back, 1 where a debug view replaces the material, and the low 8 of the
+//    material's index. Then the texture coordinates.
+// B: the vertex color, and the high 8 bits of the material's index.
 //
 // Where a mesh has either, A goes on for as many pixels again with the second
 // texture channel and the tangent, packed as 1 plus 2^22 where the bitangent's
@@ -18,9 +19,9 @@
 
 // As they are, and then as they were in the last frame.
 layout(binding = 10) readonly buffer Instances { vec4 t[]; } instances;
-// A, B, and then the motion, which
-// flutter_scene_virtual_geometry_motion.frag reads.
-layout(binding = 13) writeonly buffer Surface { vec4 t[]; } surface;
+// A, the motion, which flutter_scene_virtual_geometry_motion.frag reads, and
+// then B. Four words to a texel, and one in B.
+layout(binding = 13) writeonly buffer Surface { uint w[]; } surface;
 
 uniform GeometryResolve {
   // From clip space to a point relative to the eye.
@@ -34,6 +35,14 @@ uniform GeometryResolve {
 }
 resolve;
 
+void PutTexel(int texel, vec4 value) {
+  uvec4 bits = floatBitsToUint(value);
+  surface.w[texel * 4] = bits.x;
+  surface.w[texel * 4 + 1] = bits.y;
+  surface.w[texel * 4 + 2] = bits.z;
+  surface.w[texel * 4 + 3] = bits.w;
+}
+
 bool MayDraw(int at, float nearest, float farthest) { return false; }
 void DrawPixel(int at, float dist, uint id) {}
 
@@ -42,9 +51,10 @@ vec3 UnpackRgb(float rgb) {
               mod(rgb, 256.0)) / 255.0;
 }
 
-float PackRgb(vec3 c) {
-  vec3 q = floor(clamp(c, 0.0, 1.0) * 255.0 + 0.5);
-  return q.r * 65536.0 + q.g * 256.0 + q.b;
+// As a texel of 8 bits a channel.
+uint PackRgb(vec3 c) {
+  uvec3 q = uvec3(clamp(c, 0.0, 1.0) * 255.0 + 0.5);
+  return q.r | (q.g << 8u) | (q.b << 16u);
 }
 
 vec2 OctEncode(vec3 n) {
@@ -103,16 +113,19 @@ mat3 NormalMatrixOf(vec4 r0, vec4 r1, vec4 r2) {
 }
 
 void main() {
-  int i = int(gl_GlobalInvocationID.x + gl_WorkGroupID.y * 65535u * 64u);
+  // A workgroup takes 8 by 8 pixels, which mostly share what they read.
   int w = int(view.target.x + 0.5), h = int(view.target.y + 0.5);
-  if (i >= w * h) return;
-  int at_b = resolve.info.w > 0.5 ? 2 * w * h : w * h;
-  int at_motion = at_b + w * h;
+  int px = int(gl_WorkGroupID.x * 8u + (gl_LocalInvocationID.x & 7u));
+  int py = int(gl_WorkGroupID.y * 8u + (gl_LocalInvocationID.x >> 3u));
+  if (px >= w || py >= h) return;
+  int i = py * w + px;
+  int at_motion = resolve.info.w > 0.5 ? 2 * w * h : w * h;
+  int at_b = (resolve.info.y > 0.5 ? at_motion + w * h : at_motion) * 4;
   uint id = screen.d[IdWord(i)];
   if (id == kIdNone) {
-    surface.t[i] = vec4(0.0);
-    surface.t[at_b + i] = vec4(0.0);
-    if (resolve.info.y > 0.5) surface.t[at_motion + i] = vec4(0.0);
+    PutTexel(i, vec4(0.0));
+    surface.w[at_b + i] = 0u;
+    if (resolve.info.y > 0.5) PutTexel(at_motion + i, vec4(0.0));
     return;
   }
   int k, t;
@@ -132,7 +145,7 @@ void main() {
     float dist;
     int voxel;
     vec3 at;
-    if (!BrickTrace(brick, vec2(float(i % w) + 0.5, float(i / w) + 0.5), dist,
+    if (!BrickTrace(brick, vec2(float(px) + 0.5, float(py) + 0.5), dist,
                     voxel, at)) {
       voxel = brick.first_voxel;
       at = vec3(2.0);
@@ -166,7 +179,6 @@ void main() {
     tangents[j] = p1.w;
   }
   // Cast the pixel's ray at the triangle.
-  int px = i - (i / w) * w, py = i / w;
   vec2 ndc = vec2((float(px) + 0.5) / float(w) * 2.0 - 1.0,
                   1.0 - (float(py) + 0.5) / float(h) * 2.0);
   vec4 q = resolve.eye_inverse * vec4(ndc, 0.5, 1.0);
@@ -264,10 +276,13 @@ void main() {
 
   vec2 oct = floor(clamp(OctEncode(normal) * 0.5 + 0.5, 0.0, 1.0) * 1023.0 +
                    0.5);
-  surface.t[i] = vec4(hit, (mode > 0 ? 2.0 : 1.0) * 1048576.0 + oct.x * 1024.0 +
-                          oct.y);
-  surface.t[at_b + i] = vec4(PackRgb(color), float(material) + (back ? 0.5 : 0.0),
-                 uvs[0] * b.x + uvs[1] * b.y + uvs[2] * b.z);
+  float depth = (view.view_projection * vec4(hit - eye, 0.0)).w;
+  if (depth <= 0.0) depth = uintBitsToFloat(screen.d[DepthWord(i)]);
+  uint code = (uint(oct.x) << 10u) | uint(oct.y) | (back ? 1u << 20u : 0u) |
+              (mode > 0 ? 1u << 21u : 0u) | ((uint(material) & 255u) << 22u);
+  PutTexel(i, vec4(depth, PackIndex(int(code)),
+                   uvs[0] * b.x + uvs[1] * b.y + uvs[2] * b.z));
+  surface.w[at_b + i] = PackRgb(color) | ((uint(material) >> 8u) << 24u);
   if (resolve.info.w > 0.5) {
     vec2 uv1 = vec2(0.0);
     vec3 tangent = vec3(0.0);
@@ -291,7 +306,7 @@ void main() {
       packed = 1.0 + e.x * 2048.0 + e.y +
                ((turn < 0.0) != mirrored ? 4194304.0 : 0.0);
     }
-    surface.t[w * h + i] = vec4(uv1, packed, 0.0);
+    PutTexel(w * h + i, vec4(uv1, packed, 0.0));
   }
   if (resolve.info.y > 0.5) {
     // Where the pixel's surface was baked, as the corners say. A voxel has only
@@ -314,14 +329,17 @@ void main() {
     vec3 now = SwayAt(k, rest, view.target.w);
     if (first_joint >= 0) {
       was += SwayAt(k, was, resolve.info.z);
-      surface.t[at_motion + i] = MotionOf(hit, hit + was - rest - now);
+      PutTexel(at_motion + i, MotionOf(hit, hit + was - rest - now));
     } else {
-      surface.t[at_motion + i] = RigidMotion(
-          int(info.x + 0.5), hit, SwayAt(k, rest, resolve.info.z), now);
+      PutTexel(at_motion + i,
+               RigidMotion(int(info.x + 0.5), hit,
+                           SwayAt(k, rest, resolve.info.z), now));
     }
   }
   int bit = GeometryTileBit(material);
   int tile = (py / 32) * ((w + 31) / 32) + px / 32;
-  atomicOr(counters.n[kFirstTileBits + tile * 2 + (bit >> 5)],
-           1u << uint(bit & 31));
+  // Mostly another pixel has set it, and reading costs less than the atomic.
+  int word = kFirstTileBits + tile * 2 + (bit >> 5);
+  uint mark = 1u << uint(bit & 31);
+  if ((counters.n[word] & mark) == 0u) atomicOr(counters.n[word], mark);
 }

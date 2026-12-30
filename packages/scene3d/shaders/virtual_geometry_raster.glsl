@@ -16,12 +16,13 @@ bool MayDraw(int at, float nearest, float farthest);
 // draws. The other lanes of its workgroup wait for the slowest, so what is
 // larger takes a workgroup of its own.
 const float kLaneTrianglePixels = 128.0;
-const float kLaneBrickPixels = 48.0;
+const float kLaneBrickPixels = 16.0;
 
-// Draws a triangle between world positions. False when its box holds more than
-// most pixels, or it reaches the near plane.
-bool RasterCorners(int drawable, int triangle, vec3 corners[3], vec2 uvs[3],
-                   int mask, float most, uint id) {
+// Draws a triangle between world positions, unless it shows its hidden side
+// (HiddenSideOf). False when its box holds more than most pixels, or it reaches
+// the near plane.
+bool RasterCorners(float hidden, vec3 corners[3], vec2 uvs[3], int mask,
+                   float most, uint id) {
   vec2 sp[3];
   vec3 iw;
   vec2 size = view.target.xy;
@@ -40,9 +41,7 @@ bool RasterCorners(int drawable, int triangle, vec3 corners[3], vec2 uvs[3],
   vec2 lo = max(ceil(min(sp[0], min(sp[1], sp[2])) - 0.5), vec2(0.0));
   vec2 hi = min(floor(max(sp[0], max(sp[1], sp[2])) - 0.5), size - 1.0);
   if (hi.x < lo.x || hi.y < lo.y) return true;
-  if (IsHiddenBack(drawable, triangle, corners[0], corners[1], corners[2])) {
-    return true;
-  }
+  if (IsHiddenBack(hidden, corners[0], corners[1], corners[2])) return true;
   if ((hi.x - lo.x + 1.0) * (hi.y - lo.y + 1.0) > most) return false;
   float area = (sp[1].x - sp[0].x) * (sp[2].y - sp[0].y) -
                (sp[1].y - sp[0].y) * (sp[2].x - sp[0].x);
@@ -90,7 +89,8 @@ bool RasterTriangle(int drawable, int triangle, float most, uint id) {
     vec4 p0, p1;
     corners[c] = CornerAt(drawable, triangle, c, uvs[c], p0, p1);
   }
-  return RasterCorners(drawable, triangle, corners, uvs, mask, most, id);
+  return RasterCorners(HiddenSideOf(drawable, triangle), corners, uvs, mask,
+                       most, id);
 }
 
 // A brick is 4 by 4 by 4 cells, with a bit for each that holds a voxel. A ray

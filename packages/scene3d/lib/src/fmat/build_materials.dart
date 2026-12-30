@@ -184,6 +184,8 @@ const _frameworkShaderFiles = <String>[
   'text_gamma.glsl',
   'texture.glsl',
   'tone_mapping.glsl',
+  'virtual_geometry_surface.glsl',
+  'virtual_geometry_tile_cull.glsl',
   'virtual_shadow.glsl',
   'virtual_shadow_level.glsl',
   'virtual_shadow_page.glsl',

@@ -74,6 +74,13 @@ bool _advancedOcclusionAvailable(Set<LightingFeature>? compiledOut) {
   return false;
 }
 
+// Whether the raw occlusion has the depth in the two channels it leaves unused,
+// so the blur reads one texture instead of two.
+bool _carriesDepth(AmbientOcclusionSettings settings, bool indirectLight) =>
+    !indirectLight &&
+    !settings.temporalDenoise &&
+    !ambientOcclusionCarriesBentNormals(settings);
+
 /// The render size of the ambient-occlusion chain for a full-resolution
 /// target of [dimensions], halved (floored, minimum 1) when
 /// [AmbientOcclusionSettings.halfResolution] is set.
@@ -400,7 +407,9 @@ class SsaoPass extends RenderGraphPass {
           .toDouble()
       ..setRange(offsetIndex + 4, offsetIndex + 8, depthUv);
     if (groundTruth) {
-      info[offsetIndex + 8] = hasNormals ? 1.0 : 0.0;
+      info
+        ..[offsetIndex + 8] = hasNormals ? 1.0 : 0.0
+        ..[offsetIndex + 9] = _carriesDepth(_settings, indirect) ? 1.0 : 0.0;
     }
     if (groundTruth) {
       // Must match the GtaoInfo layout in flutter_scene_gtao.frag.
@@ -430,7 +439,8 @@ class SsaoPass extends RenderGraphPass {
         ..[13] = mipLevels.toDouble()
         ..[14] = _settings.horizonAngle
         ..[15] = _settings.power
-        ..[16] = aoActive ? _settings.detail : 0.0;
+        ..[16] = aoActive ? _settings.detail : 0.0
+        ..[17] = _carriesDepth(_settings, indirect) ? 1.0 : 0.0;
     }
     final contactDirection = _contactDirectionView;
     if (contactDirection != null && _contactDistance > 0.0) {
@@ -634,7 +644,8 @@ class SsaoBlurPass extends RenderGraphPass {
             ? 1.0
             : 0.0
         ..[8] = _orthographic ? 1.0 : 0.0
-        ..[9] = _indirectLight ? 1.0 : 0.0;
+        ..[9] = _indirectLight ? 1.0 : 0.0
+        ..[10] = _carriesDepth(_settings, _indirectLight) ? 1.0 : 0.0;
       renderPass.bindUniform(
         _fragmentShader.cachedUniformSlot('BlurInfo'),
         context.transientsBuffer.emplace(ByteData.sublistView(info)),

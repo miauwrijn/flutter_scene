@@ -775,12 +775,12 @@ class VirtualGeometryGpu {
   // The buffer that stamps are compared in, which starts out with garbage.
   StorageBuffer? _filledState;
 
-  /// World position in rgb. The alpha holds the packed normal, and is 0 where
-  /// nothing was drawn.
+  /// The depth, 0 where nothing was drawn, the packed normal and material, and
+  /// the texture coordinates.
   gpu.Texture? get surfaceA => _surfaceA;
   gpu.Texture? _surfaceA;
 
-  /// The packed vertex color, the material, and the texture coordinates.
+  /// The vertex color, and the high bits of the material in alpha.
   gpu.Texture? get surfaceB => _surfaceB;
   gpu.Texture? _surfaceB;
 
@@ -1042,10 +1042,10 @@ class VirtualGeometryGpu {
         'ClusterOcclusion': occlusion,
       },
     );
-    void rasterIds(int mode) => pass.dispatch(
-      'RasterIds',
+    void rasterIds(int mode, [String kernel = 'RasterIds']) => pass.dispatch(
+      kernel,
       _listWorkgroups,
-      label: 'RasterIds$mode',
+      label: '$kernel$mode',
       buffers: {...raster, 'ListCounts': counts, 'ClusterState': state},
       uniforms: {
         ...viewInfo,
@@ -1057,9 +1057,10 @@ class VirtualGeometryGpu {
     // time.
     void drawLarge() {
       copyCounts(drawsLarge: true);
-      rasterIds(7);
+      rasterIds(7, 'RasterLarge');
+      rasterIds(7, 'RasterLargeBricks');
       copyCounts(drawsTiles: true);
-      rasterIds(3);
+      rasterIds(3, 'RasterLarge');
     }
 
     final pieces = _shared.isDisplaced ? buffer('pieces', maxPieces * 8) : null;
@@ -1142,26 +1143,27 @@ class VirtualGeometryGpu {
     copyCounts();
     rasterIds(0);
     drawLarge();
-    for (final mode in const [1, 2, 4, 6]) {
-      rasterIds(mode);
-    }
-    if (pieces != null) rasterPieces(2);
+    rasterIds(1);
+    rasterIds(2);
+    rasterIds(8, 'RasterLarge');
+    rasterIds(8, 'RasterLargeBricks');
+    rasterIds(4, 'RasterLarge');
+    rasterIds(6);
 
     final hasDetail = scene.hasSurfaceDetail;
     final sways = _shared.sways && _shared.seconds != _shared.previousSeconds;
     _hasMotion = previousViewProjection != null && (_shared.hasMotion || sways);
-    // The surface textures one after another, in texels.
-    final firstB = hasDetail ? pixels * 2 : pixels;
-    final firstMotion = firstB + pixels;
-    final surface = buffer(
-      'surface',
-      (firstMotion + (_hasMotion ? pixels : 0)) * 16,
-    );
+    // The surface textures one after another: A and the motion in texels, and B
+    // from a byte on.
+    final firstMotion = hasDetail ? pixels * 2 : pixels;
+    final firstB = (firstMotion + (_hasMotion ? pixels : 0)) * 16;
+    final surface = buffer('surface', firstB + pixels * 4);
     final tileTexels = buffer('tileTexels', tiles * 16);
     pass
-      ..dispatchItems(
+      ..dispatch(
         'Resolve',
-        pixels,
+        (width + 7) ~/ 8,
+        workgroupsY: (height + 7) ~/ 8,
         buffers: {...raster, 'Instances': instances, 'Surface': surface},
         uniforms: {
           ...viewInfo,
@@ -1200,7 +1202,7 @@ class VirtualGeometryGpu {
       surface,
       _surfaceA,
       width,
-      firstB ~/ width,
+      firstMotion ~/ width,
     );
     _surfaceB = _copied(
       commandBuffer,
@@ -1208,7 +1210,8 @@ class VirtualGeometryGpu {
       _surfaceB,
       width,
       height,
-      firstTexel: firstB,
+      offset: firstB,
+      format: gpu.PixelFormat.r8g8b8a8UNormInt,
     );
     if (_hasMotion) {
       _motion = _copied(
@@ -1217,7 +1220,7 @@ class VirtualGeometryGpu {
         _motion,
         width,
         height,
-        firstTexel: firstMotion,
+        offset: firstMotion * 16,
       );
     }
     _tileMask = _copied(commandBuffer, tileTexels, _tileMask, _tilesX, _tilesY);
@@ -1229,7 +1232,8 @@ class VirtualGeometryGpu {
     gpu.Texture? current,
     int width,
     int height, {
-    int firstTexel = 0,
+    int offset = 0,
+    gpu.PixelFormat format = gpu.PixelFormat.r32g32b32a32Float,
   }) {
     final fits = current?.width == width && current?.height == height;
     final texture = fits
@@ -1238,15 +1242,16 @@ class VirtualGeometryGpu {
             gpu.StorageMode.devicePrivate,
             width,
             height,
-            format: gpu.PixelFormat.r32g32b32a32Float,
+            format: format,
             enableRenderTargetUsage: true,
           );
+    final texel = format == gpu.PixelFormat.r8g8b8a8UNormInt ? 4 : 16;
     final repeats = debugVirtualGeometryRepeats['SurfaceCopy'] ?? 1;
     for (var i = 0; i < repeats; i++) {
       commandBuffer.copyBufferToTexture(
         source.asBufferView(
-          offsetInBytes: firstTexel * 16,
-          lengthInBytes: width * height * 16,
+          offsetInBytes: offset,
+          lengthInBytes: width * height * texel,
         ),
         gpu.TextureRegion(texture),
       );

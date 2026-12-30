@@ -40,7 +40,8 @@ void DrawPixel(int at, float dist, uint id) {
            1u << uint(current_item & 31));
 }
 
-const int kMostClusters = 64;
+// More would take memory that lets fewer workgroups run at once.
+const int kMostClusters = 32;
 const int kLeastClusters = 16;
 shared int batch_drawable[kMostClusters];
 shared int batch_first[kMostClusters];
@@ -50,6 +51,56 @@ shared uint batch_groups[kMostClusters];
 shared uint batch_held[kMostClusters * 4];
 shared uint group_list[kMostClusters * kClusterGroups];
 shared uint group_count;
+// What the triangles of a cluster have in common: its transform, the grid of its
+// positions, (its hidden side, its mask, whether joints move it, its mesh), and
+// its sway, (the anchor, reach), up, shape, wind.
+shared vec4 batch_rows[kMostClusters * 3];
+shared vec4 batch_grid[kMostClusters];
+shared vec4 batch_look[kMostClusters];
+shared vec4 batch_sway[kMostClusters * 4];
+
+void KeepCluster(int j, int drawable) {
+  int d = drawable * kDrawableTexels;
+  for (int r = 0; r < 3; r++) batch_rows[j * 3 + r] = drawables.t[d + r];
+  int mesh = int(drawables.t[d + 3].z + 0.5);
+  batch_grid[j] = MeshTexel(mesh * kMeshTexels + 3);
+  batch_look[j] = vec4(HiddenSide(drawable), float(MaskOf(mesh)),
+                       FirstJoint(drawable) >= 0 ? 1.0 : 0.0, float(mesh));
+  vec4 anchor = drawables.t[d + 4];
+  batch_sway[j * 4] = anchor;
+  if (anchor.w <= 0.0) return;
+  SwayOf sway = SwayOfMesh(mesh, drawables.t[d + 5]);
+  batch_sway[j * 4 + 1] = sway.up;
+  batch_sway[j * 4 + 2] = sway.shape;
+  batch_sway[j * 4 + 3] = sway.wind;
+}
+
+// RasterTriangle() for triangle [t] of cluster [j] of the batch.
+bool RasterKept(int j, int t, uint id) {
+  vec4 look = batch_look[j];
+  PackedTriangle tri = TriangleAt(t);
+  if (tri.code != 0 || look.z > 0.5) {
+    return RasterTriangle(batch_drawable[j], t, kLaneTrianglePixels, id);
+  }
+  int mask = int(floor(look.y + 0.5)), mesh = int(look.w + 0.5);
+  vec4 r0 = batch_rows[j * 3], r1 = batch_rows[j * 3 + 1],
+       r2 = batch_rows[j * 3 + 2], grid = batch_grid[j];
+  vec4 anchor = batch_sway[j * 4];
+  vec3 corners[3];
+  vec2 uvs[3];
+  for (int c = 0; c < 3; c++) {
+    int v = tri.v[c];
+    vec3 at = Apply(r0, r1, r2, GridPosition(grid, v));
+    if (anchor.w > 0.0) {
+      at += SurfaceSwayOffset(at, anchor.xyz, batch_sway[j * 4 + 1],
+                              batch_sway[j * 4 + 2], batch_sway[j * 4 + 3],
+                              view.target.w);
+    }
+    corners[c] = at;
+    uvs[c] = mask >= 0 ? UvAt(mesh, v) : vec2(0.0);
+  }
+  return RasterCorners(look.x, corners, uvs, mask, kLaneTrianglePixels, id);
+}
 
 bool GroupOccluded(int slot, int group) {
   if (occlusion.info.x < 0.5) return false;
@@ -123,6 +174,7 @@ void main() {
         batch_first[lane] = UnpackIndex(info.z);
         batch_brick[lane] = bricks ? UnpackIndex(b.x) : -1;
         batch_items[lane] = bricks ? int(b.y + 0.5) : int(info.w + 0.5);
+        if (!bricks) KeepCluster(lane, int(e.x + 0.5));
       }
     }
     if (lane == 0) group_count = 0u;
@@ -159,11 +211,12 @@ void main() {
           continue;
         }
         if (!RasterBrick(batch_drawable[j], batch_brick[j] + kBrickTriangles * i,
-                         batch_first[j], kLaneBrickPixels, 0u)) {
-          ListLargeBrick(kIdBrick | id);
+                         batch_first[j], kLaneBrickPixels, 0u) &&
+            !ListLargeBrick(kIdBrick | id)) {
+          RasterBrick(batch_drawable[j], batch_brick[j] + kBrickTriangles * i,
+                      batch_first[j], 1e30, 0u);
         }
-      } else if (!RasterTriangle(batch_drawable[j], batch_first[j] + i,
-                                 kLaneTrianglePixels, 0u)) {
+      } else if (!RasterKept(j, batch_first[j] + i, 0u)) {
         ListLarge(id);
       }
     }

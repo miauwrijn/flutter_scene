@@ -6795,6 +6795,7 @@ base class Scene implements SceneGraph {
               layerMask: view.layerMask,
               cullingPlanes: view.cullingPlanes,
               cullingFrustum: cullingFrustum,
+              keepNormals: wantCustomNormals,
               primaryView: viewIndex >= 0,
             ),
           );
@@ -6899,6 +6900,7 @@ base class Scene implements SceneGraph {
           layerMask: view.layerMask,
           cullingPlanes: view.cullingPlanes,
           cullingFrustum: cullingFrustum,
+          keepNormals: wantCustomNormals,
           primaryView: viewIndex >= 0,
         ),
       );
