@@ -3,6 +3,9 @@
 const uint kIdNone = 0xFFFFFFFFu;
 const uint kIdBrick = 0x20000000u;
 const uint kIdHardware = 0x80000000u;
+// On the id of a displaced triangle, which is written before all depth is there.
+// The lowest id wins, so any other that turns out to be in front replaces it.
+const uint kIdPiece = 0xC0000000u;
 
 int IdWord(int pixel) {
   return DepthWord(int(view.target.x) * int(view.target.y) + pixel);

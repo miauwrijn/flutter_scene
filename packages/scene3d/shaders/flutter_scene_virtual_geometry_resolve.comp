@@ -128,6 +128,7 @@ void main() {
     if (resolve.info.y > 0.5) PutTexel(at_motion + i, vec4(0.0));
     return;
   }
+  if ((id & kIdPiece) == kIdPiece) id &= ~kIdPiece;
   int k, t;
   float cluster = 0.0;
   bool is_software = true, is_brick = false, is_displaced = false;

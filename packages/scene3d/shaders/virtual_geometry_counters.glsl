@@ -51,7 +51,7 @@ const int kFirstJob = kFirstHeldBranch + 4 * kHeldBranchCapacity;
 // brick (virtual_geometry_ids.glsl), then for each of its tiles the entry it
 // is of, the tile, and the tiles in a row, and then the material bits of the
 // screen's tiles.
-const int kBigCapacity = 1 << 20;
+const int kBigCapacity = 1 << 21;
 // Large triangles fill the list from its start, and large bricks from its end.
 const int kBigHalf = kBigCapacity / 2;
 const int kTileCapacity = 1 << 18;

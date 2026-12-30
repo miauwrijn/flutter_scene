@@ -1,9 +1,9 @@
 // Draws the pieces of displaced triangles, a lane to each: their depth and the
 // ids of their triangles.
 //
-// Whatever else covers a pixel writes its id once all depth is there, so an id
-// that is written here can only be replaced too late by that of another piece.
-// Then the pixel has the right depth and a triangle next to its own.
+// Whatever else covers a pixel writes its id once all depth is there, and
+// replaces one from here (kIdPiece). Two pieces at once may leave the id of the
+// one behind. Then the pixel has the right depth and a triangle next to its own.
 #define VIRTUAL_GEOMETRY_NO_COUNTERS
 #ifdef VIRTUAL_GEOMETRY_PAGES
 #include <virtual_geometry_triangles.glsl>
@@ -36,7 +36,7 @@ void DrawPixel(int at, float dist, uint id) {
   uint bits = floatBitsToUint(dist);
   if (bits < atomicMin(screen.d[DepthWord(at)], bits) &&
       screen.d[DepthWord(at)] == bits) {
-    screen.d[IdWord(at)] = id;
+    screen.d[IdWord(at)] = kIdPiece | id;
   }
 }
 #endif
